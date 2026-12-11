@@ -8,7 +8,7 @@
              body, wide top and bottom bezels, round outer corners, the hinge
              between them), turned a little toward the viewer, with a soft
              white rim; the device's shape only (no logo, no wordmark), made
-             here from numbers (the owner's pick of six drafts, 2026-11-09)
+             here from numbers (the one chosen of six drafts)
   dot.png    one dot of the progress row under it
 
 Standard library only (zlib, struct): anti-aliased shapes from their signed
