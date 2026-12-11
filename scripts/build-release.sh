@@ -10,6 +10,8 @@
 #   out/release/openduo-VERSION-surface-duo2.packages        what is installed (dpkg -l)
 #   out/release/install-openduo.sh, udev-rules.sh            the installer and the USB
 #                                                            permission helper (Linux)
+#   out/release/duo2-dualboot-image                          the installer's helper for
+#                                                            --dual-boot (Android beside OpenDuo)
 #   out/release/SHA256SUMS                                   every file above
 #
 # and scripts/install-openduo.sh puts them on a phone. OpenDuo is installed in
@@ -111,10 +113,13 @@ awk '/^Package: /{p=$2} /^Version: /{v=$2} /^Status: install ok installed/{s=1} 
     "$O/release-status" | sort >"$REL/$name.packages"
 rm -f "$O/release-status"
 # The installer goes with the images (it needs nothing else from the
-# repository), and so does the helper that gives a Linux user USB access.
+# repository but its helper for --dual-boot), and so does the helper that
+# gives a Linux user USB access.
 install -m 0755 "$R/scripts/install-openduo.sh" "$REL/install-openduo.sh"
 install -m 0755 "$R/scripts/udev-rules.sh" "$REL/udev-rules.sh"
-(cd "$REL" && sha256sum -- *.img *.img.xz *.simg *.packages install-openduo.sh udev-rules.sh >SHA256SUMS)
+install -m 0755 "$R/scripts/duo2-dualboot-image" "$REL/duo2-dualboot-image"
+(cd "$REL" && sha256sum -- *.img *.img.xz *.simg *.packages install-openduo.sh udev-rules.sh \
+    duo2-dualboot-image >SHA256SUMS)
 chmod -R go-w "$REL"
 ls -la "$REL"
 echo "== done: $REL ($(grep -c '^openduo-' "$REL/$name.packages") OpenDuo packages)"
