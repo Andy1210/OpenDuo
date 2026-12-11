@@ -32,9 +32,12 @@ The install changed exactly three things:
 | Android's data was erased by the bootloader unlock | step 5: Android sets itself up as new |
 
 Everything else (the bootloaders, `vendor_boot`, `dtbo`, `super`, `modem`,
-`dsp`, `persist`, ...) is as before; OpenDuo only read it. While OpenDuo ran,
-the modem kept its own files in `modemst1` / `modemst2` up to date, as it
-does under Android: that is normal use, nothing to undo.
+`dsp`, `persist`, ...) is as before; OpenDuo only read it. That includes the
+modem's own files in `modemst1`, `modemst2`, `fsg` and `fsc`: under OpenDuo
+rmtfs serves them read only, and what the modem changes stays in memory
+until OpenDuo stops, so Android finds them as it left them.
+
+A phone installed with dual boot: "With dual boot" at the end.
 
 ## 1. Save your data from OpenDuo
 
@@ -91,8 +94,13 @@ adb shell /tmp/parted -m -s /dev/block/sda unit s print
 Compare the result with `parted-sda.m.txt` line by line: the same numbers,
 names, starts and ends. The new `userdata` has Linux's data type GUID, not
 the original one: that is fine (tried: Android finds it by name, and the
-factory reset of step 5 formats it). `$B/gpt-sda-head.bin` holds sda's GPT as
-it was before the install.
+factory reset of step 5 formats it). `$B/gpt-sda-head.bin` holds sda's GPT
+(and the `parted-sd?` files the tables) as the installer's first run found
+them: the phone before OpenDuo. Every later run saves today's beside them
+(`gpt-sda-head.now.bin`, `parted-sd?.now.txt`, `parted-sd?.now.m.txt`) and
+leaves those alone. An older install script rewrote them at every run: if
+`parted-sda.m.txt` shows `esp` and `linux`, take `START` and `END` from
+today's table, as above.
 
 ## 4. Put Android's boot images back
 
@@ -189,3 +197,83 @@ fastboot flashing lock               # confirm on the phone
 
 The phone erases itself and starts Android as new. Turn off OEM unlocking in
 Developer options afterwards if you like.
+
+## With dual boot
+
+A phone installed with `--dual-boot` ([INSTALL.md](INSTALL.md), "Dual boot
+with Android") has Android's own `userdata` after `linux`, and the dual-boot
+image in `boot_a` and `boot_b`. The ways back below are not tested on a
+phone yet ([hardware/dual-boot.md](hardware/dual-boot.md)). Steps 2 and 4 are
+the ones above. If the dual-boot image was made with `--android-boot FILE`
+(after an Android system update), step 4 writes that FILE into both slots:
+the backup's `boot_*.img` would be the UEFI or an older Android.
+
+### Back to Android only
+
+- **Keep Android and its data:** steps 2 and 4 only. With Android's own boot
+  images back in both slots, the phone starts Android without the boot
+  menu. `esp` and `linux` stay on the phone, unused: Android does not see
+  them, and their space stays OpenDuo's (OpenDuo itself no longer starts).
+- **All the space back to Android** (this erases Android's data too): steps
+  1 to 6 above. In step 3 remove three partitions instead of two, Android's
+  `userdata` (`U`) first:
+
+  ```sh
+  adb shell "$P rm U"
+  adb shell "$P rm L"
+  adb shell "$P rm E"
+  adb shell "$P mkpart userdata ${START}s ${END}s"
+  ```
+
+  `START` is the first sector of `esp` and `END` the last sector of
+  Android's `userdata` in TODAY's table (`adb shell /tmp/parted -m -s
+  /dev/block/sda unit s print`): together the whole `userdata` the phone
+  came with. The backup's first tables (`parted-sda.m.txt`,
+  `gpt-sda-head.bin`) stay the reference for a full stock restore: the new
+  `userdata` must have the bounds of their `userdata` line. If the first
+  tables show `esp` and `linux` instead of `userdata` (a backup directory
+  first written by an older install script), today's table is the reference
+  (step 3's note).
+
+### Back to OpenDuo only
+
+This erases Android and its data: copy off what you want to keep from Android
+first.
+
+1. Start the WOA recovery (step 2).
+2. Put the UEFI alone into both slots (`uefi_nosb.img` is in the UEFI zip,
+   which the installer unpacked into its `--woa` directory,
+   `~/.cache/openduo/woa` by default):
+
+   ```sh
+   adb push $W/uefi_nosb.img /tmp/uefi.img
+   for s in a b; do
+       adb shell "dd if=/tmp/uefi.img of=/dev/block/by-name/boot_$s bs=4194304 && sync"
+       phone=$(adb shell "head -c $(stat -c %s $W/uefi_nosb.img) /dev/block/by-name/boot_$s | sha256sum" | cut -c1-64)
+       [ "$phone" = "$(sha256sum $W/uefi_nosb.img | cut -c1-64)" ] && echo "ok boot_$s" || echo "DIFFERENT boot_$s"
+   done
+   ```
+
+3. Give Android's `userdata` to `linux`. With `L` and `U` the numbers of
+   `linux` and `userdata`, `LSTART` the first sector of `linux` and `END` the
+   last sector of `userdata` in today's table:
+
+   ```sh
+   adb shell /tmp/parted -m -s /dev/block/sda unit s print
+   P="/tmp/parted -s -a none /dev/block/sda"
+   adb shell "$P rm U"
+   adb shell "$P rm L"
+   adb shell "$P mkpart linux ext4 ${LSTART}s ${END}s"
+   adb shell /tmp/parted -m -s /dev/block/sda unit s print
+   ```
+
+   `linux` starts at the same sector as before, so the file system in it is
+   kept; only the partition is longer (`linux` keeps its number; OpenDuo
+   finds it by its name).
+4. `adb reboot`. OpenDuo starts as before (with the UEFI alone in both
+   slots, there is no boot menu any more).
+5. Grow the root file system into the new space. It grows by itself only at
+   the first start, so tell it to do so once more: as the administrator
+   (developer mode, [INSTALL.md](INSTALL.md), step 5),
+   `sudo rm /var/lib/duo2/growfs-done`, then restart. The next start grows it
+   early, as the first start did (`duo2-growfs-once.service`).

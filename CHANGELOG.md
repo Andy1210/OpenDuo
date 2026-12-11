@@ -83,6 +83,29 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   with an empty configuration that Settings > WiFi saves networks into.
 - The first start's clock begins at the image's build date instead of a date
   months earlier, until the network sets it.
+- Dual boot with Android: `install-openduo.sh --dual-boot` keeps a
+  `userdata` for Android at the end (32 GiB by default, `--android-size`) and
+  writes into `boot_a` / `boot_b` Android's own boot image with the WOA UEFI
+  and a boot menu added. After the bootloader's warning the menu offers
+  OpenDuo, Android and Android recovery; Volume Up / Down choose, Power
+  starts, OpenDuo after a 3 s countdown (`--menu-default`, `--menu-timeout`).
+  `--reinstall --dual-boot` converts a phone with OpenDuo alone (erasing
+  OpenDuo); on a phone with both it is meant to write OpenDuo again and keep
+  Android (not tested). `--update-boot` writes only a new dual-boot image
+  into `boot_a` / `boot_b` (about 60 MB) and refuses to undo an Android
+  system update (`--android-boot`). The backup's partition tables stay the
+  phone's before OpenDuo; each run saves today's beside them. Tested on a
+  Surface Duo 2: a phone with OpenDuo alone converted with `--reinstall
+  --dual-boot`, the menu from RAM and written with `--update-boot`, every
+  entry, the countdown, Power at once, the 60 s wait, restarts from both
+  systems, a forced power-off, Android's factory reset and first start (the
+  IMEI, an eSIM profile), the bootloader's own keys at the Microsoft logo.
+  Not tested: the install from stock Android, `--reinstall --dual-boot` on a
+  phone that already has both, `--menu-default android`, other
+  `--menu-timeout` values, `--android-size`, `--android-boot`, Android
+  system updates, charging while off, the ways back
+  ([docs/RESTORE.md](docs/RESTORE.md)); details in
+  [docs/hardware/dual-boot.md](docs/hardware/dual-boot.md).
 
 ### Security
 - Firewall closed by default; SSH only in developer mode, key login only.
@@ -159,6 +182,19 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - Test suites for the shell, settings, maintenance and devmode components.
 - One version source (`VERSION`) stamped into `/etc/os-release`, Settings >
   About, bug reports and the packages' versions.
+- `scripts/duo2-dualboot-image` makes a dual-boot image from a boot image
+  and the pinned WOA UEFI FD (the WOA Project's kernel patcher ported to
+  Python, MIT; `--select hinge` rebuilds the WOA Project's own image byte for
+  byte, a check of the port), reads the active slot from a GPT, describes
+  a boot image and says what a boot slot's start holds (`--kind`, for the
+  installer). Its boot menu (`scripts/dualboot-menu/`) is freestanding C
+  built with clang 18 into position-independent bytes kept in the tool,
+  drawn into the bootloader's splash memory from pictures made at build time
+  (`make-art.py`: OpenDuo's splash drawing and Cantarell text), and reads
+  the keys through the SPMI PMIC arbiter; every failure starts the default.
+  The bytes and the pictures are rebuilt and compared in CI, and the menu
+  runs in an emulator (unicorn) against a model of the arbiter, a timer and
+  a device tree, every frame checked pixel for pixel.
 - Over-the-air updates without reflashing: a Debian package for every OpenDuo
   component, built reproducibly in containers; a signed apt repository with
   stable and testing suites, published by a release workflow; packaged kernels

@@ -12,6 +12,7 @@ not tested, the note says so. Status tables are in the top-level
 | [boot.md](boot.md) | seamless boot, early display from the initramfs, read-only ESP |
 | [camera.md](camera.md) | the four sensors, libcamera, orientation and colour |
 | [display.md](display.md) | panels, 90 Hz, external display over USB-C |
+| [dual-boot.md](dual-boot.md) | the dual-boot image and its boot menu, what was tested |
 | [location.md](location.md) | geoclue, the modem's GNSS, the Android bridge |
 | [power.md](power.md) | automatic sleep, wake sources, WoWLAN, charge hold |
 | [security.md](security.md) | who may do what: the one-user model, trust, QRTR |

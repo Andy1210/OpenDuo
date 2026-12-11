@@ -29,6 +29,7 @@ mistakes on this phone cannot be undone.
 | `kernel/patches/` | the kernel series on top of Linux v7.3.4, with [SERIES.md](kernel/patches/SERIES.md) | patches (GPL-2.0) |
 | `kernel/config/`, `kernel/drafts/` | the config fragment; patches not applied yet | |
 | `scripts/` | build scripts, firmware extraction, the phone-driving tools (`lib/remote.sh`, `duo2-try`, `duo2-promote`, `duo2-*` tests), `check-personal-data`, `lint-services` | shell, Python |
+| `scripts/dualboot-menu/` | the dual-boot image's boot menu (`menu.c`), its pictures (`make-art.py` -> `art.h`) and `build-menu` (its bytes into `duo2-dualboot-image`) | C, Python |
 | `build/` | the `duo2-build` container (kernel, firmware tools) | Dockerfile |
 | `docs/` | install, restore, updates, devices proposal; `docs/hardware/` = subsystem notes | Markdown |
 
