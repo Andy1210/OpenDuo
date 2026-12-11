@@ -1100,10 +1100,9 @@ class MenuRealKernel(unittest.TestCase):
 
 
 # docs/hardware/dual-boot.md: the menu image made from Microsoft's
-# 2023.501.541 boot.img with the default settings, the one tested on a Surface
-# Duo 2. A change to menu.c changes it: build it, then change this and the
-# doc together.
-MENU_2023_501_541 = "e606ff566dd552db1eb22caea22f71a20d6be9a2e429c51f45e8053c242ece57"
+# 2023.501.541 boot.img with the default settings. A change to menu.c or to
+# the drawing changes it: build it, then change this and the doc together.
+MENU_2023_501_541 = "0abfef3c32f1e313da2096845750864297285a183cdb0d1cf77ce43180183378"
 
 
 class MenuAgainstWoa(unittest.TestCase):

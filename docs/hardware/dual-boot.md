@@ -31,7 +31,7 @@ are Android's, unchanged.
 
 | `duo2-dualboot-image`, from 2023.501.541's `boot.img` and the 2611.01 FD | sha256 |
 |---|---|
-| the default (the boot menu, the settings tested) | `e606ff566dd552db1eb22caea22f71a20d6be9a2e429c51f45e8053c242ece57` |
+| the default (the boot menu, the settings tested) | `0abfef3c32f1e313da2096845750864297285a183cdb0d1cf77ce43180183378` |
 | `--select hinge` (the WOA Project's own prebuilt image) | `4edb8816c803104ab6191926e4bc7686bc8cd21dc6ccbd7c4045349d4a6340ec` |
 | `--select hinge --open-boots android` | `d91c635822e68872b2aa4224deba30139d30fcce74273796b45d68d1860ce08a` |
 
@@ -67,7 +67,7 @@ framebuffer.
 started. Android: x0-x3 and sp as the bootloader left them, then the
 kernel's own first branch. Android recovery: Android's path with every
 `androidboot.force_normal_boot=1` in `/chosen/bootargs` overwritten by
-spaces in place; Android 11's recovery-as-boot `init` then starts the
+spaces in place; Android's recovery-as-boot `init` then starts the
 recovery.
 
 **Fallbacks.** Every wait has a time limit. No key: the default after the
@@ -109,13 +109,14 @@ menu's frames as PNG files.
 | the timer | CNTVCT_EL0 / CNTFRQ_EL0 | the SM8350's timer is 19.2 MHz (`arch_timer` in Linux's log); CNTFRQ read 19.2 MHz on the phone |
 | the splash region | `/reserved-memory/splash_region` `reg`, from the device tree the bootloader passes | Microsoft's vendor_boot device tree: `splash_region` (label `cont_splash_region`) `<0 0xe1000000 0 0x2300000>`, cells 2/2; the bootloader (LinuxLoader) reads the UEFI variable `DisplaySplashBufferInfo` and puts its address and size into that `reg` (exactly 16 bytes). OpenDuo's own DTS reserves the same region |
 | the frame | 1344 x 1892, 5376 bytes a line, XRGB8888, not turned, at the region's start | the WOA UEFI's SimpleFbDxe (1344 x 1892, PixelBlueGreenRedReserved8BitPerColor, at 0xE1000000, the left panel); measured on the phone |
-| recovery | blank `androidboot.force_normal_boot=1` in /chosen/bootargs, same length | the bootloader appends it for a normal start and leaves it out for recovery mode; the kernel extends its command line with the device tree's (CONFIG_CMDLINE_EXTEND); Android 11's `init` looks for the token in /proc/cmdline; seen on the phone |
+| recovery | blank `androidboot.force_normal_boot=1` in /chosen/bootargs, same length | the bootloader appends it for a normal start and leaves it out for recovery mode; the kernel extends its command line with the device tree's (CONFIG_CMDLINE_EXTEND); Android's `init` looks for the token in /proc/cmdline; seen on the phone |
 
 ## Tested on a phone
 
 One Surface Duo 2, 2026-12-10 and 2026-12-11, Microsoft's 2023.501.541 boot
 image, the WOA UEFI 2611.01, the menu image with the default settings
-(sha256 `e606ff56...ece57`):
+(sha256 `e606ff56...ece57`; today's differs from it only in the Android
+entry's second line, "Normal start" in place of an Android version):
 
 | What | Result |
 |---|---|
@@ -154,7 +155,7 @@ IMEI and every serial: their first and last two characters only.
    recovery image):
 
    ```sh
-   scripts/duo2-dualboot-image --info ANDROID_BOOT.img     # "Android 11.0.0 ...", not "holds a UEFI"
+   scripts/duo2-dualboot-image --info ANDROID_BOOT.img     # "Android's own kernel (not a dual-boot image)"
    scripts/duo2-dualboot-image --boot ANDROID_BOOT.img --fd FD.zip --out /tmp/dualboot-menu.img
    ```
 

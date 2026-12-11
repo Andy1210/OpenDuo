@@ -123,7 +123,7 @@ MARGIN = 4  # the Lanczos filter reaches 3 px beyond an edge
 CLEAR, SOLID = 4, 251  # alphas at most CLEAR are 0, at least SOLID 255 (the filter's ringing)
 
 ENTRIES = ("OpenDuo", "Android", "Android recovery")
-SUBTITLES = ("Linux", "Android 11", "Factory reset, sideload")
+SUBTITLES = ("Linux", "Normal start", "Factory reset, sideload")
 DEFAULT_NOTE = ", the default"
 STATUS_IN = tuple("Starting %s in " % e for e in ENTRIES[:2])
 STATUS_S = " s"
