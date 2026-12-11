@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""build-menu: compile the dual-boot image's boot menu (menu.c, with
+art.h's pictures) into the bytes scripts/duo2-dualboot-image appends to a
+kernel, and write them into that tool (the block at its end: MENU_SHA256 and
+MENU_ZLIB_B64), so the tool stays one file (the release ships it alone).
+
+    scripts/dualboot-menu/build-menu            write the block
+    scripts/dualboot-menu/build-menu --check    compare a fresh build with it
+
+There is no linker on the build machine and the menu needs none. clang
+compiles the source to assembly; every constant there is marked for .text
+(section attribute), but clang gives data its own section of that name
+(other flags), so this script puts every ".section .text,..." line back into
+the one .text before clang assembles it. -mcmodel=tiny makes every reference
+PC-relative (adr, ldr literal, b / bl), which the assembler resolves inside
+the one section. The script refuses an object with a relocation, an undefined
+symbol, a non-empty section other than .text, or an entry that is not the
+first byte, so the bytes run wherever they are copied. Then it writes the
+code's length into the blob's header (offset 4).
+
+Same compiler, same bytes: the block records clang's version, and
+tests/test_dualboot_menu.py runs --check when that version is installed.
+"""
+
+import argparse
+import base64
+import hashlib
+import os
+import struct
+import subprocess
+import sys
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SOURCE = os.path.join(HERE, "menu.c")
+TOOL = os.path.join(os.path.dirname(HERE), "duo2-dualboot-image")
+CLANG = os.environ.get("CLANG", "clang-18")
+MAGIC = b"ODMENU01"
+MAX_ALIGN = 16  # duo2-dualboot-image places the blob on a 16-byte boundary
+
+FLAGS = [
+    "--target=aarch64-none-elf",
+    "-std=c11",
+    "-O2",
+    "-ffreestanding",
+    "-fno-builtin",
+    "-nostdlib",
+    "-mgeneral-regs-only",  # no FP / SIMD: the FP unit may be trapped this early
+    "-mstrict-align",  # Device memory with the MMU off: no unaligned access
+    "-mcmodel=tiny",  # adr / ldr literal: PC-relative, resolved in the section
+    "-fno-pic",
+    "-fno-jump-tables",  # no tables of addresses (they would need relocations)
+    "-fno-stack-protector",
+    "-fno-asynchronous-unwind-tables",
+    "-fno-unwind-tables",
+    "-fno-addrsig",
+    "-fno-ident",
+    "-fno-common",
+    "-g0",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+]
+
+
+class BuildError(Exception):
+    pass
+
+
+def clang_version():
+    out = subprocess.run([CLANG, "--version"], capture_output=True, text=True, check=True).stdout
+    return out.splitlines()[0].strip()
+
+
+def elf_sections(obj):
+    """{name: (type, flags, offset, size, addralign)} of an ELF64 LE object."""
+    if obj[:4] != b"\x7fELF" or obj[4] != 2 or obj[5] != 1:
+        raise BuildError("not a little-endian ELF64 object")
+    (shoff,) = struct.unpack_from("<Q", obj, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", obj, 0x3A)
+    heads = [struct.unpack_from("<IIQQQQIIQQ", obj, shoff + i * shentsize) for i in range(shnum)]
+    names = heads[shstrndx][4]
+
+    def name(off):
+        return obj[names + off : obj.index(b"\0", names + off)].decode()
+
+    return {name(h[0]): (h[1], h[2], h[4], h[5], h[8]) for h in heads if h[1] != 0}, heads
+
+
+def symbols(obj, heads):
+    """[(name, value, section index, info)] from .symtab."""
+    out = []
+    for h in heads:
+        if h[1] != 2:  # SHT_SYMTAB
+            continue
+        strtab = heads[h[6]]
+        for i in range(h[5] // 24):
+            st_name, st_info, _other, shndx, value, _size = struct.unpack_from(
+                "<IBBHQQ", obj, h[4] + i * 24
+            )
+            s = strtab[4] + st_name
+            out.append((obj[s : obj.index(b"\0", s)].decode(), value, shndx, st_info))
+    return out
+
+
+def run(args, data, cwd):
+    p = subprocess.run(args, input=data, capture_output=True, cwd=cwd)
+    if p.returncode:
+        raise BuildError("%s failed:\n%s" % (args[0], p.stderr.decode(errors="replace")))
+    return p.stdout
+
+
+def one_section(asm):
+    """The assembly with every section of .text's name put into .text."""
+    out = []
+    for line in asm.decode().splitlines():
+        words = line.split()
+        if words and words[0] == ".section":
+            name = words[1].split(",")[0].strip('"')
+            if name == ".text":
+                line = "\t.text"
+            elif name != ".note.GNU-stack":
+                raise BuildError("the compiler put something into %s, not .text" % name)
+        elif words and words[0] in (".data", ".bss", ".rodata"):
+            raise BuildError("the compiler put something into %s, not .text" % words[0])
+        out.append(line)
+    return ("\n".join(out) + "\n").encode()
+
+
+def compile_menu(source=SOURCE):
+    """The blob's bytes (code length filled in) from menu.c."""
+    return check_object(compile_object(source))
+
+
+def compile_object(source=SOURCE):
+    """menu.c's object file, its sections merged into one .text."""
+    here = os.path.dirname(os.path.abspath(source))
+    with open(source, "rb") as f:
+        src = f.read()
+    asm = run([CLANG, *FLAGS, "-I", here, "-S", "-o", "-", "-x", "c", "-"], src, here)
+    obj = run(
+        [CLANG, "--target=aarch64-none-elf", "-c", "-o", "-", "-x", "assembler", "-"],
+        one_section(asm),
+        here,
+    )
+    return obj
+
+
+def check_object(obj):
+    secs, heads = elf_sections(obj)
+    for name, (typ, flags, _off, size, _align) in secs.items():
+        if typ in (4, 9):  # SHT_RELA, SHT_REL
+            raise BuildError("the object has relocations (%s): something is not in .text" % name)
+        if name in (".text", ".symtab", ".strtab", ".shstrtab", ".note.GNU-stack"):
+            continue
+        if flags & 0x2 and size:  # SHF_ALLOC with contents
+            raise BuildError(
+                "the object has a section %s of %d bytes: only .text may" % (name, size)
+            )
+    typ, flags, off, size, align = secs[".text"]
+    if align > MAX_ALIGN:
+        raise BuildError(".text wants %d-byte alignment, the blob gets %d" % (align, MAX_ALIGN))
+    text = bytearray(obj[off : off + size])
+    text_index = [i for i, h in enumerate(heads) if h[1] == 1 and h[4] == off][0]
+    for name, value, shndx, _info in symbols(obj, heads):
+        if shndx == 0 and name:
+            raise BuildError("undefined symbol %s (a library call the compiler made?)" % name)
+        if name == "menu_start" and (shndx != text_index or value != 0):
+            raise BuildError("menu_start is not the first byte of .text")
+    if text[8:16] != MAGIC or text[3] != 0x14:
+        raise BuildError("the blob does not start with the entry's branch and the magic")
+    struct.pack_into("<I", text, 4, len(text))
+    return bytes(text)
+
+
+def markers(what):
+    return (
+        "# --- %s (scripts/dualboot-menu/build-menu writes this block) ---" % what,
+        "# --- end of %s ---" % what,
+    )
+
+
+def block(blob, version, source=SOURCE, name="MENU", what="the boot menu's bytes"):
+    """The tool's block for these bytes."""
+    begin, end = markers(what)
+    b64 = base64.b64encode(zlib.compress(blob, 9)).decode()
+    lines = [
+        begin,
+        "# %s compiled by %s: %d bytes, zlib-compressed, base64."
+        % (os.path.basename(source), version, len(blob)),
+        '%s_SHA256 = "%s"' % (name, hashlib.sha256(blob).hexdigest()),
+        '%s_ZLIB_B64 = """' % name,
+        *(b64[i : i + 96] for i in range(0, len(b64), 96)),
+        '"""',
+        end,
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def split_tool(text, what="the boot menu's bytes"):
+    """(before, the block, after) of the tool's text."""
+    begin, end = markers(what)
+    a = text.find(begin + "\n")
+    b = text.find(end + "\n")
+    if a < 0 or b < a:
+        raise BuildError("%s has no block between its markers for %s" % (TOOL, what))
+    b += len(end) + 1
+    return text[:a], text[a:b], text[b:]
+
+
+def blob_in(block_text, name="MENU"):
+    """The bytes the tool's block holds (its sha256 checked)."""
+    sha = block_text.split('%s_SHA256 = "' % name, 1)[1].split('"', 1)[0]
+    b64 = block_text.split('%s_ZLIB_B64 = """' % name, 1)[1].split('"""', 1)[0]
+    blob = zlib.decompress(base64.b64decode("".join(b64.split())))
+    if hashlib.sha256(blob).hexdigest() != sha:
+        raise BuildError("the tool's %s bytes do not match their %s_SHA256" % (name, name))
+    return blob
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Build the dual-boot menu into duo2-dualboot-image.")
+    p.add_argument("--check", action="store_true", help="compare a fresh build with the tool's")
+    p.add_argument("--tool", default=TOOL)
+    a = p.parse_args(argv)
+    try:
+        version = clang_version()
+        with open(a.tool) as f:
+            text = f.read()
+        blob = compile_menu()
+        before, old, after = split_tool(text)
+        if a.check:
+            if blob_in(old) != blob:
+                sys.stderr.write(
+                    "build-menu: the boot menu's bytes in the tool differ from a fresh build of "
+                    "menu.c (%s)\n" % version
+                )
+                return 1
+            print(
+                "the boot menu's bytes in the tool are the build of menu.c (%d bytes)" % len(blob)
+            )
+            return 0
+        text = before + block(blob, version) + after
+        print("menu.c: %d bytes, sha256 %s" % (len(blob), hashlib.sha256(blob).hexdigest()))
+        with open(a.tool + ".tmp", "w") as f:
+            f.write(text)
+        os.chmod(a.tool + ".tmp", os.stat(a.tool).st_mode)
+        os.replace(a.tool + ".tmp", a.tool)
+        print("wrote the block into %s" % a.tool)
+        return 0
+    except (BuildError, OSError, subprocess.CalledProcessError) as e:
+        sys.stderr.write("build-menu: %s\n" % e)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
