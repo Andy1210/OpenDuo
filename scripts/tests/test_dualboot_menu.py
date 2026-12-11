@@ -28,6 +28,7 @@ Pillow, FreeType, raqm and the Cantarell files are the ones it records).
 """
 
 import array
+import gc
 import importlib.machinery
 import importlib.util
 import os
@@ -461,6 +462,12 @@ class Run:
         self.dtb_after = bytes(uc.mem_read(DTB_AT, len(dtb)))
         self.memory = bytes(uc.mem_read(IMAGE, len(field)))
         self.copied = bytes(uc.mem_read(dbi.ZETA_STACK_BASE, dbi.ZETA_STACK_SIZE))
+        # The emulator holds the guest's memory and its hooks hold this object:
+        # a reference cycle Python's collector reaches only now and then, so a
+        # suite of runs kept gigabytes alive. Free it before the next run.
+        self.uc = None
+        del uc
+        gc.collect()
 
     def mrs(self, uc, reg, cp, _):
         key = (cp.op0, cp.op1, cp.crn, cp.crm, cp.op2)
