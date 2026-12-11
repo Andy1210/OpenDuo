@@ -5,6 +5,8 @@ the phone's state in $FAKEPHONE (a directory):
 
     state.json   mode (android, fastboot, recovery, off), serial, unlocked,
                  product, the sda table, other devices on the bus;
+                 disks: the tables of other disks ({"sde": [partitions]}),
+                 whose first bytes (the GPT) are blk/sde;
                  noperm: the modes in which this user may not open the
                  phone (no udev rule), slow: seconds per MiB copied
     blk/NAME     the partitions' contents (by-name and sdaN)
@@ -75,7 +77,7 @@ def dev_path(st, dev):
                     open(path, "wb").close()
                 return path
         return blk(name)
-    m = re.fullmatch(r"/dev/block/(sda\d+)", dev)
+    m = re.fullmatch(r"/dev/block/(sd[a-z]\d*)", dev)
     if m:
         return blk(m.group(1))
     raise SystemExit("fakephone: unknown device %s" % dev)
@@ -86,9 +88,11 @@ def names(st):
     return sorted(set(out) | {p["name"] for p in st["sda"]})
 
 
-def parted_m(st):
-    lines = ["BYT;", "/dev/block/sda:%ds:scsi:4096:4096:gpt:FAKE UFS:;" % st["sda_sectors"]]
-    for p in sorted(st["sda"], key=lambda p: p["num"]):
+def parted_m(st, disk="sda"):
+    parts = st["sda"] if disk == "sda" else st.get("disks", {}).get(disk, [])
+    sectors = st["sda_sectors"] if disk == "sda" else 1000000
+    lines = ["BYT;", "/dev/block/%s:%ds:scsi:4096:4096:gpt:FAKE UFS:;" % (disk, sectors)]
+    for p in sorted(parts, key=lambda p: p["num"]):
         lines.append(
             "%d:%ds:%ds:%ds:%s:%s:%s;"
             % (
@@ -114,7 +118,7 @@ def parted(st, args):
         return "Model: FAKE (scsi)\nDisk %s\n" % dev
     if dev != "/dev/block/sda":
         if cmd == ["unit", "s", "print"]:
-            return "BYT;\n%s:1000s:scsi:4096:4096:gpt:FAKE:;\n" % dev
+            return parted_m(st, dev.rsplit("/", 1)[1])
         raise SystemExit("fakephone: parted on %s: %s" % (dev, cmd))
     if cmd == ["unit", "s", "print"]:
         return parted_m(st)
@@ -122,6 +126,8 @@ def parted(st, args):
         st["sda"] = [p for p in st["sda"] if p["num"] != int(cmd[1])]
         return ""
     if cmd[0] == "mkpart":
+        if len(cmd) == 4:  # mkpart NAME START END: no file system type
+            cmd = cmd[:2] + [""] + cmd[2:]
         name, fs, start, end = cmd[1], cmd[2], int(cmd[3].rstrip("s")), int(cmd[4].rstrip("s"))
         for p in st["sda"]:
             if not (end < p["start"] or start > p["end"]):
@@ -155,7 +161,8 @@ def shell(st, line):
         # Like the WOA recovery: the whole disks are listed by name too.
         return "\r\n".join(names(st) + ["sda", "sdb"]) + "\r\n"
     if line == "ls /dev/block/":
-        return "by-name\r\nsda\r\nsdb\r\nsdg\r\nloop0\r\n"
+        disks = sorted({"sda", "sdb", "sdg"} | set(st.get("disks", {})))
+        return "\r\n".join(["by-name"] + disks + ["loop0"]) + "\r\n"
     if line in ("chmod 755 /tmp/parted", "sync"):
         return ""
     if line.startswith("/tmp/parted "):
@@ -173,6 +180,13 @@ def shell(st, line):
         with open(tmp, "rb") as src, open(dev_path(st, m.group(1)), "r+b") as dst:
             dst.write(src.read())
         os.remove(tmp)
+        return ""
+    m = re.fullmatch(
+        r"dd if=/dev/zero of=(/dev/block/sda\d+) bs=4194304 count=1 2>/dev/null; sync", line
+    )
+    if m:
+        with open(dev_path(st, m.group(1)), "r+b") as f:
+            f.write(bytes(4 << 20))
         return ""
     m = re.fullmatch(r"blockdev --getsize64 (\S+)", line)
     if m:
@@ -245,6 +259,11 @@ def adb(st, argv):
         sys.stdout.write(shell(st, " ".join(cmd[1:])))
         return st
     elif cmd[0] == "exec-out":
+        m = re.fullmatch(r"dd if=(\S+) bs=4096 count=(\d+) 2>/dev/null", cmd[1])
+        if m and os.path.exists(dev_path(st, m.group(1))):
+            with open(dev_path(st, m.group(1)), "rb") as f:
+                sys.stdout.buffer.write(f.read(int(m.group(2)) * 4096))
+            return st
         if cmd[1] == "dd if=/dev/block/sda bs=4096 count=6 2>/dev/null":
             sys.stdout.buffer.write(b"GPT" * 8192)
             return st
