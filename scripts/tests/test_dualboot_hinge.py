@@ -15,6 +15,7 @@ skipped. From scripts/:
     python3 -m unittest tests.test_dualboot_hinge
 """
 
+import gc
 import importlib.machinery
 import importlib.util
 import os
@@ -94,6 +95,11 @@ class Run:
             self.end = "no end in %d steps (pc 0x%x)" % (limit, uc.reg_read(A.UC_ARM64_REG_PC))
         self.memory = bytes(uc.mem_read(LOAD, len(self.image)))
         self.copied = bytes(uc.mem_read(dbi.ZETA_STACK_BASE, dbi.ZETA_STACK_SIZE))
+        # The emulator holds the guest's memory and its hooks hold this object:
+        # a reference cycle Python's collector reaches only now and then, so a
+        # suite of runs kept gigabytes alive. Free it before the next run.
+        del uc
+        gc.collect()
 
     def tlmm_read(self, uc, offset, size, data):
         v = (0xFFFFFFFE | self.hall) if offset == 4 and size == 4 else 0
