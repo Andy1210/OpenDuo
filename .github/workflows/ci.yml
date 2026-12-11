@@ -30,6 +30,7 @@ env:
   CLANG_FORMAT_VERSION: "23.1.5"
   RUST_TOOLCHAIN: "1.100.0"
   KERNEL_TAG: "v7.3.4"
+  UNICORN_VERSION: "2.1.4"
 
 jobs:
   changes:
@@ -83,7 +84,7 @@ jobs:
               ("hotspot", "hotspot", "tests", "test*.py", ()),
               ("maint", "maint", "tests", "test*.py", ()),
               ("power", "power", "tests", "test*.py", ()),
-              ("scripts", "scripts", "tests", "test*.py", ()),
+              ("scripts", "scripts", "tests", "test*.py", ("rootfs/plymouth/",)),
               ("telephony", "telephony", "tests", "test*.py", ()),
               ("duo-settings", "shell/duo-settings", "tests", "test*.py", ()),
               ("duo-shell", "shell/duo-shell", "tests", "test*.py", ("homecrypt/",)),
@@ -178,9 +179,56 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends python3-gi gir1.2-glib-2.0 gir1.2-gdkpixbuf-2.0
+      - name: The dual-boot menu's toolchain and emulator (scripts)
+        # Ubuntu 24.04's clang-18, python3-pil and fonts-cantarell are what
+        # art.h and the menu's bytes record; the tests run in this venv, so
+        # the emulated ones cannot skip; llvm-18 brings the disassemblers the
+        # tests compare with.
+        if: matrix.name == 'scripts'
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends clang-18 llvm-18 python3-pil python3-venv fonts-cantarell
+          /usr/bin/python3 -m venv --system-site-packages /tmp/emu
+          /tmp/emu/bin/pip install -q "unicorn==$UNICORN_VERSION"
+          /tmp/emu/bin/python -c 'import unicorn, PIL'
+          scripts/dualboot-menu/build-menu --check
+          /tmp/emu/bin/python scripts/dualboot-menu/make-art.py --check
+          echo "PYTHON=/tmp/emu/bin/python" >> "$GITHUB_ENV"
+      - name: The WOA Project's files the installer pins (scripts)
+        # About 110 MB, so the tests that run a whole install against the
+        # pretend phone do not skip. The URLs and sha256s are the installer's
+        # own; the cache is keyed by the sha256s.
+        if: matrix.name == 'scripts'
+        id: woa
+        run: |
+          eval "$(grep -E '^(UEFI_URL|UEFI_ZIP|UEFI_ZIP_SHA|GUIDES|HEADLESS_SHA|PARTED_SHA|FD_URL|FD_ZIP|FD_ZIP_SHA)=' scripts/install-openduo.sh)"
+          : "${UEFI_URL:?}" "${UEFI_ZIP:?}" "${UEFI_ZIP_SHA:?}" "${GUIDES:?}" "${HEADLESS_SHA:?}" \
+              "${PARTED_SHA:?}" "${FD_URL:?}" "${FD_ZIP:?}" "${FD_ZIP_SHA:?}"
+          {
+              echo "$UEFI_ZIP_SHA $UEFI_ZIP $UEFI_URL"
+              echo "$HEADLESS_SHA surfaceduo2-headless.img $GUIDES/surfaceduo2-headless.img"
+              echo "$PARTED_SHA parted $GUIDES/parted"
+              echo "$FD_ZIP_SHA $FD_ZIP $FD_URL"
+          } > /tmp/woa.pins
+          echo "key=woa-$(cut -d' ' -f1 /tmp/woa.pins | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        if: matrix.name == 'scripts'
+        with:
+          path: /tmp/woa
+          key: ${{ steps.woa.outputs.key }}
+      - name: The WOA Project's files, downloaded and checked (scripts)
+        # A download that fails or a sha256 that differs fails the job: the
+        # tests must not skip quietly.
+        if: matrix.name == 'scripts'
+        run: |
+          mkdir -p /tmp/woa
+          while read -r sha name url; do
+              [ -f "/tmp/woa/$name" ] || curl -fsSL --retry 3 -o "/tmp/woa/$name" "$url"
+              echo "$sha  /tmp/woa/$name" | sha256sum -c --quiet
+          done < /tmp/woa.pins
+          echo "OPENDUO_TEST_WOA=/tmp/woa" >> "$GITHUB_ENV"
       - name: unittest
         working-directory: ${{ matrix.dir }}
-        run: /usr/bin/python3 -B -m unittest discover -s "${{ matrix.start }}" -p "${{ matrix.pattern }}"
+        run: ${PYTHON:-/usr/bin/python3} -B -m unittest discover -s "${{ matrix.start }}" -p "${{ matrix.pattern }}"
 
   netns:
     # The firewall and hotspot tables, end to end in network namespaces.
