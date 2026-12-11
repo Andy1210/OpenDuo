@@ -8,9 +8,12 @@ Settings app made for the two panels and the hinge.
 
 It replaces Android on the phone: Android's user data partition becomes
 OpenDuo's root, and the stock system partitions stay, so Android can be put
-back ([docs/RESTORE.md](docs/RESTORE.md)). It boots through the
-[WOA Project](https://github.com/WOA-Project)'s UEFI for the Surface Duo 2 and
-systemd-boot. There is no Android kernel and no Android underneath.
+back ([docs/RESTORE.md](docs/RESTORE.md)). Or it goes beside Android, and a
+boot menu at every start chooses (partly tested on a Surface Duo 2:
+[docs/INSTALL.md](docs/INSTALL.md), "Dual boot with Android"). It boots
+through the [WOA Project](https://github.com/WOA-Project)'s UEFI for the
+Surface Duo 2 and systemd-boot. There is no Android kernel and no Android
+underneath.
 
 > **Status: development preview (0.1.0-dev).** A release image and one script
 > on a Linux computer install it ([docs/INSTALL.md](docs/INSTALL.md));
@@ -64,10 +67,11 @@ mode the phone is turned, with the desk panel above the keyboard.
 
 ## Hardware status
 
-As of 2026-11-17, on the maintainer's phone. **Works**: tested on the phone.
-**Partial**: some of it is tested, the notes say what is not. **In
-progress**: being worked on, not usable yet. **Not tested**: the code exists
-but has not been tried with real hardware. **No**: not available.
+As of 2026-11-17 (dual boot: 2026-12-11), on the maintainer's phone.
+**Works**: tested on the phone. **Partial**: some of it is tested, the notes
+say what is not. **In progress**: being worked on, not usable yet. **Not
+tested**: the code exists but has not been tried with real hardware. **No**:
+not available.
 
 | Part | Status | Notes |
 |---|---|---|
@@ -100,6 +104,7 @@ but has not been tried with real hardware. **No**: not available.
 | Hotspot | Works | The WiFi hotspot works next to the phone's own WiFi connection (a phone connected and browsed); Settings lists the connected devices. USB tethering works too |
 | Fingerprint | No | The sensor belongs to the secure world; no realistic path for now |
 | NFC | No | Not started |
+| Dual boot with Android | Partial | `install-openduo.sh --dual-boot`: a boot menu after the bootloader's warning (OpenDuo, Android, Android recovery; the volume keys choose, Power starts, OpenDuo after 3 s). Works on the phone: converting a phone with OpenDuo alone (`--reinstall --dual-boot`), `--update-boot`, every entry, restarts, a forced power-off, Android's factory reset and first start (the IMEI, an eSIM profile). Not tested: the install from stock Android, `--reinstall --dual-boot` on a phone that already has both, `--menu-default android`, other `--menu-timeout` values, `--android-size`, `--android-boot`, Android system updates, charging while off, the ways back ([docs/hardware/dual-boot.md](docs/hardware/dual-boot.md)) |
 
 ## What the software does
 
@@ -150,6 +155,8 @@ Android.
 
 - [docs/INSTALL.md](docs/INSTALL.md): the first install, from stock Android.
 - [docs/RESTORE.md](docs/RESTORE.md): back to stock Android.
+- [docs/hardware/](docs/hardware/README.md): notes on the subsystems, dual
+  boot with Android included ([dual-boot.md](docs/hardware/dual-boot.md)).
 - [CONTRIBUTING.md](CONTRIBUTING.md): building, testing, code standards, pull requests.
 - [AGENTS.md](AGENTS.md): the rules for AI coding agents working in this repository.
 - [docs/DEVICES.md](docs/DEVICES.md): a proposal for keeping the
@@ -181,6 +188,17 @@ contain.
 - [touch/](touch/) and `rootfs/overlay/usr/local/sbin/duo2-pend`:
   **Apache-2.0** ([touch/LICENSE](touch/LICENSE)); the touch daemon comes from
   luma-duo2 (none24smu, Apache-2.0).
+- [scripts/duo2-dualboot-image](scripts/duo2-dualboot-image): its kernel patch
+  (appending the UEFI, the hinge test) is ported from the WOA Project's
+  [SurfaceDuoDualBootKernelImagePatcher](https://github.com/WOA-Project/SurfaceDuoDualBootKernelImagePatcher)
+  (**MIT**, Copyright (c) 2021-2023 The DuoWoA authors; the notice is in the
+  file); the rest of the file, the boot menu
+  ([scripts/dualboot-menu/](scripts/dualboot-menu/)) included, is
+  GPL-3.0-or-later. The menu's text is rendered from Cantarell (SIL Open Font
+  License 1.1,
+  [scripts/dualboot-menu/OFL-Cantarell.txt](scripts/dualboot-menu/OFL-Cantarell.txt)),
+  its picture is OpenDuo's boot splash drawing
+  ([rootfs/plymouth/make-theme.py](rootfs/plymouth/make-theme.py)).
 - A file with its own `SPDX-License-Identifier` line is under that license.
 - [kernel/](kernel/): **GPL-2.0**, like the Linux kernel the patches change
   ([kernel/LICENSE](kernel/LICENSE)); patches by other authors keep their

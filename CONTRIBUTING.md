@@ -81,6 +81,7 @@ Run the commands from the repository root unless the column says otherwise.
 | telephony/81voltd, telephony/lpac | `telephony/81voltd/build.sh`, `telephony/lpac/build.sh` | `cd telephony && python3 -m unittest discover -s tests` | | `telephony/install.sh` |
 | video, rootfs | none | none | `scripts/lint-services video rootfs` | `video/install.sh`; rootfs: the image |
 | scripts | none | `cd scripts && python3 -m unittest discover -s tests` | `scripts/lint-services scripts` | |
+| [scripts/dualboot-menu](scripts/dualboot-menu/README.md) (the dual-boot menu) | `scripts/dualboot-menu/build-menu`, `scripts/dualboot-menu/make-art.py` (clang 18, Pillow, fonts-cantarell) | both with `--check`; `cd scripts && python3 -m unittest tests.test_dualboot_menu tests.test_dualboot_hinge tests.test_dualboot_image` (unicorn 2.1.4) | `scripts/lint-services scripts` | `scripts/install-openduo.sh --update-boot` |
 | [kernel](kernel/patches/SERIES.md) | `scripts/build-kernel.sh` | none | `checkpatch.pl --strict` (below) | `scripts/duo2-try`, then `scripts/duo2-promote` |
 | stock | none (Python) | `cd stock && python3 -m unittest discover -s tests` | `scripts/lint-services stock` | the package `openduo-stock-surface-duo2` (runs once at the first start) |
 | the image | `scripts/build-images.sh` (a developer's image, with `firmware/linux`) | `ROOTFS_ONLY=1 scripts/build-images.sh` + `scripts/rootfs-compare.sh` (compare with a phone) | | [docs/INSTALL.md](docs/INSTALL.md), by hand |
@@ -158,7 +159,11 @@ real phone: **Works**, **Partial** (say what is not tested), **In progress**,
   `Docs: ...`). The body says why, and what was measured or tested.
 - Kernel patches follow the kernel's own rules (above).
 - Keep generated files, build output and anything from `out/`, `src/`,
-  `firmware/` or `dumps/` out of the commit.
+  `firmware/` or `dumps/` out of the commit. Two generated files are
+  committed on purpose: `scripts/dualboot-menu/art.h` and the boot menu's
+  bytes in `scripts/duo2-dualboot-image`
+  ([scripts/dualboot-menu/README.md](scripts/dualboot-menu/README.md) says
+  why). Make them again with their tools, never by hand.
 - Update the component's README, [CHANGELOG.md](CHANGELOG.md) (under
   "Unreleased") and, for hardware, the status table in the README in the
   same pull request.

@@ -8,6 +8,7 @@ read [RESTORE.md](RESTORE.md) as well, before you start.
 > - Unlocking the bootloader (step 2) **erases everything on the phone**.
 > - The install **replaces Android's user data partition**. Android can be
 >   put back ([RESTORE.md](RESTORE.md)) with the backup the script makes.
+>   Or keep Android beside OpenDuo: "Dual boot with Android" below.
 > - Some partitions hold data that exists **only on your phone** (IMEI and
 >   modem calibration, sensor calibration, the touch panels' alignment, the
 >   factory WiFi and Bluetooth addresses). The script saves them before it
@@ -54,6 +55,7 @@ openduo-VERSION-surface-duo2-esp.img.xz      the boot partition (systemd-boot, t
 SHA256SUMS
 install-openduo.sh                           (or scripts/install-openduo.sh in a clone)
 udev-rules.sh                                USB access on Linux (or scripts/udev-rules.sh)
+duo2-dualboot-image                          the installer's helper for --dual-boot
 ```
 
 Check them before you use them: `sha256sum -c --ignore-missing SHA256SUMS`
@@ -170,6 +172,9 @@ Then install:
 scripts/install-openduo.sh --backup ~/duo2-backup --images /path/to/release
 ```
 
+To keep Android beside OpenDuo, add `--dual-boot`: "Dual boot with Android"
+below.
+
 `--backup` is where your phone's partitions are saved (it is created; pick a
 directory you keep). With the phone in Android (USB debugging on) or in
 fastboot, the script:
@@ -210,7 +215,8 @@ erases OpenDuo and everything stored in it).
 Other options: `--serial SERIAL` when the script cannot tell which phone,
 `--woa DIR` for the WOA files (without a network, put them there yourself:
 the script names each file and its sha256), `ADB=` and `FASTBOOT=` for other
-tools. `--help` lists everything.
+tools, `--dual-boot` to keep Android ("Dual boot with Android" below).
+`--help` lists everything.
 
 ## 4. The first start
 
@@ -263,6 +269,251 @@ administrator `duo2admin`, on WiFi and USB only; the firewall keeps every
 other network out), the USB network, the keys that may log in, the developer
 tools, and the bug report. All of it is off on a new install.
 
+## Dual boot with Android
+
+> Partly tested on a Surface Duo 2: a phone with OpenDuo alone converted
+> with `--reinstall --dual-boot`, the boot menu from RAM and written with
+> `--update-boot`, every entry of the menu, the countdown, Power at once, the
+> 60 second wait, restarts from both systems, a forced power-off, Android's
+> factory reset and first start (the IMEI, an eSIM profile), and the
+> bootloader's own keys at the Microsoft logo. Not tested yet: the install
+> from stock Android, `--reinstall --dual-boot` on a phone that already has
+> both, `--menu-default android`, other `--menu-timeout` values,
+> `--android-size`, `--android-boot`, Android system updates, charging while
+> the phone is off, and the ways back in [RESTORE.md](RESTORE.md). The
+> details: [hardware/dual-boot.md](hardware/dual-boot.md).
+
+With `--dual-boot`, Android stays on the phone beside OpenDuo, and a **boot
+menu** chooses which one starts, at every start and every restart. It shows
+after the bootloader's unlocked warning:
+
+| At the menu | What starts |
+|---|---|
+| no key | OpenDuo, after a 3 second countdown |
+| Volume Up / Down | moves the highlight (OpenDuo, Android, Android recovery) and stops the countdown |
+| Power | the highlighted one, at once |
+| a volume key, then nothing for 60 s | OpenDuo |
+
+OpenDuo is what starts unless you ask for Android. That goes for Android's
+own restarts too (its power menu, after a factory reset): choose Android at
+the menu then as well.
+
+Leave the keys alone while pressing Power: the bootloader reads them right
+after Power, while the Microsoft logo shows, and acts on them itself
+(seen on a Surface Duo 2). Volume Up held from then makes it start
+Android's recovery, without the menu; Volume Down held from then takes it
+to its fastboot, the way in when something is wrong. A key first pressed
+during the unlocked warning does nothing, and a key that is already held
+when the menu appears does not count until it has been let go.
+
+`--menu-default android` makes Android the one that starts without a key;
+`--menu-timeout 5` another countdown (1 to 60 seconds). Neither is tested on
+a phone yet.
+
+**Why a menu.** The WOA Project's hinge test does not tell open from closed
+at a normal start on the phone tested, and a key held from power-on is taken
+by the bootloader ([hardware/dual-boot.md](hardware/dual-boot.md), "Why not
+the hinge or a key").
+
+**How it works.** The bootloader starts the kernel it finds in `boot_a` or
+`boot_b`. Instead of the UEFI alone, the installer writes there a dual-boot
+image: Android's own boot image (from the backup, of the slot Android starts
+from) whose kernel has the WOA Project's UEFI and OpenDuo's boot menu
+appended and a few instructions in front. Before Android's kernel starts,
+the menu draws itself into the screen memory the bootloader leaves (its
+splash region), and reads the keys through the SoC's SPMI arbiter, the way
+Linux reads them: Volume Up on GPIO 6 of the PM8350, Volume Down and Power
+on the PMK8350's power-on block. OpenDuo starts the UEFI (then systemd-boot
+and OpenDuo, as after a normal install); Android goes on into Android's
+kernel; Android recovery does the same with the bootloader's "normal start"
+word in the kernel's command line blanked, so Android starts its recovery.
+When the bootloader has started recovery mode itself, the menu goes straight
+on into Android's recovery. Anything the menu does not expect (another
+arbiter, no answer in time, no screen memory where it should be) starts the
+default (OpenDuo) without drawing. The image is made on your computer by
+`duo2-dualboot-image` (next to the installer) from your phone's boot image
+and the UEFI's firmware image (FD), a pinned download from the WOA Project
+checked by sha256; nothing of Microsoft's or the WOA Project's comes with
+OpenDuo. Appending the UEFI is the WOA Project's method
+(SurfaceDuoDualBootKernelImagePatcher, MIT), ported to Python; the menu is
+OpenDuo's (`scripts/dualboot-menu/`, in the repository; its text is
+Cantarell, under the SIL Open Font License 1.1).
+
+### Installing
+
+```sh
+scripts/install-openduo.sh --backup ~/duo2-backup --images /path/to/release --dual-boot --dry-run
+scripts/install-openduo.sh --backup ~/duo2-backup --images /path/to/release --dual-boot
+```
+
+The steps are the ones of "3. Run the installer". What is different:
+
+- `userdata` on `sda` becomes `esp` (1 GiB), `linux`, and a new `userdata`
+  for Android at the end: **32 GiB**, or another size with
+  `--android-size 48G` (at least 8G; `linux` keeps at least 16 GiB). Its
+  first 4 MiB are cleared: Android finds it empty.
+- The plan before the typed `yes` names the slot Android starts from (the
+  "active" mark of `boot_a` / `boot_b`), the dual-boot image and its sha256,
+  and how it chooses. The image is kept in the backup directory as
+  `openduo-dualboot.img`; it goes into both `boot_a` and `boot_b` (the slot
+  Android does not start from first), last, and is read back.
+- Leave the keys alone while the phone restarts at the end: the menu starts
+  OpenDuo after its countdown, for its first start and its own restart
+  (with `--menu-default android`, choose OpenDuo at the menu both times).
+
+Android's boot image comes from the backup. A backup made **after** OpenDuo
+was installed (a new `--backup` directory) has the UEFI in `boot_a.img` and
+`boot_b.img`, not Android: the script stops and asks for
+`--android-boot FILE`. That file is the stock `boot.img` of the Android
+release on the phone (2023.501.541 if it was up to date), from Microsoft's
+recovery image: `python3 -I scripts/payload-extract.py payload.bin img boot`
+writes `img/boot.img` ([RESTORE.md](RESTORE.md), step 4).
+
+If the plan says that `boot_a` and `boot_b` held different boot images, the
+other slot has an older Android release (Android updates the slot it does
+not run from). Both slots get the image made from the slot Android starts
+from; should the bootloader ever fall back to the other slot, Android may
+not start there.
+
+### Only a new dual-boot image: `--update-boot`
+
+On a phone that has both already, `--update-boot` writes a dual-boot image
+made again into `boot_a` and `boot_b`, and nothing else: `esp`, `linux` and
+Android's `userdata` are not touched, no release images are needed, and
+about 60 MB goes to the phone instead of 5 GB. For other menu settings, a
+newer `duo2-dualboot-image`, or Android's boot image after an Android system
+update (below):
+
+```sh
+scripts/install-openduo.sh --backup ~/duo2-backup --update-boot --dry-run
+scripts/install-openduo.sh --backup ~/duo2-backup --update-boot
+```
+
+with the backup directory of the install (its `boot_a.img` / `boot_b.img`
+are Android's; else `--android-boot FILE`). Steps 1 to 4 are the install's:
+the WOA recovery from RAM, the backup checked (nothing is copied again that
+was saved before). The plan then says what `boot_a` and `boot_b` hold now
+(the image to write, Android's own boot image, or another image) and stops
+there when they hold the new image already. Without `--android-boot` it
+also stops, before writing, when Android on the phone is not the one in the
+backup: a slot holds Android's own boot image that is not the backup's, or a
+dual-boot image made from another Android boot image than the backup's
+("Android system updates", below). After the typed `yes`, the
+image goes into both slots and is read back, and the phone restarts: the
+menu, then OpenDuo. It refuses a phone without OpenDuo beside Android
+(`esp`, `linux` and `userdata` on `sda`). `--menu-default` and
+`--menu-timeout` work here as with `--dual-boot`.
+
+### Android's first start: a factory reset first
+
+Android's new `userdata` is empty, and Android does not start on it until
+its recovery has formatted it. The bootloader's own way into recovery mode
+reaches Android's recovery without the menu.
+
+1. Go to fastboot with the buttons: hold Power for about 20 seconds until the
+   phone vibrates, let go, then hold only Volume Down.
+2. Start Android's recovery:
+   - with the computer: `fastboot reboot recovery`;
+   - or on the phone: select **Recovery mode** with the volume keys, confirm
+     with Power.
+
+   (Or at the boot menu: Volume Down twice, Power.)
+3. If the phone shows **"No command"** (a robot lying down): hold Power and
+   press Volume Up once; the recovery's menu appears.
+4. Choose **Wipe data/factory reset** and confirm.
+5. Choose **Reboot system now**, and at the boot menu press Volume Down
+   (Android), then Power. Android's first start takes several minutes; it
+   then asks to be set up.
+
+If OpenDuo starts instead, the countdown ran out: restart and choose Android
+at the menu (Volume Down, then Power); the reset need not be repeated.
+
+Android's storage settings then show 64 GB in all and about 32 GB used on
+the default 32 GiB `userdata`: Android rounds its total (data and system)
+up to a power of two and counts the difference as "System". The free space
+is what its own partition holds. An eSIM's profiles are kept in the eSIM
+chip, which neither the install nor the factory reset touches; if the
+profile is off after the reset, turn it on in Android's SIM settings
+(Network & internet, SIMs).
+
+### Every day
+
+- **OpenDuo:** press Power, nothing else; the menu starts it after 3 s (or
+  press Power at the menu). OpenDuo's own restarts (the first start's, after
+  an update) come back to OpenDuo.
+- **Android:** press Power; at the menu, Volume Down, then Power.
+- **Android's recovery:** at the menu, Volume Down twice, then Power.
+- **Android's restarts** (its power menu) go through the menu too: choose
+  Android, or OpenDuo starts.
+- **From one to the other:** restart (or turn off and start again) and
+  choose at the menu.
+
+### What the two share, and what they do not
+
+- **Your data:** separate. Android's data lives in its own `userdata`,
+  encrypted by Android: OpenDuo cannot read it, and Android does not see
+  OpenDuo's partitions. Move files between them over the network or through
+  a computer. OpenDuo's Android apps (Waydroid) are a third, separate Android.
+- **The modem's files** (`modemst1`, `modemst2`, `fsg`, `fsc`: its
+  configuration and calibration): only Android writes them. OpenDuo's rmtfs
+  serves them read only; what the modem changes under OpenDuo stays in
+  memory until OpenDuo stops. So the two never disagree about them.
+- **The rest of the stock partitions** (`super`, `vendor_boot`, `dtbo`,
+  `modem`, `dsp`, `persist`, ...) are Android's, as before. OpenDuo reads its
+  firmware from them at its first start and never writes them.
+- **The bootloader stays unlocked.** Android shows its unlock warning at
+  every start, and Google's Play Integrity sees an unlocked phone: banking
+  and similar apps may refuse to run in Android as well. Never lock the
+  bootloader with dual boot: a locked bootloader refuses the changed boot
+  image ([RESTORE.md](RESTORE.md), step 8).
+- **Android system updates** (not tested on a phone). 2023.501.541 is
+  Microsoft's last release; none is expected. One would write a stock boot
+  image into the other slot and switch to it: from then on the phone starts
+  Android only (OpenDuo's partitions untouched). The dual-boot image must
+  then be made from the NEW boot image: the backup's is older, and its
+  kernel would start the newer Android. `--update-boot` (and `--dual-boot`)
+  without `--android-boot` stop before writing when a slot holds Android's
+  own boot image other than the backup's, and name the slot. With the phone
+  still in the WOA recovery after that stop, read the slot named (here
+  `boot_b`) and write the image made from it:
+
+  ```sh
+  adb exec-out "dd if=/dev/block/by-name/boot_b bs=4194304 2>/dev/null" > ~/boot_b-android.img
+  scripts/install-openduo.sh --backup ~/duo2-backup --update-boot --android-boot ~/boot_b-android.img
+  ```
+
+  Keep that file: a later `--update-boot` needs `--android-boot` with it
+  again, since the backup keeps the older boot image. Without it, the run
+  stops before writing: the slots then hold dual-boot images made from
+  another Android boot image than the backup's (the installer compares the
+  OS version and the ramdisk's size in their headers).
+
+### On a phone with OpenDuo already
+
+There is no way without erasing OpenDuo: its root file system cannot shrink
+in place (its ext4 has `stable_inodes`, which the encryption needs). Copy
+your files off first ([RESTORE.md](RESTORE.md), step 1), then:
+
+```sh
+scripts/install-openduo.sh --backup ~/duo2-backup --images /path/to/release --reinstall --dual-boot
+```
+
+with the backup directory of the first install: its `boot_a.img` and
+`boot_b.img` are Android's, saved before OpenDuo replaced them (otherwise
+`--android-boot FILE`, above). The plan says that OpenDuo is erased; `linux`
+is made again, smaller, and Android's new `userdata` follows it. Then
+Android's first start as above.
+
+On a phone with both, `--reinstall --dual-boot` is meant to write OpenDuo's
+images again and keep Android with its data; that is not tested on a phone
+yet. Another `--android-size` is refused there (it would erase Android's
+data), and so is `--reinstall` without `--dual-boot` (Android could not
+start any more). When Android's `userdata` there was never set up by Android
+(an earlier run stopped half way), the plan says so and asks for Android's
+factory reset as after an install.
+
+Back to one of the two: [RESTORE.md](RESTORE.md), "With dual boot".
+
 ## If something goes wrong
 
 - **The script stopped.** Its last line names the step and what to do.
@@ -299,6 +550,8 @@ adb push $W/parted /tmp/parted && adb shell chmod 755 /tmp/parted
 
 # the backup: the partition tables, then every partition but userdata and super
 # (the recovery lists the whole disks, sda..., by name too: not those)
+# (write these only once; later, today's go to parted-$d.now.txt,
+# parted-$d.now.m.txt and gpt-sda-head.now.bin)
 for d in sda sdb sdc sdd sde sdf sdg; do
     adb shell "/tmp/parted -s /dev/block/$d unit B print" > $B/parted-$d.txt
     adb shell "/tmp/parted -m -s /dev/block/$d unit s print" > $B/parted-$d.m.txt
@@ -340,6 +593,27 @@ adb reboot
 `uefi_nosb.img` is in the UEFI zip. On a Mac or under Windows the same
 commands work with the platform-tools there (`shasum -a 256` instead of
 `sha256sum` on a Mac); not tested.
+
+With `--dual-boot`, by hand: `linux` ends where Android's `userdata` begins,
+and the dual-boot image takes the UEFI's place (the same `adb push` and
+loop, with the image instead of `uefi_nosb.img`):
+
+```sh
+# USTART: (END + 1 - 32 GiB / 4096) rounded down to a multiple of 256 (1 MiB)
+adb shell "$P mkpart linux ext4 $((START + 262144))s $((USTART - 1))s"   # instead of the line above
+adb shell "$P mkpart userdata ${USTART}s ENDs"
+adb shell "dd if=/dev/zero of=/dev/block/sdaU bs=4194304 count=1; sync"  # U: userdata's number now
+# the slot Android starts from, and the image (D: the disk with boot_a and boot_b,
+# in the parted-sd?.m.txt that lists them)
+adb exec-out "dd if=/dev/block/D bs=4096 count=6 2>/dev/null" > $B/gpt-D-head.bin
+scripts/duo2-dualboot-image --active-slot $B/gpt-D-head.bin              # prints a or b
+scripts/duo2-dualboot-image --boot $B/boot_SLOT.img --fd $W/UefiPlatZetaNoSb.bin --out $B/openduo-dualboot.img
+# (the boot menu, by default; --menu-default android, --menu-timeout S: the same as the installer's)
+```
+
+`UefiPlatZetaNoSb.bin` is in the FD zip
+(`Surface.Duo.2.UEFI-v2611.01.Secure.Boot.Disabled.FD.for.making.your.own.Dual.Boot.Image.zip`
+from the WOA Project's 2611.01 release; `--fd` also takes the zip itself).
 
 ## If the firmware import fails for good
 
