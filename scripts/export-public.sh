@@ -70,7 +70,6 @@ EXCLUDE=(
     rootfs/overlay/usr/local/sbin/duo2-sleeptest
     devmode/devtools-experiments.list
     scripts/install-factory-addr.sh
-    telephony/volte-trial-install.sh
     touch/tools/pen-ab-check.py
     touch/tools/pen-bt-trace.py
     touch/tools/pen-drop-capture.sh

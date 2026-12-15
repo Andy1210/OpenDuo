@@ -1,15 +1,24 @@
 #!/bin/bash
-# duo2-volte: the VoLTE session-only trial and its undo.
+# duo2-volte: VoLTE's status, a modem restart for it, and its undo
+# (81voltd itself runs from boot: telephony/README.md "VoLTE").
 # Run as root (the administrator: sudo duo2-volte ...).
 #
 #   duo2-volte status      read-only: rmtfs mode, the modem's active carrier
 #                          config, its data profiles, the IMS data server, the
 #                          bearers (APN, device, no addresses), IMS registration,
 #                          the radio's service per RAT, calls (state only)
-#   duo2-volte start       the trial: checks (rmtfs read-only, an IMS carrier
+#   duo2-volte start       by hand: checks (rmtfs read-only, an IMS carrier
 #                          config active, no call, duo2-wwan with the IMS fix),
 #                          then 81voltd: the modem's IMS stack gets its PDN and
 #                          registers. Runtime only: no modem setting is written.
+#   duo2-volte restart [--early]
+#                          on a freshly started modem: the same
+#                          checks, then the modem restarted as `undo` does it,
+#                          and 81voltd started right after the first attach
+#                          (--early: before the modem goes online); waits for
+#                          the modem's start request (0x20), the IMS bearer
+#                          and the registration, and lists the requests the
+#                          modem sent. Runtime only, undone by `undo`.
 #   duo2-volte watch SECS  while calls happen (in the background, for SECS
 #                          seconds): every few seconds during a call the radio's
 #                          service per RAT, IMS voice, and mobile data over the
@@ -26,8 +35,16 @@
 # SIM on Telekom's network it is Commercial-DT-VOLTE, IMS enabled, waiting for the IMS
 # Data service on the AP (QRTR service 770), which nothing served before.
 # rmtfs runs read-only (-r): whatever the modem writes stays in rmtfs's
-# memory until rmtfs stops; `start` refuses to run otherwise. Nothing here
-# prints an identifier (IMEI, IMSI, ICCID, number, cell, IP address).
+# memory until rmtfs stops; `start` and `restart` refuse to run otherwise.
+# Nothing here prints an identifier (IMEI, IMSI, ICCID, number, cell, IP
+# address).
+#
+# Why `restart`: on 2026-11-12 `start` served 770 to a modem that had been
+# up for two days; its IMS client sent 0x23, 0x2E and 0x34 and never the
+# start request 0x20. Another Qualcomm modem shows the same picture: its IMS
+# client waits like that until the modem restarts once with the IMS data
+# service in place, and asks for its PDN within seconds after the restart
+# (README "VoLTE").
 set -u
 STATE=/run/duo2-volte
 NR_STATE=/run/duo2/wwan-nr.json
@@ -135,7 +152,8 @@ wait_for() {   # wait_for SECONDS DESCRIPTION command...: true when it held in t
 mm_registered() { mmcli -K -m any 2>/dev/null | grep -Eq '^modem\.3gpp\.registration-state +: (home|roaming)'; }
 data_up() { [ -n "$(data_dev)" ]; }
 
-start() {
+# The checks of `start` and `restart`; prints the active carrier config.
+preflight() {
     rmtfs_readonly || die "rmtfs is not running read-only (-r): not starting"
     local cfg
     cfg=$(active_config)
@@ -150,17 +168,105 @@ start() {
     since=$(date -d "$(systemctl show -p ExecMainStartTimestamp --value duo2-wwan)" +%s 2>/dev/null || echo 0)
     mtime=$(stat -c %Y /usr/local/sbin/duo2-wwan)
     [ "$since" -ge "$mtime" ] || die "duo2-wwan runs an older copy than the installed one: systemctl restart duo2-wwan"
+    echo "$cfg"
+}
+
+# The trial's starting point, once: what undo compares with.
+mark_started() {
     mkdir -p "$STATE"
+    [ -f "$STATE/started" ] && return 0
     status > "$STATE/before.txt" 2>&1
-    say "carrier config: $cfg; starting 81voltd"
     date +%s > "$STATE/started"
+}
+
+start_81voltd() {
     systemctl start 81voltd || die "81voltd did not start: journalctl -u 81voltd -b"
-    wait_for 15 "IMS data server announced" ims_server
+}
+
+# What the modem asked of 81voltd since epoch second $1, in order (message
+# ids only: 0x20 = start connection, 0x21 = stop connection).
+requests() {
+    journalctl -q -u 81voltd --since "@$1" -o cat 2>/dev/null |
+        sed -n 's/.*Processing QMI message \([0-9][0-9]*\).*/\1/p' |
+        while read -r m; do printf '0x%02X ' "$m"; done
+    echo
+}
+start_requested() {
+    journalctl -q -u 81voltd --since "@$1" -o cat 2>/dev/null | grep -q 'Start Connection received'
+}
+
+# IMS after 81voltd is up: the bearer and the registration.
+ims_wait() {
     wait_for 90 "IMS bearer connected (81voltd)" ims_bearer_up
     wait_for 90 "IMS registered" ims_registered
+}
+
+start() {
+    local cfg
+    cfg=$(preflight) || exit 1
+    mark_started
+    say "carrier config: $cfg; starting 81voltd"
+    start_81voltd
+    wait_for 15 "IMS data server announced" ims_server
+    ims_wait
     status
     echo
     echo "log: journalctl -u 81voltd -b; duo2-wwan's: journalctl -u duo2-wwan -b | grep -i bearer"
+}
+
+# The modem restarted the way a boot starts it: duo2-wwan and ModemManager
+# stopped, rmtfs restarted (with -s it restarts the modem; with -r what the
+# modem wrote goes with rmtfs's memory), the low-power step, ModemManager and
+# duo2-wwan again. With "early", 81voltd is started after the low-power step:
+# its server is there before duo2-wwan brings the modem online.
+restart_modem() {
+    say "restarting the modem as at boot (duo2-wwan, ModemManager stopped; rmtfs restarted)"
+    systemctl stop duo2-wwan ModemManager
+    # smart 5G's saved state belongs to the modem run that ends here
+    rm -f "$NR_STATE"
+    systemctl restart rmtfs || die "rmtfs did not restart"
+    systemctl restart duo2-modem-lpm
+    if [ "${1:-}" = early ]; then
+        say "starting 81voltd before the modem goes online"
+        start_81voltd
+    fi
+    systemctl start ModemManager
+    systemctl start duo2-wwan
+}
+
+restart() {
+    local early='' cfg t0
+    case ${1:-} in
+    --early) early=early ;;
+    "") ;;
+    *) die "usage: duo2-volte restart [--early]" ;;
+    esac
+    cfg=$(preflight) || exit 1
+    mark_started
+    say "carrier config: $cfg; the trial on a freshly started modem${early:+ (81voltd before the modem goes online)}"
+    if systemctl is-active -q 81voltd; then
+        say "stopping 81voltd: its server comes back on the new modem run"
+        systemctl stop 81voltd
+    fi
+    t0=$(date +%s)
+    restart_modem "$early"
+    if ! wait_for 240 "registered again" mm_registered; then
+        status
+        die "the modem did not register after the restart: sudo duo2-volte undo"
+    fi
+    if [ -z "$early" ]; then
+        say "starting 81voltd right after the attach"
+        start_81voltd
+    fi
+    wait_for 15 "IMS data server announced" ims_server
+    if wait_for 120 "start request (0x20) from the modem" start_requested "$t0"; then
+        ims_wait
+    fi
+    wait_for 120 "mobile data up again" data_up
+    echo "== the modem's requests to 81voltd since the restart: $(requests "$t0")"
+    status
+    echo
+    echo "log: journalctl -u 81voltd -b; back to normal: sudo duo2-volte undo"
 }
 
 watch() {
@@ -209,14 +315,7 @@ undo() {
         [ "$conn" = yes ] && mmcli -b "$n" --disconnect >/dev/null 2>&1
         mmcli -m any --delete-bearer="$n" >/dev/null 2>&1
     done
-    say "restarting the modem as at boot (duo2-wwan, ModemManager stopped; rmtfs restarted)"
-    systemctl stop duo2-wwan ModemManager
-    # smart 5G's saved state belongs to the modem run that ends here
-    rm -f "$NR_STATE"
-    systemctl restart rmtfs || die "rmtfs did not restart"
-    systemctl restart duo2-modem-lpm
-    systemctl start ModemManager
-    systemctl start duo2-wwan
+    restart_modem
     wait_for 240 "registered again" mm_registered
     wait_for 120 "mobile data up again" data_up
     rm -f "$STATE/started"
@@ -235,7 +334,8 @@ undo() {
 case ${1:-status} in
 status) status ;;
 start) start ;;
+restart) restart "${2:-}" ;;
 watch) watch "${2:-3600}" ;;
 undo) undo "${2:-}" ;;
-*) die "usage: duo2-volte status|start|watch SECS|undo [--force]" ;;
+*) die "usage: duo2-volte status|start|restart [--early]|watch SECS|undo [--force]" ;;
 esac

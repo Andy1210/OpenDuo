@@ -150,15 +150,17 @@ component = "telephony"
 arch = "arm64"
 device = true
 user = true
-summary = "OpenDuo's telephony for the Surface Duo 2: modem, mobile data, SMS, eSIM"
-description = """The modem's low-power hook, the SIM slots, mobile data, call audio, Calls
-and Chatty in the background, the eSIM (lpac), the GNSS assistance helper."""
+summary = "OpenDuo's telephony for the Surface Duo 2: modem, mobile data, VoLTE, SMS, eSIM"
+description = """The modem's low-power hook, the SIM slots, mobile data, VoLTE (81voltd, the
+IMS Data service), call audio, Calls and Chatty in the background, the eSIM
+(lpac), the GNSS assistance helper."""
 depends = ["python3", "sudo", "modemmanager", "gir1.2-modemmanager-1.0", "gnome-calls", "callaudiod",
            "feedbackd", "gnome-contacts", "chatty", "mmsd-tng", "mobile-broadband-provider-info",
-           "libcurl4t64", "libpcsclite1"]
+           "libcurl4t64", "libpcsclite1", "libqrtr1", "libqmi-glib5", "libmm-glib0"]
 restart = ["duo2-wwan.service"]
 check = ["/usr/local/sbin/duo2-wwan", "/usr/local/bin/lpac", "/etc/duo2/wwan.conf",
-         "enabled:duo2-wwan.service", "enabled:ModemManager.service"]
+         "/usr/local/sbin/81voltd", "enabled:duo2-wwan.service", "enabled:ModemManager.service",
+         "enabled:81voltd.service"]
 
 [package.openduo-hotspot]
 component = "hotspot"
