@@ -12,7 +12,7 @@
 #      kernel package made from the same build under another release name;
 #   3. both into a test repository signed with a throwaway key (never the
 #      archive key): this version in stable, the next one in testing;
-#   4. packaging/tests/inside.sh in openduo-test-base:trixie
+#   4. packaging/tests/inside.sh in openduo-test-base:trixie-<hash>
 #      (packaging/tests/Dockerfile.base): install from stable, look at the
 #      files, the units, the kernel's entry; testing channel, upgrade, look
 #      again (the owner's settings kept, the previous kernel kept, a bad one
@@ -26,9 +26,14 @@ R=$(cd "$(dirname "$0")/../.." && pwd)
 T=$R/out/package-test
 KOUT=${KOUT:-out/linux}
 KROOT=${KROOT:-$R}
-base=openduo-test-base:trixie
+# The base image is named by what it holds (the packages' Debian dependencies
+# and its Dockerfile), so a new dependency builds a new one instead of the
+# test failing on an old image that lacks it.
+depends=$("$R/packaging/pkgtool" depends)
+base=openduo-test-base:trixie-$({ printf '%s\n' "$depends"; cat "$R/packaging/tests/Dockerfile.base"; } |
+    sha256sum | cut -c1-12)
 docker image inspect "$base" >/dev/null 2>&1 ||
-    docker build --platform linux/arm64 --build-arg DEPENDS="$("$R/packaging/pkgtool" depends)" \
+    docker build --platform linux/arm64 --build-arg DEPENDS="$depends" \
         -t "$base" -f "$R/packaging/tests/Dockerfile.base" "$R/packaging/tests"
 [ -z "$(git -C "$R" status --porcelain --untracked-files=no)" ] || { echo "commit first" >&2; exit 1; }
 rm -rf "$T"
