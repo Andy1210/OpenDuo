@@ -6,7 +6,8 @@ kernel and its modules (not a package), the firmware in /usr/lib/firmware
 (no package owns any of it: a Debian firmware package would overwrite it
 without a word), the ESP (systemd-boot, kernels, DTBs, initrds: written only
 by duo2-try / duo2-promote), /usr/local and /opt (our components), our
-rebuilt packages (pipewire 1.4.2-1+duo2.N, libcamera 0.7.2-1~duo2.N, which
+rebuilt packages (pipewire 1.4.2-1+duo2.N, libcamera 0.7.2-1~duo2.N,
+ModemManager 1.24.0-1+deb13u1+duo2.N, which
 sort above Debian's security updates of the same release, so apt keeps
 ours and the fix is missed), and local edits of package files (Waydroid's,
 re-applied after every dpkg run). So before an upgrade:

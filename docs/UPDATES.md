@@ -61,8 +61,8 @@ below). The state of a typical phone and what is done about each:
 | firmware (`/usr/lib/firmware`) | the phone's own files, owned by no package | a Debian `firmware-*` package would overwrite them silently | `firmware-*` pinned to −1; downloaded packages are looked into; sha256 before and after |
 | modules (`/usr/lib/modules`) | the running kernel's | — | sha256 before and after (a packaged kernel may take over its own release's files) |
 | `initramfs-tools` | `update_initramfs=no` | a trigger would build an initramfs | the conffile is kept (`--force-confold`) and checked afterwards |
-| mesa, ModemManager, libqmi, systemd | Debian's | GPU, modem, PID 1 behave differently | allowed; `duo2-update` says what to try afterwards |
-| OpenDuo's rebuilds of Debian packages | libcamera 0.7.2 (`~duo2.N`), pipewire (`+duo2.N`) | a Debian security update to the same source would be missed | pinned to OpenDuo's repository (990); `duo2-update check` says when Debian has a newer source (rebuild with `camera/build-debs.sh`) and refuses to replace ours with Debian's |
+| mesa, libqmi, systemd | Debian's | GPU, modem, PID 1 behave differently | allowed; `duo2-update` says what to try afterwards |
+| OpenDuo's rebuilds of Debian packages | libcamera 0.7.2 (`~duo2.N`), pipewire (`+duo2.N`), ModemManager (`1.24.0-1+deb13u1+duo2.N`: its data clients bound to the primary subscription, telephony/README.md "VoLTE") | a Debian security update to the same source would be missed | pinned to OpenDuo's repository (990); `duo2-update check` says when Debian has a newer source (rebuild with `camera/build-debs.sh` or `telephony/modemmanager/build-debs.sh`) and refuses to replace ours with Debian's |
 | Waydroid | from repo.waydro.id (pinned) | local patches | re-applied after every dpkg run (`80duo2-waydroid`), checked afterwards |
 | recommended packages | `APT::Install-Recommends "1"` (Debian's default) | an upgrade would pull in new recommends | updates run without recommends |
 
@@ -226,7 +226,7 @@ GitHub Pages under `apt/` (any web server will do):
 apt/
   dists/stable/{InRelease,Release,Release.gpg,main/binary-arm64/Packages*}
   dists/testing/...
-  pool/main/...                  the packages (OpenDuo's and the camera rebuilds)
+  pool/main/...                  the packages (OpenDuo's and its Debian rebuilds)
   openduo-archive-keyring.asc    the public key
   conf/, db/                     reprepro's state (harmless to publish)
 ```
@@ -250,7 +250,7 @@ Signed-By: /usr/share/keyrings/openduo-archive-keyring.asc
 The testing channel adds `openduo-testing.sources` beside it (Settings >
 Updates writes and removes it). Debian's own repositories stay for the base
 system. `/etc/apt/preferences.d/openduo` pins OpenDuo's rebuilds of Debian
-packages (libcamera 0.7.2, pipewire) at priority 990, so they win over Debian's
+packages (libcamera 0.7.2, pipewire, ModemManager) at priority 990, so they win over Debian's
 even when Debian's version number is higher.
 
 To add the repository by hand (a phone from before the packages): fetch
@@ -294,11 +294,19 @@ key, then publish the public key again (a new `openduo-archive-keyring`).
 It builds everything in containers, as on a developer's machine: the kernel
 from Linux v7.3.4 with `kernel/patches/` (applied with fixed committer data, so
 the same patches give the same release string), duo-wc and Nibfair, the
-sensors' free half (under qemu), lpac, duo2-touchd with the Android NDK (its
+sensors' free half (under qemu), lpac, 81voltd, duo2-touchd with the Android NDK (its
 archive's sha256 checked), then the unit tests, the packages, and the repository
 on the `gh-pages` branch; a tag's packages are also attached to its GitHub
-release. The camera rebuilds (hours under qemu) are only rebuilt on request
-(`build_camera`): the repository keeps the ones published before.
+release. The camera rebuilds (hours under qemu) and OpenDuo's ModemManager
+are only rebuilt on request (`build_camera`, `build_modemmanager`): the
+repository keeps the ones published before. A version once published keeps
+its bytes (`repo.sh add` takes the pool's file for a rebuild of the same
+version), so a run with the input adds them to its own suite too; a tag's run
+adds no rebuild (no inputs): they reach `stable` by `repo.sh promote` or by a
+manual run to `stable` with the input. Only the packages a phone installs
+are published, no `-dev` or debug-symbol package (building against
+ModemManager on the phone needs the `-dev` packages from
+`out/modemmanager-debs`: Debian's do not match the pinned library).
 
 What the GitHub repository needs:
 
@@ -318,13 +326,13 @@ and GitHub Pages set to deploy from the `gh-pages` branch.
 
 **By hand** (the first repository, 0.1.0-dev, was made this way): the
 packages of `scripts/build-release.sh` (the same ones the image installs) and
-the camera rebuilds, signed with the signing subkey, into a tree for the
+the camera and ModemManager rebuilds, signed with the signing subkey, into a tree for the
 `gh-pages` branch; the workflow's later runs add to it (reprepro's `conf/`
 and `db/` are published with it for that reason):
 
 ```sh
 GNUPGHOME=out/signing/gnupg packaging/repo.sh out/gh-pages/apt add testing \
-    out/packages/debs/*.deb $(find out/camera-debs -name '*.deb' ! -name '*-dbgsym_*')
+    out/packages/debs/*.deb $(find out/camera-debs out/modemmanager-debs -name '*.deb' ! -name '*-dbgsym_*' ! -name '*-dev_*')
 GNUPGHOME=out/signing/gnupg packaging/repo.sh out/gh-pages/apt promote
 touch out/gh-pages/.nojekyll    # and an index.html; then push it as gh-pages
 ```
@@ -570,5 +578,6 @@ The steps, with the phone on the charger and an ssh session open:
   touch files; an `openduo-base-surface-duo2` would carry it.
 - OpenDuo's own files live in `/usr/local`, where Debian packages normally put
   nothing; moving them to `/usr/lib/openduo` is a separate change.
-- The camera rebuilds need a rebuild when Debian updates their sources
+- The Debian rebuilds (camera, ModemManager) need a rebuild when Debian
+  updates their sources
   (`duo2-update check` says so).

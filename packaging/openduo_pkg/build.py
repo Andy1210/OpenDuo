@@ -373,6 +373,9 @@ PINNED = [
     "libpipewire-*",
     "libspa-0.2-*",
     "gstreamer1.0-pipewire",
+    "modemmanager",
+    "libmm-glib0",
+    "gir1.2-modemmanager-1.0",
 ]
 
 
@@ -389,9 +392,11 @@ def sources_text(url):
 def preferences_text():
     return (
         "# OpenDuo builds of Debian packages win over Debian's own (docs/UPDATES.md):\n"
-        "# libcamera 0.7.2 (trixie's 0.4.0 has no helpers for these sensors) and\n"
-        "# pipewire rebuilt against it. A Debian security fix to them means a\n"
-        "# rebuild (camera/build-debs.sh; duo2-update check says so).\n"
+        "# libcamera 0.7.2 (trixie's 0.4.0 has no helpers for these sensors),\n"
+        "# pipewire rebuilt against it, and ModemManager with its data clients\n"
+        "# bound to the primary subscription. A Debian security fix to them means\n"
+        "# a rebuild (camera/build-debs.sh, telephony/modemmanager/build-debs.sh;\n"
+        "# duo2-update check says so).\n"
         "Package: %s\nPin: release o=OpenDuo\nPin-Priority: 990\n" % " ".join(PINNED)
     )
 

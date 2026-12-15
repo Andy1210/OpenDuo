@@ -117,6 +117,7 @@ if [ "$INSTALL_FROM" = components ]; then
     [ -x "$R/compositor/duo-wc/out/duo-wc" ] || JOBS=${JOBS:-10} "$R/compositor/duo-wc/build-aarch64.sh"
     [ -x "$O/duo2-sensors-bin/usr/local/bin/hexagonrpcd" ] || "$R/scripts/build-sensors.sh"
     [ -x "$O/lpac/bin/lpac" ] || "$R/telephony/lpac/build.sh"
+    [ -x "$O/81voltd/sbin/81voltd" ] || "$R/telephony/81voltd/build.sh"
 fi
 # The camera stack's packages (camera/build-debs.sh: libcamera 0.7.2 with the
 # sensors' helpers and tuning, pipewire rebuilt against it), installed by the
@@ -124,6 +125,15 @@ fi
 ls "$O"/camera-debs/libcamera0.7_*.deb >/dev/null 2>&1 || "$R/camera/build-debs.sh"
 mkdir -p "$CTX/camera-debs"
 find "$O/camera-debs" -name "*.deb" ! -name "*-dbgsym_*" -exec cp -a -t "$CTX/camera-debs/" {} +
+# OpenDuo's ModemManager (telephony/modemmanager/build-debs.sh: trixie's with
+# its data clients bound to the primary subscription), over trixie's.
+# Only the revision build-debs.sh names (MM_REV), never an older build's.
+mm_rev=$(sed -n 's/^MM_REV=//p' "$R/telephony/modemmanager/build-debs.sh")
+[ -n "$mm_rev" ] || { echo "build-images: no MM_REV in telephony/modemmanager/build-debs.sh" >&2; exit 1; }
+ls "$O/modemmanager-debs/modemmanager_${mm_rev}_"*.deb >/dev/null 2>&1 || "$R/telephony/modemmanager/build-debs.sh"
+mkdir -p "$CTX/modemmanager-debs"
+find "$O/modemmanager-debs" -name "*_${mm_rev}_*.deb" ! -name "*-dbgsym_*" ! -name "*-dev_*" \
+    -exec cp -a -t "$CTX/modemmanager-debs/" {} +
 # The components as their install-files.sh read them (the same staging as
 # the packages': scripts/lib/stage-components.sh).
 [ "$INSTALL_FROM" = packages ] || "$R/scripts/lib/stage-components.sh" "$CTX/components"

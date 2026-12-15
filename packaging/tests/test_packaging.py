@@ -191,6 +191,7 @@ class ControlFiles(unittest.TestCase):
         p = build.preferences_text()
         self.assertIn("Pin: release o=OpenDuo\nPin-Priority: 990", p)
         self.assertIn("libcamera0.7", p)
+        self.assertIn(" modemmanager libmm-glib0 gir1.2-modemmanager-1.0\n", p)
 
 
 class Scripts(unittest.TestCase):

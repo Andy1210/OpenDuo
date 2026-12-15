@@ -88,7 +88,8 @@ LOCAL_SUFFIX = re.compile(r"[+~]duo2\.\d+$")
 
 def is_local(version):
     """A package we rebuilt (camera/build-debs.sh: 1.4.2-1+duo2.1,
-    0.7.2-1~duo2.3)."""
+    0.7.2-1~duo2.3; telephony/modemmanager/build-debs.sh:
+    1.24.0-1+deb13u1+duo2.1)."""
     return bool(LOCAL_SUFFIX.search(version or ""))
 
 

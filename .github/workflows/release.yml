@@ -17,10 +17,11 @@
 #
 # Builds in containers as on a developer's machine: the kernel from
 # Linux v7.3.4 + kernel/patches, duo-wc and Nibfair (Rust, cross), the free half
-# of the sensors (under qemu), lpac, duo2-touchd (the Android NDK). The camera
-# rebuilds (camera/build-debs.sh, hours under qemu) are not rebuilt here: the
-# repository keeps the ones published before (run it with build_camera: true
-# after a rebuild is due).
+# of the sensors (under qemu), lpac, 81voltd, duo2-touchd (the Android NDK). The camera
+# rebuilds (camera/build-debs.sh, hours under qemu) and OpenDuo's ModemManager
+# (telephony/modemmanager/build-debs.sh, under qemu) are not rebuilt here: the
+# repository keeps the ones published before (run it with build_camera /
+# build_modemmanager: true after a rebuild is due).
 name: Release
 
 on:
@@ -35,6 +36,10 @@ on:
         default: testing
       build_camera:
         description: "Rebuild the camera packages (libcamera, pipewire) too"
+        type: boolean
+        default: false
+      build_modemmanager:
+        description: "Rebuild OpenDuo's ModemManager packages too"
         type: boolean
         default: false
 
@@ -110,10 +115,11 @@ jobs:
           JOBS=$(nproc) compositor/duo-wc/build-aarch64.sh
           JOBS=$(nproc) apps/nibfair/build-aarch64.sh
 
-      - name: Sensors (the free half, under qemu) and lpac
+      - name: Sensors (the free half, under qemu), lpac and 81voltd
         run: |
           scripts/build-sensors.sh
           telephony/lpac/build.sh
+          telephony/81voltd/build.sh
 
       - name: duo2-touchd (Android NDK ${{ env.NDK_VERSION }})
         run: |
@@ -126,6 +132,10 @@ jobs:
       - name: Camera packages
         if: inputs.build_camera
         run: camera/build-debs.sh
+
+      - name: ModemManager packages
+        if: inputs.build_modemmanager
+        run: telephony/modemmanager/build-debs.sh
 
       - name: Packages
         env:
@@ -155,7 +165,10 @@ jobs:
           fi
           debs=$(ls out/packages/debs/*.deb)
           if [ "${{ inputs.build_camera }}" = true ]; then
-              debs="$debs $(find out/camera-debs -name '*.deb' ! -name '*-dbgsym_*')"
+              debs="$debs $(find out/camera-debs -name '*.deb' ! -name '*-dbgsym_*' ! -name '*-dev_*')"
+          fi
+          if [ "${{ inputs.build_modemmanager }}" = true ]; then
+              debs="$debs $(find out/modemmanager-debs -name '*.deb' ! -name '*-dbgsym_*' ! -name '*-dev_*')"
           fi
           for suite in $SUITES; do
               # shellcheck disable=SC2086 # the list is split on purpose
