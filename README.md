@@ -86,9 +86,9 @@ not available.
 | WiFi | Works | 2.4 and 5 GHz, Wi-Fi 6, the factory MAC address, the regulatory country from the mobile network. Off while asleep; wake-on-WLAN is built but off and not tested |
 | Bluetooth | Partial | The controller works with its factory address; the pen pairs; headphones play music (A2DP), and the sound moves to them when they connect and back to the speakers when they go. Keyboards are not tested |
 | Mobile data | Works | LTE and 5G (NSA); 5G only while a screen is on and WiFi is not connected, to save power |
-| Calls | Works | Incoming and outgoing over 2G fallback (CSFB), so the network must still have 2G; earpiece, speakerphone, mute, DTMF, ringtones, do not disturb; a call wakes the phone |
-| VoLTE | In progress | The modem talks to our IMS data service, but IMS does not register yet |
-| SMS | Works | Send and receive; an SMS wakes the phone. MMS is not set up |
+| Calls | Works | Incoming and outgoing over VoLTE, or over 2G fallback (CSFB) where the network has no VoLTE; earpiece, speakerphone, mute, DTMF, ringtones, do not disturb; a call wakes the phone |
+| VoLTE | Works | IMS registers over LTE at every start: calls with sound both ways and SMS both ways, also with 2G and 3G switched off. Emergency calls are left to the modem, as on Android (over LTE where the network has no 2G; not dialled in a test). Tested with one operator; another operator's VoLTE depends on the modem's own carrier configuration |
+| SMS | Works | Send and receive (over IMS while VoLTE is registered); an SMS wakes the phone. MMS is not set up |
 | eSIM | Partial | Profile manager in Settings; reading the eSIM chip works, downloading and using an operator profile is not tested |
 | GNSS (GPS) | Partial | The modem's GNSS starts on demand and streams positions; cell and IP location work; a first outdoor fix has not been timed |
 | Speakers | Works | Stereo; no speaker protection yet, so the volume is capped |
@@ -204,7 +204,7 @@ contain.
   ([kernel/LICENSE](kernel/LICENSE)); patches by other authors keep their
   authors' terms (named in each patch and in SERIES.md).
 - Patches to other projects (libcamera, PipeWire, hexagonrpc, libssc,
-  diag-router, 81voltd) and the Waydroid test fixture are under the license
+  diag-router, 81voltd, ModemManager) and the Waydroid test fixture are under the license
   of the project they come from.
 - No firmware, vendor library or other Microsoft or Qualcomm file is in this
   repository; the scripts extract them from your own phone's images, for
