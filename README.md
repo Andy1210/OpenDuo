@@ -89,7 +89,7 @@ not available.
 | Calls | Works | Incoming and outgoing over VoLTE, or over 2G fallback (CSFB) where the network has no VoLTE; earpiece, speakerphone, mute, DTMF, ringtones, do not disturb; a call wakes the phone |
 | VoLTE | Works | IMS registers over LTE at every start: calls with sound both ways and SMS both ways, also with 2G and 3G switched off. Emergency calls are left to the modem, as on Android (over LTE where the network has no 2G; not dialled in a test). Tested with one operator; another operator's VoLTE depends on the modem's own carrier configuration |
 | SMS | Works | Send and receive (over IMS while VoLTE is registered); an SMS wakes the phone. MMS is not set up |
-| eSIM | Partial | Profile manager in Settings; reading the eSIM chip works, downloading and using an operator profile is not tested |
+| eSIM | Works | Profile manager in Settings: download an operator profile (its QR code from the camera or a picture, or the code typed), switch profiles on and off, rename and delete them; Settings > SIM card chooses the eSIM or the SIM in the tray (one at a time). Tested with one operator's profile, in daily use since for calls, SMS, mobile data and VoLTE |
 | GNSS (GPS) | Partial | The modem's GNSS starts on demand and streams positions; cell and IP location work; a first outdoor fix has not been timed |
 | Speakers | Works | Stereo; no speaker protection yet, so the volume is capped |
 | Earpiece and microphones | Works | In calls and for recording |
