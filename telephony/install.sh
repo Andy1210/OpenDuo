@@ -17,6 +17,10 @@ duo2_ssh "rm -rf $stage"
 duo2_scp -r "$here" "$DUO2_HOST:$stage"
 # lpac, built by lpac/build.sh (not in git)
 [ -x "$here/../out/lpac/bin/lpac" ] && duo2_scp -r "$here/../out/lpac" "$DUO2_HOST:$stage/lpac-bin"
+# 81voltd, built by 81voltd/build.sh (not in git). Not restarted here: on a
+# running modem its IMS client would not ask again (README "VoLTE"); a new
+# build serves from the next boot (or sudo duo2-volte restart).
+[ -x "$here/../out/81voltd/sbin/81voltd" ] && duo2_scp -r "$here/../out/81voltd" "$DUO2_HOST:$stage/81voltd-bin"
 duo2_ssh "set -eu
 missing=
 for p in ${packages//$'\n'/ }; do
@@ -30,6 +34,6 @@ rm -rf $stage
 sudo systemctl daemon-reload
 sudo networkctl reload
 sudo systemctl restart duo2-wwan.service
-echo \"ModemManager \$(systemctl is-active ModemManager), duo2-wwan \$(systemctl is-active duo2-wwan)\""
+echo \"ModemManager \$(systemctl is-active ModemManager), duo2-wwan \$(systemctl is-active duo2-wwan), 81voltd \$(systemctl is-enabled 81voltd 2>/dev/null) / \$(systemctl is-active 81voltd)\""
 duo2_user "systemctl --user daemon-reload
 systemctl --user start duo-telephony-session.path"

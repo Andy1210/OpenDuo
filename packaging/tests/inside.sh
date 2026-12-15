@@ -61,7 +61,7 @@ common_checks() {
     check "/etc/duo2-release has the version" "grep -q '^openduo=' /etc/duo2-release"
     # the built programs find their libraries (the packages' Depends)
     local f missing
-    for f in /usr/local/bin/duo-wc /usr/local/bin/nibfair /usr/local/bin/lpac /usr/local/bin/hexagonrpcd \
+    for f in /usr/local/bin/duo-wc /usr/local/bin/nibfair /usr/local/bin/lpac /usr/local/sbin/81voltd /usr/local/bin/hexagonrpcd \
         /usr/local/libexec/iio-sensor-proxy; do
         [ -e "$f" ] || continue
         missing=$(ldd "$f" 2>&1 | grep 'not found' || true)

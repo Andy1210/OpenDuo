@@ -52,7 +52,7 @@ for p in compositor/duo-wc/out apps/nibfair/out; do
     cp -a "$R/$p/." "$N/$p/"
 done
 mkdir -p "$N/out"
-for p in duo2-sensors-bin lpac touchd; do
+for p in duo2-sensors-bin lpac 81voltd touchd; do
     [ ! -e "$R/out/$p" ] || cp -a "$R/out/$p" "$N/out/"
 done
 echo "# container-test: the next version" >>"$N/firewall/firewall.nft"

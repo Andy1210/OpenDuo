@@ -13,6 +13,7 @@
 # The built parts are taken as they are (rebuild them first after a source
 # change): duo-wc (compositor/duo-wc/build-aarch64.sh), the free half of the
 # sensor stack (scripts/build-sensors.sh), lpac (telephony/lpac/build.sh),
+# 81voltd (telephony/81voltd/build.sh),
 # Nibfair (apps/nibfair/build-aarch64.sh), duo2-touchd (touch/build-touchd.sh).
 # A component whose built part is missing is an error, except duo2-touchd: the
 # touch component is staged without it (the runtime from the owner's phone
@@ -76,11 +77,13 @@ for c in "$@"; do
         ;;
     telephony)
         need "$O/lpac/bin/lpac" telephony/lpac/build.sh
+        need "$O/81voltd/sbin/81voltd" telephony/81voltd/build.sh
         tree "$R/telephony" "$d"
         # duo2-esim's fake lpac is installed (tests/ is left out above)
         mkdir -p "$d/tests"
         cp -a "$R/telephony/tests/fake_lpac.py" "$d/tests/"
         cp -a "$O/lpac" "$d/lpac-bin"
+        cp -a "$O/81voltd" "$d/81voltd-bin"
         ;;
     plymouth)
         tree "$R/rootfs/plymouth" "$d"

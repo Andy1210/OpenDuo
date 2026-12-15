@@ -21,8 +21,8 @@
 #                                    duo2-autosleep (held by /etc/duo2/autosleep-hold),
 #                                    duo2-try-netwatch, the USB gadget sleep hook
 #   telephony/install.sh             its own install-files.sh (shared: run here too): the
-#                                    modem hook, duo2-sim, duo2-wwan, the polkit rule,
-#                                    Calls and Chatty in the background
+#                                    modem hook, duo2-sim, duo2-wwan, 81voltd (VoLTE),
+#                                    the polkit rule, Calls and Chatty in the background
 #   android/install.sh               its own install-files.sh (shared: run here too): the
 #                                    Waydroid patches and hardening, on-demand session,
 #                                    idle stop, the Android apps' location bridge (no
