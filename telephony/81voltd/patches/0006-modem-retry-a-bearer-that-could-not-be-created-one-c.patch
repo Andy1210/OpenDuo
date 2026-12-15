@@ -1,0 +1,200 @@
+From 36244cbf3cbc26e07e462d6c72ac2983b50be19f Mon Sep 17 00:00:00 2001
+From: duo2-os <duo2-os@localhost>
+Date: Tue, 15 Dec 2026 16:41:01 +0100
+Subject: [PATCH 6/6] modem: retry a bearer that could not be created; one
+ connect at a time
+
+A connection whose bearer could not be created stayed in the table of
+bearers with no bearer behind it: every later start request for the same
+APN and family got an immediate success, nothing connected and no
+"connection down" went out, so the modem waited for its own timer each
+time. For the emergency PDN that delays the redial over CS. The entry is
+now dropped when the creation fails, so the next request tries again; a
+second request that was answered while the creation was pending gets the
+connect error (the modem hears the connection is down); the start
+request's error path frees its error and its reference to the connection;
+and a stop request for a connection with no bearer no longer trips an
+assertion (which aborted 81voltd: VoLTE then gone until the modem
+restarted).
+
+qvd_connection_set_bearer() connected without taking the reference that
+on_connect() drops, and a second start request arriving while the first
+one's bearer was being created started a second connect beside the
+first one's, whose "in progress" failure told the modem the connection
+was down. Connects now go through one helper that takes the reference
+and starts none while one is pending.
+---
+ qvd-connection.c | 40 +++++++++++++++++++++++++++++++++++++---
+ qvd-connection.h |  1 +
+ qvd-modem.c      | 29 +++++++++++++++++++++++++++--
+ qvd-server.c     |  2 ++
+ 4 files changed, 67 insertions(+), 5 deletions(-)
+
+diff --git a/qvd-connection.c b/qvd-connection.c
+index 97cdbd9..a6fb343 100644
+--- a/qvd-connection.c
++++ b/qvd-connection.c
+@@ -22,6 +22,7 @@ struct _QVDConnection {
+ 	MMBearerIpFamily ip_type;
+ 	gchar *addr;
+ 	gboolean requested;
++	gboolean connecting;
+ 
+ 	guint32 sub_id, conn_id;
+ 	guint8 local_id;
+@@ -159,6 +160,7 @@ static void on_connect(GObject *obj, GAsyncResult *res, gpointer data)
+ 	QVDConnection *conn = QVD_CONNECTION(data);
+ 	GError *err = NULL;
+ 
++	conn->connecting = FALSE;
+ 	mm_bearer_connect_finish(MM_BEARER(obj), res, &err);
+ 	if (err != NULL) {
+ 		g_printerr("Failed to connect: %s\n", err->message);
+@@ -169,6 +171,20 @@ static void on_connect(GObject *obj, GAsyncResult *res, gpointer data)
+ 	g_object_unref(conn);
+ }
+ 
++/*
++ * One connect at a time, holding its own reference (on_connect drops it): a
++ * second start request for the same APN and family while the first one's
++ * bearer is still being created or connected waits for that connect.
++ */
++static void start_connect(QVDConnection *conn)
++{
++	if (conn->connecting)
++		return;
++
++	conn->connecting = TRUE;
++	mm_bearer_connect(conn->bearer, NULL, on_connect, g_object_ref(conn));
++}
++
+ void qvd_connection_connect(QVDConnection *conn)
+ {
+ 	g_assert(conn != NULL);
+@@ -176,7 +192,25 @@ void qvd_connection_connect(QVDConnection *conn)
+ 	conn->requested = TRUE;
+ 
+ 	if (conn->bearer != NULL)
+-		mm_bearer_connect(conn->bearer, NULL, on_connect, g_object_ref(conn));
++		start_connect(conn);
++}
++
++/*
++ * The bearer could not be created. The start request that created this
++ * connection gets the error itself; another one for the same APN and family
++ * that arrived meanwhile was answered with a success and asked to connect
++ * (requested): it gets the connect error, so the modem hears the
++ * connection is down instead of waiting for its own timer.
++ */
++void qvd_connection_creation_failed(QVDConnection *conn, const GError *err)
++{
++	g_assert(conn != NULL);
++
++	if (!conn->requested)
++		return;
++
++	conn->requested = FALSE;
++	g_signal_emit(conn, conn_signals[CONNECT_ERR], 0, err);
+ }
+ 
+ static void on_disconnect(GObject *obj, GAsyncResult *res, gpointer data)
+@@ -197,8 +231,8 @@ static void on_disconnect(GObject *obj, GAsyncResult *res, gpointer data)
+ void qvd_connection_disconnect(QVDConnection *conn)
+ {
+ 	g_assert(conn != NULL);
+-	g_assert(conn->bearer != NULL);
+ 
++	/* no bearer: its creation failed or is still pending */
+ 	conn->requested = FALSE;
+ 
+ 	if (conn->bearer != NULL)
+@@ -231,5 +265,5 @@ void qvd_connection_set_bearer(QVDConnection *conn, MMBearer *bearer)
+ 			 G_CALLBACK(on_bearer_properties_changed), conn);
+ 
+ 	if (conn->requested)
+-		mm_bearer_connect(conn->bearer, NULL, on_connect, conn);
++		start_connect(conn);
+ }
+diff --git a/qvd-connection.h b/qvd-connection.h
+index 2b7643f..b86794b 100644
+--- a/qvd-connection.h
++++ b/qvd-connection.h
+@@ -29,6 +29,7 @@ void qvd_connection_set_handles(QVDConnection *conn,
+ 				guint8 local_id);
+ 
+ void qvd_connection_connect(QVDConnection *conn);
++void qvd_connection_creation_failed(QVDConnection *conn, const GError *err);
+ void qvd_connection_disconnect(QVDConnection *conn);
+ void qvd_connection_set_bearer(QVDConnection *conn, MMBearer *bearer);
+ 
+diff --git a/qvd-modem.c b/qvd-modem.c
+index 38d4997..7d3c4ab 100644
+--- a/qvd-modem.c
++++ b/qvd-modem.c
+@@ -94,6 +94,29 @@ static void qvd_modem_init(QVDModem *self)
+ {
+ }
+ 
++/*
++ * Drop a connection whose bearer could not be created from the table, so
++ * that the next start request for its APN and family tries again instead of
++ * getting a success with no bearer behind it (and the modem waiting for its
++ * own timer: for the emergency PDN, before it redials over CS).
++ */
++static void forget_connection(QVDModem *ctx, QVDConnection *conn)
++{
++	GHashTableIter iter;
++	gpointer k, v;
++
++	if (ctx->bearers == NULL)
++		return;
++
++	g_hash_table_iter_init(&iter, ctx->bearers);
++	while (g_hash_table_iter_next(&iter, &k, &v)) {
++		if (v == conn) {
++			g_hash_table_iter_remove(&iter);
++			return;
++		}
++	}
++}
++
+ static void create_bearer_ready(GObject *obj, GAsyncResult *res, gpointer data)
+ {
+ 	GTask *task = G_TASK(data);
+@@ -101,15 +124,17 @@ static void create_bearer_ready(GObject *obj, GAsyncResult *res, gpointer data)
+ 	GError *err = NULL;
+ 	MMBearer *bearer;
+ 
++	conn = QVD_CONNECTION(g_task_get_task_data(task));
++
+ 	bearer = mm_modem_create_bearer_finish(MM_MODEM(obj), res, &err);
+ 	if (err != NULL) {
+ 		g_printerr("Failed to create bearer: %s\n", err->message);
++		qvd_connection_creation_failed(conn, err);
++		forget_connection(QVD_MODEM(g_task_get_source_object(task)), conn);
+ 		g_task_return_error(task, err);
+ 		goto err;
+ 	}
+ 
+-	conn = QVD_CONNECTION(g_task_get_task_data(task));
+-
+ 	qvd_connection_set_bearer(conn, bearer);
+ 
+ 	g_task_return_boolean(task, TRUE);
+diff --git a/qvd-server.c b/qvd-server.c
+index 6070387..0b5a1c2 100644
+--- a/qvd-server.c
++++ b/qvd-server.c
+@@ -297,7 +297,9 @@ static void on_connection_opened(GObject *obj, GAsyncResult *res, gpointer data)
+ 	success = qvd_modem_get_connection_finish(QVD_MODEM(obj), res, &err);
+ 	if (!success) {
+ 		g_printerr("IMSD Start Connection: failed to create bearer: %s\n", err->message);
++		g_clear_error(&err);
+ 		encode_error(connect_data->msg, 1);
++		g_object_unref(connect_data->conn);
+ 		goto err;
+ 	}
+ 
+-- 
+2.43.0
+
