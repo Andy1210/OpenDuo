@@ -14,9 +14,21 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - Mainline Linux 7.3 on the Surface Duo 2 (SM8350) with Debian 13 (trixie).
 - Both panels at 90 Hz, GPU acceleration (Mesa freedreno/turnip), touch on both
   panels including stitched mode across the hinge.
-- WiFi, Bluetooth, modem calls (2G fallback), SMS, mobile data, eSIM, GNSS
-  location, speakers, microphones, haptics, cameras, hardware video decoding.
-  Wake-on-WLAN is built but off by default and not tested yet.
+- WiFi, Bluetooth, modem calls (VoLTE, or 2G fallback where the network has no
+  VoLTE), SMS, mobile data, eSIM, GNSS location, speakers, microphones,
+  haptics, cameras, hardware video decoding. Wake-on-WLAN is built but off by
+  default and not tested yet.
+- VoLTE: calls and SMS over LTE from every start. `81voltd`, the IMS data
+  service the modem's IMS client asks for its connections, is enabled; it
+  never refuses the emergency connection, so the modem chooses between an
+  emergency call over LTE and 2G, as on Android (LTE where the network has no
+  2G). Tested with one operator, also with 2G and 3G switched off; another
+  operator's VoLTE depends on the modem's own carrier configuration.
+- Mobile data and VoLTE also work on a phone whose stock Android left the
+  modem's data on its other SIM slot: OpenDuo now ships its own build of
+  ModemManager, which binds the data connections to the SIM in use. A phone
+  already on OpenDuo gets both from Settings > Updates, which then asks for
+  one restart.
 - Sensors: accelerometers, hinge angle and posture, ambient light with automatic
   brightness, proximity, magnetometers (the screen off at the ear during calls
   is built, not yet tried in a real call).

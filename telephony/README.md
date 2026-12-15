@@ -25,8 +25,10 @@ rmtfs (starts the modem) ──> duo2-modem-lpm ──> ModemManager (qcom-soc p
 | `50-duo2-modemmanager.rules` | `/etc/polkit-1/rules.d` | the GUI user's apps may use ModemManager (Voice, Messaging, Contacts, Device.Control, USSD, CellBroadcast, Time): duo-wc's session has no active logind session, so ModemManager's "active session" defaults refused Calls (`not authorized for org.freedesktop.ModemManager1.Voice`) |
 | `30-wwan.network` | `/etc/systemd/network` | networkd leaves the modem's devices alone |
 | `duo2-callaudio` + `systemd/user/duo2-callaudio.service` + `callaudio.conf` + `dbus/org.mobian_project.CallAudio.service` | `/usr/local/lib/duo2-telephony`, `/etc/systemd/user`, `/etc/duo2/callaudio.conf`, `/usr/local/share/dbus-1/services` | the audio side of a call (below, "Call audio"): callaudiod's D-Bus interface for Calls (earpiece / speaker by card profile, mute), holds the sound card's voice front ends open while a call is up, mirrors the call volume into the WSA gain (capped per output) and the mute into the DSP's uplink |
-| `81voltd/` (`build.sh`, `Dockerfile`, `patches/`) + `systemd/81voltd.service` | `/usr/local/sbin/81voltd`, `/etc/systemd/system` (NOT enabled) | the IMS Data service for VoLTE (QRTR service 770): our build of 81voltd 1.2.0 with six patches; below, "VoLTE" |
-| `duo2-volte`, `duo2-imsa` | `/usr/local/sbin` (put there by hand for the trial, not in the image yet) | the VoLTE trial: `status` / `start` / `watch` / `undo`, and a read-only IMSA probe (IMS registration) |
+| `81voltd/` (`build.sh`, `Dockerfile`, `patches/`) + `systemd/81voltd.service` | `/usr/local/sbin/81voltd`, `/etc/systemd/system` (enabled) | the IMS Data service for VoLTE (QRTR service 770): our build of 81voltd 1.2.0 with six patches; below, "VoLTE" |
+| `modemmanager/` (`build-debs.sh`, `Dockerfile`, `patches/`, `install-debs.sh`) | the ModemManager packages (image, OpenDuo's repository) | OpenDuo's ModemManager: trixie's with its data clients bound to the primary subscription (below, "VoLTE") |
+| `duo2-volte`, `duo2-imsa` | `/usr/local/sbin` | VoLTE: `status` / `start` / `restart` / `watch` / `undo`, and a read-only IMSA probe (IMS registration) |
+| `debug/duo2-wds-sub` | (not installed) | debug only: which subscription the data service uses, and one data call on a chosen subscription |
 | `debug/imsd-logger` | (not installed) | debug only: serves QRTR service 770 with no-op answers and logs the modem's requests |
 | `tests/test_bearers.py` | (not installed) | duo2-wwan and other programs' bearers (IMS), with a stand-in ModemManager |
 | `session-start` + `systemd/user/*` | `/usr/local/lib/duo2-telephony`, `/etc/systemd/user` | Calls (`--daemon`) and Chatty (`--gapplication-service`) in the background once duo-wc's session is up |
@@ -246,12 +248,30 @@ Telekom's network 3311, and 4712 for some prepaid providers) and an app-grid lau
 The SIM's own mailbox number (EF_MBDN) and an MWI icon would need our own
 QMI reads of the SIM (UIM, read-only): not done (a SIM test with the owner).
 
-## VoLTE (trial, 2026-11-12)
+## VoLTE
 
-**State 2026-11-12:** first run cut short: the modem
-talks to 81voltd (requests 0x23, 0x2E, 0x34) but never asks for the IMS
-PDN, so IMS does not register yet; undone. `debug/imsd-logger` logs what the
-modem sends to service 770.
+**State 2026-12-15: works.** IMS registers over LTE at every start; calls
+in and out with audio and SMS both ways go over IMS, also with 2G and 3G
+switched off. Tested on one phone with one operator's SIM (an eSIM); not
+tried: airplane mode and other radio cycles, another operator.
+
+The first runs (2026-11-12) got only as far as the modem talking to 81voltd
+(requests 0x23, 0x2E, 0x34) without ever asking for its PDN. Two things were
+missing. (1) The modem's IMS client asks for its PDN (0x20) only after the
+modem started with the IMS Data service in place: 81voltd is enabled, so
+every boot is such a start (IMS registered 43 s after boot); a 81voltd
+started later needs `duo2-volte restart`. (2) Every PDN, mobile data
+included, was refused with `cm acl-failure`: stock Android had left the
+modem's default data subscription on the second subscription (the eSIM was
+on Android's logical slot 2), and ModemManager's data clients were bound to
+none. OpenDuo's ModemManager (`modemmanager/`, trixie's 1.24.0 + patch
+0001, `1.24.0-1+deb13u1+duo2.N`, `modemmanager/build-debs.sh`; in the image
+and OpenDuo's repository, pinned like the camera rebuilds; on a running
+phone `modemmanager/install-debs.sh`) binds them to the primary
+subscription, which is always the active SIM's (`duo2-sim use N` maps it to
+logical slot 1). With both, the IMS bearer connected and IMS registered 3 s
+after the start request. `debug/duo2-wds-sub` tries a data call on a chosen
+subscription; `debug/imsd-logger` logs what the modem sends to service 770.
 
 On this modem the IMS client (SIP,
 registration, the codecs) runs in the modem firmware; the AP has to select
@@ -272,21 +292,43 @@ GPL-2.0-or-later) in Docker for arm64 (C23: the source uses `true` without
 
 1. its own log domain (`G_MESSAGES_DEBUG=81voltd`, no library chatter);
 2. no IP address in the log;
-3. **start requests for the APNs in `QVD_REFUSE_APNS` (default `sos`) are
-   answered at once with an error**: with IMS registered the modem may try an
-   emergency call over IMS first and ask for the `sos` PDN; refused, it
-   redials over CS at once while 2G exists (owner decision D4; no emergency
-   number is ever dialled to test it);
-4. a bearer that cannot connect is reported to the modem (connection-down
+3. a bearer that cannot connect is reported to the modem (connection-down
    indication, error 13) instead of leaving it to its own timer;
-5. on SIGTERM / SIGINT it disconnects and deletes its bearers;
-6. **request 0x2E is answered with success plus TLV 0x10 = u32 0x5F** (as
-   Android's imsdatadaemon does; a hypothesis under test;
-   every other id stays on the no-op path).
+4. on SIGTERM / SIGINT it disconnects and deletes its bearers;
+5. request 0x2E is decoded and answered with success plus TLV 0x10 = u32
+   0x5F (as Android's imsdatadaemon does; every other id stays on the no-op
+   path).
+6. a bearer that could not be created is forgotten, so the next start
+   request for its APN and family tries again (upstream answered every later
+   one with a success and no bearer, and the modem waited for its own timer:
+   for the emergency PDN, before redialling over CS); connects go one at a
+   time and hold their own reference.
+
+Every PDN the modem asks for is served, **the emergency one (`sos`) too**,
+as Android serves it: the modem's
+domain selection decides between an IMS and a CS emergency call and redials
+over CS by itself when the IMS one fails. No emergency number is ever
+dialled to test it. (Until 2026-12-15 a patch refused `sos`, for a CS
+emergency call at once while 2G exists; on a network without 2G that would
+have left no way to call.)
 
 The unit (`systemd/81voltd.service`: hardened, no capabilities, AF_UNIX +
 AF_QIPCRTR only, no PrivateNetwork: AF_QIPCRTR works only in the initial
-network namespace) is **not enabled**: a reboot is the way back.
+network namespace) is **enabled**: the modem's IMS client asks for its PDN
+once the network has registered the freshly started modem at boot (IMS
+registered 43 s after boot on 2026-12-15). Started on a modem already
+running, the IMS client does not ask until the modem restarts: `sudo
+duo2-volte restart`; for the same reason neither install.sh nor a package
+upgrade restarts 81voltd (a new build serves from the next boot).
+Instead install-files.sh asks for a restart (`/run/reboot-required`, shown
+by Settings > Updates) while an enabled 81voltd has not run since boot, or
+while it or ModemManager runs a binary an update replaced (dpkg starts or
+restarts no service on OpenDuo: the image keeps the Debian base image's
+`/usr/sbin/policy-rc.d`); an unchanged 81voltd is not replaced, so an update
+that touches neither asks for nothing. install-files.sh enables 81voltd only
+when it first arrives: `sudo systemctl disable 81voltd` (calls over 2G
+fallback) survives updates.
+`duo2-volte undo` stops it until the next boot.
 
 **duo2-wwan and other programs' bearers**: only a bearer for the APN
 duo2-wwan connects with (wwan.conf's, else the carrier profile's) is its data
@@ -303,13 +345,19 @@ and over QRTR a client is its process's socket, so qmicli cannot bind in one
 run and query in the next; duo2-imsa binds (the client's own state) and asks
 on one socket. Exit 0 = registered.
 
-**The trial** (`sudo duo2-volte ...`, with 81voltd, duo2-volte and duo2-imsa on the phone and the
-current duo2-wwan):
+**duo2-volte** (by hand: the phone runs 81voltd by itself; for a check, a
+modem restart or to stop VoLTE until the next boot):
 
 ```sh
 sudo duo2-volte status        # read-only, no identifiers
 sudo duo2-volte start         # rmtfs -r, an IMS carrier config, no call, the
                               # fixed duo2-wwan; then 81voltd, IMS bearer, registration
+sudo duo2-volte restart       # the same checks, the modem restarted as `undo` does
+                              # it, 81voltd right after the first attach; waits for
+                              # the start request (0x20), the bearer, the registration
+                              # and lists the modem's requests. No call in progress:
+                              # the modem is gone for about 40 s
+sudo duo2-volte restart --early   # the same with 81voltd up before the modem goes online
 sudo systemd-run --unit=duo2-volte-watch --collect /usr/local/sbin/duo2-volte watch 5400
                               # during calls: service per RAT, IMS voice, a ping
                               # over the data device -> /run/duo2-volte/watch.log
@@ -319,8 +367,8 @@ sudo duo2-volte undo          # 81voltd stopped, left-over IMS bearers deleted,
 journalctl -u 81voltd -b      # the modem's requests (APN, family; no addresses)
 ```
 
-Nothing of the trial writes the modem's partitions: rmtfs runs read-only and
-`start` refuses otherwise; 81voltd and the bearers are runtime state.
+Nothing of duo2-volte writes the modem's partitions: rmtfs runs read-only and
+`start` and `restart` refuse otherwise; 81voltd and the bearers are runtime state.
 `qmicli --pdc-load-config` (libqmi 1.36) would crash: it g_free()s the
 mmapped file contents (reproduced on the build machine); not needed, the
 config is in the modem.

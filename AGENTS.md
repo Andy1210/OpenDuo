@@ -21,7 +21,7 @@ mistakes on this phone cannot be undone.
 | `touch/` | `duo2-touchd`: Microsoft's heat-map library driven on Android's runtime, the pen | C++ (Apache-2.0), Python tools |
 | `sensors/` | postures (`duo-posed`), automatic brightness, patches for hexagonrpc / libssc / diag | Python, patches |
 | `power/` | automatic sleep, wake sources, charge hold, RTC, torch | Python, shell, udev/systemd |
-| `telephony/` | modem, calls audio, SMS, mobile data, eSIM (lpac), VoLTE trial (81voltd) | Python, shell, patches |
+| `telephony/` | modem, calls audio, SMS, mobile data, eSIM (lpac), VoLTE (81voltd, OpenDuo's ModemManager) | Python, shell, patches |
 | `hotspot/`, `firewall/`, `devmode/`, `homecrypt/`, `maint/`, `battery/`, `android/`, `video/`, `camera/` | hotspot, nftables firewall, developer mode and bug reports, home encryption, updates and backups, battery statistics, Waydroid, browser video, libcamera packages | Python, shell |
 | `apps/nibfair/` | pen games | Rust, C (MIT) |
 | `rootfs/` | the image recipe: `Dockerfile`, `overlay/` (files copied into the root), `install-components.sh`, the boot splash | Dockerfile, shell |
