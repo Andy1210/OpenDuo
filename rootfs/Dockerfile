@@ -104,6 +104,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         modemmanager gir1.2-modemmanager-1.0 gnome-calls callaudiod feedbackd gnome-contacts \
         chatty mmsd-tng mobile-broadband-provider-info \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
+# OpenDuo's ModemManager over trixie's (telephony/modemmanager/build-debs.sh):
+# its data clients bound to the primary subscription, or every data call,
+# VoLTE's too, may end in "cm acl-failure" (telephony/README.md "VoLTE"); of the
+# source's packages, the ones installed above (the same version).
+COPY modemmanager-debs/ /tmp/modemmanager-debs/
+RUN cd /tmp/modemmanager-debs && want= \
+    && for f in *.deb; do p=${f%%_*}; \
+        if dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed'; then want="$want ./$f"; fi; \
+       done \
+    && apt-get update && apt-get install -y --no-install-recommends $want \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/modemmanager-debs
 # duo-wc's runtime (compositor/duo-wc/install.sh: seatd, foot, libdisplay-info2,
 # xwayland for X11 apps: Krita forces Qt's xcb platform)
 # and the bring-up tools, installed on the phone WITH their recommends (so the

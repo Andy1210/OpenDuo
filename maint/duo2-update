@@ -143,7 +143,8 @@ def look(refresh=True, download=False, allow_removals=False):
     rebuilds = local_rebuilds(now)
     if rebuilds:
         say(
-            "== our rebuilt packages: Debian has a newer source (apt keeps ours; rebuild: camera/build-debs.sh)"
+            "== our rebuilt packages: Debian has a newer source (apt keeps ours; rebuild: "
+            "camera/build-debs.sh, telephony/modemmanager/build-debs.sh)"
         )
         for pkg, inst, base, best in rebuilds:
             say("  %-30s ours %s (from %s), Debian %s" % (pkg, inst, base, best))

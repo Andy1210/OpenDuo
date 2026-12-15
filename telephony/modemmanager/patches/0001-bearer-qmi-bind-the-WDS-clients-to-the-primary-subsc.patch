@@ -1,0 +1,168 @@
+From ca462c2348b03c72570c986a9cf69d741bc024ba Mon Sep 17 00:00:00 2001
+From: duo2-os <duo2-os@localhost>
+Date: Tue, 15 Dec 2026 14:35:48 +0100
+Subject: [PATCH] bearer-qmi: bind the WDS clients to the primary subscription
+
+A dual-SIM modem keeps a default data subscription of its own, and a WDS
+client bound to no subscription starts its calls there. Stock Android on a
+dual-boot Surface Duo 2 left it on the second subscription, while
+ModemManager runs the active SIM as the first one: every call (the internet
+bearer, and the IMS and emergency bearers 81voltd asks for) ended with
+"cm acl-failure". Bind the IPv4 and IPv6 WDS clients of a connection to the
+primary subscription before Start Network: the client's own state, nothing
+stored in the modem. Bind Subscription (WDS 0x00AF) is in libqmi only from
+1.37, so the request is built by hand. An error is logged and the connection
+goes on (a single-SIM modem does not know the request).
+---
+ src/mm-bearer-qmi.c | 107 ++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 107 insertions(+)
+
+diff --git a/src/mm-bearer-qmi.c b/src/mm-bearer-qmi.c
+index cccbf23..c145560 100644
+--- a/src/mm-bearer-qmi.c
++++ b/src/mm-bearer-qmi.c
+@@ -473,6 +473,7 @@ typedef enum {
+     CONNECT_STEP_IPV4,
+     CONNECT_STEP_WDS_CLIENT_IPV4,
+     CONNECT_STEP_BIND_DATA_PORT_IPV4,
++    CONNECT_STEP_BIND_SUBSCRIPTION_IPV4,
+     CONNECT_STEP_IP_FAMILY_IPV4,
+     CONNECT_STEP_ENABLE_INDICATIONS_IPV4,
+     CONNECT_STEP_START_NETWORK_IPV4,
+@@ -481,6 +482,7 @@ typedef enum {
+     CONNECT_STEP_IPV6,
+     CONNECT_STEP_WDS_CLIENT_IPV6,
+     CONNECT_STEP_BIND_DATA_PORT_IPV6,
++    CONNECT_STEP_BIND_SUBSCRIPTION_IPV6,
+     CONNECT_STEP_IP_FAMILY_IPV6,
+     CONNECT_STEP_ENABLE_INDICATIONS_IPV6,
+     CONNECT_STEP_START_NETWORK_IPV6,
+@@ -1596,6 +1598,99 @@ set_ip_family_ready (QmiClientWds *client,
+     connect_context_step (task);
+ }
+ 
++/*****************************************************************************/
++/* Bind the WDS client to the primary subscription
++ *
++ * A dual-SIM modem keeps a default data subscription of its own, and a WDS
++ * client bound to no subscription starts its calls there. Another system on
++ * the same modem (stock Android on a dual-boot phone) may leave it on the
++ * second subscription, while ModemManager runs the active SIM as the first
++ * one: every call then ends with "cm acl-failure" on a slot without a SIM.
++ * The WDS client of a connection is bound to the primary subscription (the
++ * client's own state, nothing stored in the modem). Bind Subscription is in
++ * libqmi only from 1.37: the request is built here. An error (a single-SIM
++ * modem does not know the request) is logged and the connection goes on. */
++
++#define WDS_MESSAGE_BIND_SUBSCRIPTION 0x00AF
++#define WDS_SUBSCRIPTION_PRIMARY      0x01
++
++static void
++bind_subscription_ready (QmiDevice    *device,
++                         GAsyncResult *res,
++                         GTask        *task)
++{
++    MMBearerQmi           *self;
++    ConnectContext        *ctx;
++    g_autoptr(GError)      error = NULL;
++    g_autoptr(QmiMessage)  response = NULL;
++    guint16                status = 0;
++    guint16                code = 0;
++
++    self = g_task_get_source_object (task);
++    ctx  = g_task_get_task_data (task);
++
++    response = qmi_device_command_full_finish (device, res, &error);
++    if (response) {
++        gsize    init_offset;
++        gsize    offset = 0;
++        guint16  length;
++
++        init_offset = qmi_message_tlv_read_init (response, 0x02, &length, &error);
++        if (init_offset &&
++            qmi_message_tlv_read_guint16 (response, init_offset, &offset, QMI_ENDIAN_LITTLE, &status, &error) &&
++            qmi_message_tlv_read_guint16 (response, init_offset, &offset, QMI_ENDIAN_LITTLE, &code, &error) &&
++            status != 0)
++            error = g_error_new (QMI_PROTOCOL_ERROR, code, "QMI protocol error (%u)", code);
++    }
++
++    if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
++        complete_connect (task, NULL, g_steal_pointer (&error));
++        return;
++    }
++
++    if (error)
++        mm_obj_msg (self, "couldn't bind the %s WDS client to the primary subscription: %s",
++                    ctx->running_ipv4 ? "IPv4" : "IPv6", error->message);
++    else
++        mm_obj_msg (self, "%s WDS client bound to the primary subscription",
++                    ctx->running_ipv4 ? "IPv4" : "IPv6");
++
++    /* Keep on, whatever the answer */
++    ctx->step++;
++    connect_context_step (task);
++}
++
++static gboolean
++bind_subscription (MMBearerQmi  *self,
++                   QmiClientWds *client,
++                   GTask        *task)
++{
++    g_autoptr(QmiMessage)  request = NULL;
++    g_autoptr(GError)      error = NULL;
++    gsize                  init_offset;
++
++    request = qmi_message_new (QMI_SERVICE_WDS,
++                               qmi_client_get_cid (QMI_CLIENT (client)),
++                               qmi_client_get_next_transaction_id (QMI_CLIENT (client)),
++                               WDS_MESSAGE_BIND_SUBSCRIPTION);
++    init_offset = qmi_message_tlv_write_init (request, 0x01, &error);
++    if (!init_offset ||
++        !qmi_message_tlv_write_guint32 (request, QMI_ENDIAN_LITTLE, WDS_SUBSCRIPTION_PRIMARY, &error) ||
++        !qmi_message_tlv_write_complete (request, init_offset, &error)) {
++        mm_obj_msg (self, "couldn't build the bind subscription request: %s", error->message);
++        return FALSE;
++    }
++
++    qmi_device_command_full (QMI_DEVICE (qmi_client_peek_device (QMI_CLIENT (client))),
++                             request,
++                             NULL,
++                             10,
++                             g_task_get_cancellable (task),
++                             (GAsyncReadyCallback)bind_subscription_ready,
++                             task);
++    return TRUE;
++}
++
+ static void
+ bind_data_port_ready (QmiClientWds *client,
+                       GAsyncResult *res,
+@@ -2106,6 +2201,12 @@ connect_context_step (GTask *task)
+         ctx->step++;
+         /* fall through */
+ 
++    case CONNECT_STEP_BIND_SUBSCRIPTION_IPV4:
++        if (bind_subscription (self, ctx->client_ipv4, task))
++            return;
++        ctx->step++;
++        /* fall through */
++
+     case CONNECT_STEP_IP_FAMILY_IPV4:
+         /* If client is new enough, select IP family */
+         if (!ctx->no_ip_family_preference) {
+@@ -2251,6 +2352,12 @@ connect_context_step (GTask *task)
+         ctx->step++;
+         /* fall through */
+ 
++    case CONNECT_STEP_BIND_SUBSCRIPTION_IPV6:
++        if (bind_subscription (self, ctx->client_ipv6, task))
++            return;
++        ctx->step++;
++        /* fall through */
++
+     case CONNECT_STEP_IP_FAMILY_IPV6: {
+         QmiMessageWdsSetIpFamilyInput *input;
+ 
+-- 
+2.43.0
+

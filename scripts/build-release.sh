@@ -38,7 +38,9 @@
 #
 # The built parts are taken as they are (rebuild them after a source change:
 # scripts/lib/stage-components.sh names each one and its build script);
-# out/camera-debs must hold the camera packages (camera/build-debs.sh). Heavy:
+# out/camera-debs must hold the camera packages (camera/build-debs.sh), and
+# out/modemmanager-debs OpenDuo's ModemManager (telephony/modemmanager/
+# build-debs.sh). Heavy:
 # the root file system is built under qemu (about an hour). JOBS (default 10)
 # caps the compression threads. SKIP_BUILD=1 takes the packages and images an
 # earlier run built (out/packages, out/images, out/rootfs*.tar) and only checks

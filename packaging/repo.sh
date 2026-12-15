@@ -50,6 +50,14 @@ add)
 cd /repo/incoming
 for deb in *.deb; do
     [ -e "$deb" ] || continue
+    # a version once published keeps its bytes: a rebuild of the same version
+    # (the kernel, the Debian rebuilds) adds the published file to this suite
+    old=
+    [ ! -d /repo/pool ] || old=$(find /repo/pool -name "$deb" -print -quit)
+    if [ -n "$old" ] && ! cmp -s "$old" "$deb"; then
+        echo "the published $deb is kept (this build differs)"
+        cp "$old" "$deb"
+    fi
     reprepro -b /repo --silent includedeb "$0" "$deb"
 done
 reprepro -b /repo export "$0"' "$suite"
