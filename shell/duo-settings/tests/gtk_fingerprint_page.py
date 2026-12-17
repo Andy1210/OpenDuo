@@ -5,7 +5,7 @@ with no PIN only the way to the Lock screen page; the PIN asked when the
 page opens (a wrong one keeps it closed); no reader; the reader and no
 fingerprint; "Add a fingerprint" through root's helper with the PIN (the
 page itself never claims or enrols), fprintd's own duplicate check, every
-retry's instruction (not counted), the ring and "Touch N of up to M", the
+retry's instruction (not counted), the ring and the percentage, the
 TA ending before its maximum, the helper told to stop after it; Cancel
 while waiting; the page's own timeout; a failed enrolment ("Something went
 wrong") with Try again; the reader busy; a PIN root refuses; "Touch to
@@ -95,18 +95,18 @@ class FakeHelper:
 
 
 def answer_pin(win, pin, failures):
-    """The page's PIN dialog, answered with `pin`."""
-    d = win.get_visible_dialog()
+    """The page's PIN pad, answered with `pin`."""
     spin(200)
-    if d is None or "PIN" not in (d.get_heading() or ""):
-        failures.append("no PIN dialog")
+    pad = win.pin_pad
+    if pad is None or pad.prompt.get_label() != "Enter your PIN":
+        failures.append("no PIN pad")
         return
-    entry = d.get_extra_child().get_first_child()
-    entry.set_text(pin)
-    spin(100)
-    d.emit("response", "ok")
-    d.force_close()
+    for k in pin:
+        pad.press(k)
+    pad.press("ok")
     spin(300)
+    if win.pin_pad is not None or pad.model.answers:
+        failures.append("the PIN pad or its digits stayed")
 
 
 def main():
@@ -233,12 +233,12 @@ def main():
         failures.append("enrol helper: %r" % ((h.finger, h.pin) if h else None,))
     if any(c[0] in ("Claim", "EnrollStart") for c in fake.calls[n_calls:]):
         failures.append("the page enrols itself: %r" % fake.calls[n_calls:])
-    if d.big.get_label() != "Touch 1 of up to 25" or d.text.get_label() != "Touch the sensor.":
+    if d.big.get_label() != "0%" or d.text.get_label() != "Touch the sensor.":
         failures.append("start: %r %r" % (d.big.get_label(), d.text.get_label()))
     render(d, os.path.join(OUT, "fingerprint-add-start.png"))
     fake.enroll("enroll-stage-passed")  # fprintd's duplicate check
     page.on_stages()  # the total stays
-    if d.big.get_label() != "Touch 2 of up to 25":
+    if d.big.get_label() != "4%":
         failures.append("after the check: %r" % d.big.get_label())
     for result in (
         "enroll-remove-and-retry",
@@ -250,11 +250,11 @@ def main():
         word = fingerprint.RETRY_TEXT[result[len("enroll-") :]]
         if d.text.get_label() != word:
             failures.append("%s: %r" % (result, d.text.get_label()))
-    if d.big.get_label() != "Touch 2 of up to 25":
+    if d.big.get_label() != "4%":
         failures.append("a retry counted as a touch: %r" % d.big.get_label())
     for _i in range(11):
         fake.enroll("enroll-stage-passed")
-    if d.big.get_label() != "Touch 13 of up to 25" or abs(d.ring.fraction - 12 / 25) > 0.01:
+    if d.big.get_label() != "48%" or abs(d.ring.fraction - 0.48) > 0.01:
         failures.append("progress: %r %r" % (d.big.get_label(), d.ring.fraction))
     if not d.text.get_label().startswith("Keep touching the sensor."):
         failures.append("after a touch: %r" % d.text.get_label())

@@ -244,7 +244,7 @@ screen; sudo and login stay PIN or password only."""
 # libfprint-2-2-fpc-duo2: only OpenDuo's libfprint provides it (a newer
 # Debian libfprint-2-2 has no fpc_duo2 driver); libpam-fprintd would let a
 # fingerprint into sudo and login.
-depends = ["fprintd", "libfprint-2-2 (>= 1:1.94.9-1+duo2.6)", "libfprint-2-2-fpc-duo2 (>= 6)",
+depends = ["fprintd", "libfprint-2-2 (>= 1:1.94.9-1+duo2.7)", "libfprint-2-2-fpc-duo2 (>= 7)",
            "polkitd"]
 conflicts = ["libpam-fprintd"]
 copyright_extra = "copyright.libqcomtee"

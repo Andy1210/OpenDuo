@@ -5,8 +5,8 @@ The page lists them and runs "Touch to test" as the user; adding and
 removing one is root's, after the PIN (duo-lock-helper fingerprint-enrol /
 fingerprint-delete through sudo, the PIN on stdin; the enrolment's progress
 comes back line by line). The enrolled fingerprints (Remove asks first), "Add
-a fingerprint" (a ring that fills with each touch the reader takes, "Touch N
-of up to M", what the finger must do after every touch, Android's words) and
+a fingerprint" (a ring that fills with each touch the reader takes and the
+percentage, what the finger must do after every touch, Android's words) and
 "Touch to test" ("Reading..." as soon as a finger is on the sensor). A
 failure of the reader asks to try again.
 A fingerprint needs a PIN (Android's rule; the lock screen's fingerprint
@@ -267,7 +267,7 @@ class Ring(Gtk.DrawingArea):
 
 class TouchDialog(Adw.Dialog):
     """Adding a fingerprint, or the test: the ring around a fingerprint, the
-    big line ("Touch 3 of up to 25"), what to do now, where the sensor is, and
+    big line (the percentage, "45%"), what to do now, where the sensor is, and
     one button (Cancel while it runs, then Done / Try again)."""
 
     def __init__(self, title, on_button, on_closed):
@@ -462,7 +462,7 @@ class FingerprintPage(Page):
             else:
                 self.toast(_("The PIN could not be checked"))
 
-        pin_dialog(self.window, fp.LOCKED_TITLE, [_("Current PIN")], entered)
+        pin_dialog(self.window, _("Fingerprint"), [fp.LOCKED_TITLE], entered)
 
     def check_pin(self, pin, done):
         """duo-lock-helper verify: done(ok, problem) (system.lock_answer)."""
@@ -616,7 +616,7 @@ class FingerprintPage(Page):
     def show_enrolment(self):
         e = self.enrolment
         if self.dialog is not None:
-            self.dialog.show(e.touch_label(), e.text, e.fraction(), e.state)
+            self.dialog.show(e.progress_label(), e.text, e.fraction(), e.state)
 
     def on_finger(self, present):
         """A finger on the sensor: it is being read (the answer follows)."""
@@ -626,7 +626,7 @@ class FingerprintPage(Page):
             self.dialog.show(fp.READING_TEXT, "", 0.0, "touch")
         elif self.op == "enrol" and self.enrolment is not None:
             e = self.enrolment
-            self.dialog.show(e.touch_label(), fp.READING_TEXT, e.fraction(), e.state)
+            self.dialog.show(e.progress_label(), fp.READING_TEXT, e.fraction(), e.state)
 
     def on_stages(self):
         if self.op == "enrol" and self.enrolment is not None:

@@ -32,23 +32,23 @@ class Enrol(unittest.TestCase):
 
     def test_a_whole_enrolment(self):
         e = fp.Enrolment(25)  # fprintd: the TA's 24 at most + its duplicate check
-        self.assertEqual(e.touch_label(), "Touch 1 of up to 25")
+        self.assertEqual(e.progress_label(), "0%")
         self.assertEqual(e.text, "Touch the sensor.")
         self.assertEqual(e.status("enroll-stage-passed", False), "touch")
-        self.assertEqual(e.touch_label(), "Touch 2 of up to 25")
+        self.assertEqual(e.progress_label(), "4%")
         self.assertEqual(e.text, self.KEEP)
         e.status("enroll-remove-and-retry", False)
         self.assertEqual(e.text, "Lift your finger, then touch the sensor.")
-        self.assertEqual(e.touch_label(), "Touch 2 of up to 25")
+        self.assertEqual(e.progress_label(), "4%")
         for _i in range(12):  # the touches the TA takes
             e.status("enroll-stage-passed", False)
-        self.assertEqual(e.touch_label(), "Touch 14 of up to 25")
-        self.assertAlmostEqual(e.fraction(), 13 / 25)
+        self.assertEqual(e.progress_label(), "52%")
+        self.assertAlmostEqual(e.fraction(), 0.52)
         # The TA has enough of the finger before its maximum: done at once.
         self.assertEqual(e.status("enroll-completed", True), "done")
         self.assertEqual(e.fraction(), 1.0)
         self.assertEqual(e.text, "Fingerprint enrolled.")
-        self.assertEqual(e.touch_label(), "Fingerprint added")
+        self.assertEqual(e.progress_label(), "Fingerprint added")
 
     def test_only_taken_touches_count(self):
         e = fp.Enrolment(25)
@@ -60,7 +60,7 @@ class Enrol(unittest.TestCase):
         ):
             e.status(result, False)
         self.assertEqual(e.passed, 1)
-        self.assertEqual(e.touch_label(), "Touch 2 of up to 25")
+        self.assertEqual(e.progress_label(), "4%")
 
     def test_the_total_follows_fprintd(self):
         e = fp.Enrolment(13)
@@ -68,8 +68,22 @@ class Enrol(unittest.TestCase):
         e.set_stages(9)  # a TA that takes 8 at most
         for _i in range(7):
             e.status("enroll-stage-passed", False)
-        self.assertEqual(e.touch_label(), "Touch 9 of up to 9")
+        self.assertEqual(e.progress_label(), "88%")
         self.assertLess(e.fraction(), 1.0)
+
+    def test_never_back_never_100_before_stored(self):
+        e = fp.Enrolment(10)
+        for _i in range(5):
+            e.status("enroll-stage-passed", False)
+        self.assertEqual(e.percent(), 50)
+        e.set_stages(20)  # a larger total: the bar does not go back
+        self.assertEqual(e.percent(), 50)
+        for _i in range(30):  # more touches than announced: held below 100
+            e.status("enroll-stage-passed", False)
+        self.assertEqual(e.percent(), 99)
+        self.assertEqual(e.progress_label(), "99%")
+        e.status("enroll-completed", True)
+        self.assertEqual(e.percent(), 100)
 
     def test_every_retry_has_its_instruction(self):
         texts = {
@@ -96,11 +110,11 @@ class Enrol(unittest.TestCase):
             e.status("enroll-stage-passed", False)
             self.assertEqual(e.status(result, True), "failed")
             self.assertEqual(e.text, text)
-            self.assertEqual(e.touch_label(), "Fingerprint not added")
+            self.assertEqual(e.progress_label(), "Fingerprint not added")
         e = fp.Enrolment(10)
         e.timed_out()
         self.assertEqual((e.state, e.text), ("timeout", "No finger detected. Timed out."))
-        self.assertEqual(e.touch_label(), "Fingerprint not added")
+        self.assertEqual(e.progress_label(), "Fingerprint not added")
 
     def test_no_hardware_unavailable_text(self):
         # A failure during an enrolment or a test asks to try again.
@@ -118,7 +132,7 @@ class Enrol(unittest.TestCase):
         self.assertEqual(e.stages, 1)
         e.status("enroll-stage-passed", False)
         e.status("enroll-stage-passed", False)
-        self.assertEqual(e.touch_label(), "Touch 3 of up to 3")
+        self.assertEqual(e.progress_label(), "99%")
 
 
 class Verify(unittest.TestCase):
