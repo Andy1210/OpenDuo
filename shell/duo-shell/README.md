@@ -984,6 +984,23 @@ when it is over the lock screen is back. A swipe up still unlocks a swipe
 lock. Pictures (drawn offline with cairo): `out/shell-shots/lock-emergency-*.png`,
 `lock-swipe-button-*.png`, `lock-pin-button-*.png` (not in git).
 
+**The session starts locked** (2026-12-17): with a PIN set (`pin = yes`) the
+shell locks the session as soon as duo-wc's first state arrives, before any
+home screen or app is seen, whatever `lock_on_blank` / `lock_on_close` say (those
+govern later locks only). Until then there was no start lock at all: only a
+duo-wc restart kept a lock (the descriptor store), a reboot came up open. Once
+per session (a note in `$XDG_RUNTIME_DIR/duo-shell/start-lock`, written when duo-wc
+says locked), so a restarted shell does not lock an unlocked phone. Fail closed:
+while duo-wc is not locked (its `session_lock` is off, duo-lock died) the shell
+starts duo-lock again with the relock watch's back-off and logs it; it never
+gives up while the PIN stays set. (duo-wc itself still offers the protocol only
+with `session_lock = on`, which `duo2-sensors-mode on` sets; with it off and a PIN
+set the shell cannot draw its own cover: it keeps retrying and logs.) An encrypted
+home (homecrypt/) opens on the lock screen's PIN of this boot, so a session
+whose home is encrypted and unlocked is not locked again: one PIN per boot, as
+Android. The fingerprint's "need-pin restart" rule is unchanged: root's state
+in `/run/duo2-lock/fingerprint` clears only on a real PIN `verify`.
+
 **When it locks**: when the phone is **folded closed** (duo-wc's state says
 `posture: closed`, from duo-posed; `lock_on_close` in the lock's policy, on
 by default), and, only with a PIN and `lock_on_blank = on`, when the screen

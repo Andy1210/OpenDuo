@@ -1044,6 +1044,12 @@ class Shell:
             # until a lock client takes over): that is us, first of all.
             if st.get("locked"):
                 self.restore_lock()
+                self.boot_lock_done()
+            elif self.start_lock_wanted():
+                # A PIN is set: the session starts at the lock screen, as
+                # Android does (retried by watch_lock until duo-wc is locked).
+                self.boot_lock_pending = True
+                self.lock_now("a PIN is set: the session starts locked")
             elif os.path.exists(lockpad.HOME_LOCKED):
                 # The home is encrypted and its key not given yet (homecrypt/):
                 # the first unlock is the lock screen's PIN.
@@ -1506,6 +1512,27 @@ class Shell:
         if lockstore.lock_on_blank(lockstore.read_policy()):
             self.lock_now("screen off")
 
+    def start_lock_wanted(self):
+        if getattr(self, "boot_lock_pending", False):
+            return True
+        return lockpad.start_lock_wanted(
+            lockstore.has_pin(lockstore.read_policy()),
+            os.path.exists(lockpad.boot_marker()),
+            lockpad.home_encrypted(),
+            os.path.exists(lockpad.HOME_LOCKED),
+        )
+
+    def boot_lock_done(self):
+        """The session is locked: note it, so a restarted shell does not lock
+        again, and stop retrying."""
+        self.boot_lock_pending = False
+        marker = lockpad.boot_marker()
+        try:
+            os.makedirs(os.path.dirname(marker), mode=0o700, exist_ok=True)
+            open(marker, "a").close()
+        except OSError as e:
+            log("cannot note the start lock (%s)" % e)
+
     def restore_lock(self):
         """Start duo-lock for a session duo-wc holds locked from before its
         restart (lock_now would see "locked" and do nothing)."""
@@ -1523,6 +1550,15 @@ class Shell:
         proc = getattr(self, "lock_proc", None)
         alive = proc is not None and proc.poll() is None
         locked = bool((self.wc_state or {}).get("locked"))
+        if getattr(self, "boot_lock_pending", False):
+            if locked:
+                self.boot_lock_done()
+            elif not lockstore.has_pin(lockstore.read_policy()):
+                self.boot_lock_pending = False  # the PIN was removed meanwhile
+            else:
+                # Not locked yet (duo-wc refuses while session_lock is off, or
+                # duo-lock died): keep trying, never settle for an open phone.
+                locked = True
         if self.lock_watch.tick(time.monotonic(), locked, alive):
             log("duo-lock is gone and duo-wc is still locked: starting it again")
             self.lock_proc = self.start_lock()
