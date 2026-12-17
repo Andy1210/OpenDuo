@@ -10,8 +10,10 @@ a directory under /var/backups/duo2/snapshots/ (root only, 0700):
   holds.txt           apt-mark showhold
   etc.tar.gz          /etc
   usr-local.tar.gz    /usr/local (our components)
-  opt.tar.gz          /opt (the touch runtime, the power profile)
-  var-lib.tar.gz      /var/lib/duo2* (lock, touch calibration...) and BlueZ's pairings
+  opt.tar.gz          /opt (the touch runtime, the power profile, the
+                      fingerprint reader's TA)
+  var-lib.tar.gz      /var/lib/duo2* (lock, touch calibration...) and BlueZ's pairings;
+                      never the fingerprint reader's state (NOT_SAVED)
   esp.tar.gz          the ESP (read-only mount): kernels, DTBs, initrds, loader entries
   protected.sha256    sha256 of every file under the ESP, the firmware and the
                       running kernel's modules: duo2-update compares it after an upgrade
@@ -37,6 +39,19 @@ PARTS = {
     "esp": ["/boot/efi"],
 }
 RESTORABLE = ("etc", "usr-local", "opt", "var-lib")
+# Never in a snapshot or a backup, and never restored from an older one:
+# the fingerprint reader's state (the TA's template database, fprintd's
+# records, gatekeeper's secret and handle; fingerprint/README.md). It is of
+# use on this phone only, as it is now: an older copy would bring back
+# prints that were removed (with the PIN of that time), and gatekeeper's
+# files must match what TrustZone keeps in RPMB. Without them the phone
+# makes a new gatekeeper enrolment and the fingerprints are added again.
+NOT_SAVED = ("var/lib/duo2-fingerprint",)
+
+
+def saved_members(paths):
+    """PATHS (relative to /, as tar gets them) without NOT_SAVED's."""
+    return [p for p in paths if not any(p == n or p.startswith(n + "/") for n in NOT_SAVED)]
 
 
 def name_for(now, label=None):

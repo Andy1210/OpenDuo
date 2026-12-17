@@ -77,7 +77,10 @@ kernel_entry() { # REL: its entry is on the stand-in ESP with the known-good ent
     check "kernel $rel has an entry" "[ -n '$e' ]"
     [ -n "$e" ] || return 0
     check "kernel $rel: Image on the ESP" "cmp -s /usr/lib/openduo/kernel/$rel/Image /boot/efi/openduo/$rel/Image"
-    check "kernel $rel: options from duo2.conf + openduo.entry" "grep -qx 'options duo2.boot=root rw quiet panic=30 openduo.entry=openduo-$rel' '$e'"
+    # duo2.conf's options, the option the kernel needs (its REQUIRED_OPTIONS),
+    # the entry's own name
+    check "kernel $rel: options from duo2.conf + REQUIRED_OPTIONS + openduo.entry" \
+        "grep -qx 'options duo2.boot=root rw quiet panic=30 efi=qcom_release_listeners openduo.entry=openduo-$rel' '$e'"
     check "kernel $rel: initrd from duo2.conf" "grep -qx 'initrd  /duo2/initrd-boot.img' '$e'"
     check "kernel $rel: the DTB duo2.conf names" "grep -qx 'devicetree /openduo/$rel/sm8350-microsoft-surface-duo2-bringup-j.dtb' '$e'"
     check "kernel $rel: modules indexed" "[ -s /usr/lib/modules/$rel/modules.dep ]"
@@ -92,7 +95,11 @@ stage_install() {
     rm -f /etc/apt/sources.list
     if apt-get update -q >/tmp/update.log 2>&1; then ok "apt-get update"; else bad "apt-get update"; cat /tmp/update.log; fi
     check "apt update verifies the OpenDuo signature" "grep -q 'file:/repo stable InRelease' /tmp/update.log && ! grep -qi 'NO_PUBKEY\|not signed\|BADSIG' /tmp/update.log"
-    check "our repository is pinned for the camera rebuilds" "apt-cache policy | grep -q 'o=OpenDuo'"
+    # (apt-cache's output in a file: grep -q ends the pipe early, and under
+    # pipefail apt-cache's SIGPIPE would fail the check)
+    apt-cache policy >/tmp/policy.txt 2>&1
+    check "our repository is pinned for the camera rebuilds" "grep -q 'o=OpenDuo' /tmp/policy.txt"
+    check "OpenDuo's libfprint is pinned over Debian's" "grep -q 'libfprint-2-2 -> .* with priority 990' /tmp/policy.txt"
     esp_sums >/tmp/esp.sums
     echo "== install openduo-surface-duo2 (stable)"
     if "${APT[@]}" install openduo-surface-duo2 >/tmp/install.log 2>&1; then
@@ -125,7 +132,7 @@ stage_install() {
 stage_upgrade() {
     echo "== the testing channel (developer mode), then the upgrade"
     sed -i 's/^developer_mode = .*/developer_mode = on/' /etc/duo-devmode.conf
-    check "duo2-updates set channel testing" "duo2-updates set channel testing | grep -q '\"ok\": true'"
+    check "duo2-updates set channel testing" "duo2-updates set channel testing | grep -c '\"ok\": true' >/dev/null"
     apt-get update -q >/tmp/update2.log 2>&1
     check "testing is read" "grep -q 'file:/repo testing InRelease' /tmp/update2.log"
     local before

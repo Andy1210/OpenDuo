@@ -49,6 +49,9 @@
 #                                    runtime, sensor configuration, camera tables and power
 #                                    profile, read from its stock partitions), its unit
 #                                    NOT enabled here (this image has firmware/linux)
+#   fingerprint/install-files.sh     the fingerprint engine's command line and the polkit
+#                                    rule (fprintd and OpenDuo's libfprint are packages,
+#                                    rootfs/Dockerfile; the TA is the phone's own)
 #   sensors/install-files.sh         the FREE half only (scripts/install-sensors.sh
 #                                    brings the stock half): hexagonrpcd (patched), libssc,
 #                                    iio-sensor-proxy 3.9 (out/duo2-sensors-bin), duo-posed,
@@ -114,6 +117,9 @@ sh firewall/install-files.sh
 
 echo "== the home's encryption (Settings > Lock screen > Encrypt my data; off until the user asks)"
 sh homecrypt/install-files.sh
+
+echo "== fingerprint (the engine's command line, the polkit rule)"
+sh fingerprint/install-files.sh "$U"
 
 echo "== sensors (the free half), duo-posed, duo-brightness"
 sh sensors/install-files.sh

@@ -31,10 +31,15 @@ EC='' # bring-up only: 'earlycon=efifb keep_bootcon ignore_loglevel' (duo2-try -
 # UEFI picture stays until duo-wc's first frame and no console text shows,
 # also not at shutdown. Only for duo2.conf: the rescue shell keeps its text.
 SEAMLESS='fbcon=map:1 vt.global_cursor_default=0'
+# The UEFI hands TrustZone's listeners over to Linux (the fingerprint reader's
+# gatekeeper, fingerprint/README.md); the kernel package names it as required
+# (REQUIRED_OPTIONS), so duo2-boot adds it to an older duo2.conf's options too.
+# Only for duo2.conf: the rescue shell needs no TrustZone service.
+TZ='efi=qcom_release_listeners'
 BR='rw fw_devlink=permissive arm-smmu.disable_bypass=0 printk.devkmsg=on hung_task_panic=1 softlockup_panic=1 nmi_watchdog=panic'
 # Each entry has its own copy of the one initramfs (scripts/build-initrd.sh):
 # duo2-promote renews duo2.conf's, the rescue entry's stays as it is.
 ent duo2.conf "duo2-os ($KVER)" duo2 initrd-boot.img sm8350-microsoft-surface-duo2-bringup-j.dtb \
-    "duo2.boot=root $BR $EC $SEAMLESS"
+    "duo2.boot=root $BR $EC $SEAMLESS $TZ"
 ent rescue.conf 'duo2-os rescue shell (USB)' rescue initrd.img sm8350-microsoft-surface-duo2-bringup.dtb \
     "$BR $EC"

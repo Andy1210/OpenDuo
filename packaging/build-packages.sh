@@ -95,7 +95,7 @@ if [ -n "$kernel" ] && [ ${#only[@]} -eq 0 ] && [ -f "$KROOT/$KOUT/include/confi
     kver=$("$P" kernel-version "$krel" "$kepoch")
     echo "== kernel $krel ($kver)"
     KROOT=$KROOT KSRC=$KSRC "$R/packaging/stage-kernel.sh" "$KOUT" "$O/stage/kernel"
-    run "${B[@]}" kernel --release "$krel" --kversion "$kver" --modules /out/stage/kernel/lib/modules \
+    run "${B[@]}" kernel --release "$krel" --kversion "$kver" --version "$version" --modules /out/stage/kernel/lib/modules \
         --boot /out/stage/kernel/boot --config /out/stage/kernel/config --out /out/debs --work /out/.work \
         --epoch "$kepoch"
 fi

@@ -118,6 +118,7 @@ if [ "$INSTALL_FROM" = components ]; then
     [ -x "$O/duo2-sensors-bin/usr/local/bin/hexagonrpcd" ] || "$R/scripts/build-sensors.sh"
     [ -x "$O/lpac/bin/lpac" ] || "$R/telephony/lpac/build.sh"
     [ -x "$O/81voltd/sbin/81voltd" ] || "$R/telephony/81voltd/build.sh"
+    [ -x "$O/fingerprint/duo2-fingerprintd" ] || "$R/fingerprint/build.sh"
 fi
 # The camera stack's packages (camera/build-debs.sh: libcamera 0.7.2 with the
 # sensors' helpers and tuning, pipewire rebuilt against it), installed by the
@@ -134,6 +135,14 @@ ls "$O/modemmanager-debs/modemmanager_${mm_rev}_"*.deb >/dev/null 2>&1 || "$R/te
 mkdir -p "$CTX/modemmanager-debs"
 find "$O/modemmanager-debs" -name "*_${mm_rev}_*.deb" ! -name "*-dbgsym_*" ! -name "*-dev_*" \
     -exec cp -a -t "$CTX/modemmanager-debs/" {} +
+# OpenDuo's libfprint (fingerprint/libfprint/build-debs.sh: trixie's with the
+# fingerprint reader's driver and fprintd's drop-in), installed by the
+# Dockerfile with trixie's fprintd. Only LFP_REV's build, as for ModemManager.
+lfp_rev=$(sed -n 's/^LFP_REV=[0-9]*://p' "$R/fingerprint/libfprint/build-debs.sh")
+[ -n "$lfp_rev" ] || { echo "build-images: no LFP_REV in fingerprint/libfprint/build-debs.sh" >&2; exit 1; }
+ls "$O/libfprint-debs/libfprint-2-2_${lfp_rev}_arm64.deb" >/dev/null 2>&1 || "$R/fingerprint/libfprint/build-debs.sh"
+mkdir -p "$CTX/libfprint-debs"
+cp -a "$O/libfprint-debs/libfprint-2-2_${lfp_rev}_arm64.deb" "$CTX/libfprint-debs/"
 # The components as their install-files.sh read them (the same staging as
 # the packages': scripts/lib/stage-components.sh).
 [ "$INSTALL_FROM" = packages ] || "$R/scripts/lib/stage-components.sh" "$CTX/components"

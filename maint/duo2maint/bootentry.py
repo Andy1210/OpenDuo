@@ -123,6 +123,33 @@ def clean_options(options):
     return " ".join(w for w in (options or "").split() if not TRY_OPTIONS.match(w))
 
 
+def with_required(options, required):
+    """options with every word of required (the kernel package's
+    REQUIRED_OPTIONS) in it, so a phone whose boot.conf or duo2.conf predates
+    an option the kernel needs still gets it. A key=value word whose key is
+    there with another value is left as the user set it, except efi=: its
+    flags join the options' own efi= word (the EFI stub reads each efi= word's
+    nochunk and nosoftreserve anew, so a second efi= word would clear the
+    first one's)."""
+    words = (options or "").split()
+    for want in (required or "").split():
+        key, eq, value = want.partition("=")
+        if want in words:
+            continue
+        if key == "efi" and eq:
+            at = next((i for i, w in enumerate(words) if w.startswith("efi=")), None)
+            if at is not None:
+                have = words[at][4:].split(",")
+                words[at] = "efi=" + ",".join(
+                    [f for f in have if f] + [f for f in value.split(",") if f and f not in have]
+                )
+                continue
+        elif eq and any(w.startswith(key + "=") for w in words):
+            continue
+        words.append(want)
+    return " ".join(words)
+
+
 def entry_text(rel, seq, options, initrd, dtb, os_version=""):
     eid = entry_id(rel)
     title = "OpenDuo %s (%s)" % (os_version, rel) if os_version else "OpenDuo (%s)" % rel

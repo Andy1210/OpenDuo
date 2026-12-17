@@ -42,7 +42,12 @@ def main(argv):
         return 0
     if argv == ["depends"]:
         pkgs = build.load_manifest()
-        print(" ".join(sorted({d for s in pkgs.values() for d in s.get("depends", [])})))
+        # names only: a version relation (OpenDuo's own libfprint) is met by
+        # the test repository, not by the base image's Debian packages; a
+        # name only OpenDuo's rebuilds provide is not Debian's at all
+        names = {d.split(" ", 1)[0] for s in pkgs.values() for d in s.get("depends", [])}
+        names -= set(build.OPENDUO_PROVIDES)
+        print(" ".join(sorted(names)))
         return 0
     print(__doc__, file=sys.stderr)
     return 2

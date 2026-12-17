@@ -258,6 +258,29 @@ class Snapshots(unittest.TestCase):
             {"changed": ["/boot/efi/b"], "gone": ["/boot/efi/a"], "new": ["/boot/efi/new"]},
         )
 
+    def test_the_fingerprint_state_is_never_saved(self):
+        """Snapshots and backups leave out the template database, fprintd's
+        records and gatekeeper's files: a restore must not bring back
+        removed prints or a gatekeeper state RPMB no longer has."""
+        self.assertEqual(
+            snap.saved_members(
+                [
+                    "etc",
+                    "var/lib/bluetooth",
+                    "var/lib/duo2-fingerprint",
+                    "var/lib/duo2-fingerprint/templates.db",
+                    "var/lib/duo2-fingerprint-other",
+                    "var/lib/duo2-lock",
+                ]
+            ),
+            ["etc", "var/lib/bluetooth", "var/lib/duo2-fingerprint-other", "var/lib/duo2-lock"],
+        )
+        for tool in ("duo2-snapshot", "duo2-backup"):
+            with open(os.path.join(os.path.dirname(__file__), "..", tool)) as f:
+                self.assertIn("snap.saved_members(", f.read(), tool)
+        with open(os.path.join(os.path.dirname(__file__), "..", "duo2-snapshot")) as f:
+            self.assertIn('"--exclude=%s" % n for n in snap.NOT_SAVED', f.read())
+
     def test_protected_sums(self):
         with tempfile.TemporaryDirectory() as root:
             for rel in (

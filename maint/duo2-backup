@@ -39,6 +39,7 @@ for _p in (HERE, "/usr/local/lib/duo2-maint"):  # the repo's maint/, or installe
         break
 
 from duo2maint import backup as bk  # noqa: E402
+from duo2maint import snapshot as snap  # noqa: E402
 from duo2maint import system  # noqa: E402
 
 STATE = "/var/lib/duo2-backup/last.json"
@@ -154,10 +155,12 @@ def stage(cfg):
         ):
             with open(os.path.join(sysdir, name), "w") as f:
                 f.write(system.run(argv)[1])
-        members = ["etc"] + sorted(
-            "var/lib/" + d
-            for d in os.listdir("/var/lib")
-            if d.startswith("duo2") or d == "bluetooth"
+        members = ["etc"] + snap.saved_members(
+            sorted(
+                "var/lib/" + d
+                for d in os.listdir("/var/lib")
+                if d.startswith("duo2") or d == "bluetooth"
+            )
         )
         rc, _o, err = system.run(
             [
@@ -178,7 +181,8 @@ def stage(cfg):
             f.write(
                 "duo2-os system configuration of %s, %s.\n"
                 "config.tar.gz: /etc, /var/lib/duo2*, /var/lib/bluetooth (owners and modes kept;\n"
-                "WiFi passwords, ssh host keys, Bluetooth link keys are in it). packages.tsv,\n"
+                "WiFi passwords, ssh host keys, Bluetooth link keys are in it; the fingerprint\n"
+                "reader's state is not: fingerprints are added again). packages.tsv,\n"
                 "manual.txt: the packages (docs/UPDATES.md: reinstalling from them).\n"
                 % (socket.gethostname(), time.strftime("%F %T"))
             )

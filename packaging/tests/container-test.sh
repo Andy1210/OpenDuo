@@ -57,7 +57,7 @@ for p in compositor/duo-wc/out apps/nibfair/out; do
     cp -a "$R/$p/." "$N/$p/"
 done
 mkdir -p "$N/out"
-for p in duo2-sensors-bin lpac 81voltd touchd; do
+for p in duo2-sensors-bin lpac 81voltd touchd fingerprint; do
     [ ! -e "$R/out/$p" ] || cp -a "$R/out/$p" "$N/out/"
 done
 echo "# container-test: the next version" >>"$N/firewall/firewall.nft"
@@ -86,7 +86,13 @@ docker run --rm -u "$(id -u):$(id -g)" -e PYTHONDONTWRITEBYTECODE=1 -v "$R":/wor
     rm -rf /t/.work"
 
 echo "== the test repository: this version in stable, the next one in testing"
-"$R/packaging/repo.sh" "$T/repo" add stable "$T"/this/*.deb >/dev/null
+# OpenDuo's libfprint (fingerprint/libfprint/build-debs.sh): the fingerprint
+# package needs it, Debian's is older.
+lfp_rev=$(sed -n 's/^LFP_REV=1://p' "$R/fingerprint/libfprint/build-debs.sh")
+ls "$R/out/libfprint-debs/libfprint-2-2_${lfp_rev}_arm64.deb" >/dev/null ||
+    { echo "no out/libfprint-debs at $lfp_rev (fingerprint/libfprint/build-debs.sh)" >&2; exit 1; }
+"$R/packaging/repo.sh" "$T/repo" add stable "$T"/this/*.deb \
+    "$R/out/libfprint-debs/libfprint-2-2_${lfp_rev}_arm64.deb" >/dev/null
 "$R/packaging/repo.sh" "$T/repo" add testing "$T"/next-debs/*.deb >/dev/null
 "$R/packaging/repo.sh" "$T/repo" list stable | wc -l | sed 's/^/stable: packages /'
 "$R/packaging/repo.sh" "$T/repo" list testing | wc -l | sed 's/^/testing: packages /'
