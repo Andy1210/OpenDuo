@@ -29,7 +29,10 @@
 #   env          variables for install-files.sh
 #   check        what packaging/tests/container-test.sh finds after an install:
 #                a path, or enabled:UNIT / enabled-global:UNIT (a user unit)
+#   conflicts    Debian packages that must not be installed beside it
 #   license      GPL-3.0-or-later unless said (touch/: Apache-2.0; duo-wc, nibfair: MIT)
+#   copyright_extra  a file of the staged component with DEP-5 stanzas for
+#                what the package carries of others (appended to copyright)
 
 [package.openduo-duo-wc]
 component = "duo-wc"
@@ -223,6 +226,29 @@ enable = ["duo2-stock-import.service"]
 check = ["/usr/local/sbin/duo2-stock-import", "/usr/local/lib/duo2-stock/duo2stock.py",
          "/usr/local/lib/duo2-stock/scripts/collect-firmware.sh",
          "/etc/systemd/system/duo2-stock-import.service", "enabled:duo2-stock-import.service"]
+
+[package.openduo-fingerprint-surface-duo2]
+component = "fingerprint"
+arch = "arm64"
+device = true
+user = true
+summary = "OpenDuo's fingerprint reader (the power button's sensor)"
+description = """The fingerprint reader in the power button: fprintd with OpenDuo's libfprint
+(its fpc_duo2 driver talks to the sensor's trusted application through
+TrustZone), the engine's command line duo2-fingerprintd, and the polkit rule
+that lets the phone's user verify their own prints (adding and removing one
+takes the lock screen's PIN, checked by root). The trusted application is
+the phone's own, imported from its modem partition by duo2-stock-import;
+without it there is no reader and no Settings page. Unlocks the lock
+screen; sudo and login stay PIN or password only."""
+# libfprint-2-2-fpc-duo2: only OpenDuo's libfprint provides it (a newer
+# Debian libfprint-2-2 has no fpc_duo2 driver); libpam-fprintd would let a
+# fingerprint into sudo and login.
+depends = ["fprintd", "libfprint-2-2 (>= 1:1.94.9-1+duo2.6)", "libfprint-2-2-fpc-duo2 (>= 6)",
+           "polkitd"]
+conflicts = ["libpam-fprintd"]
+copyright_extra = "copyright.libqcomtee"
+check = ["/usr/local/sbin/duo2-fingerprintd", "/etc/polkit-1/rules.d/50-duo2-fprintd.rules"]
 
 [package.openduo-android]
 component = "android"

@@ -60,6 +60,7 @@ def tar_part(dest, part, patterns):
     members = []
     for pat in patterns:
         members += [m.lstrip("/") for m in sorted(glob.glob(pat)) if os.path.exists(m)]
+    members = snap.saved_members(members)
     if not members:
         return None
     out = os.path.join(dest, part + ".tar.gz")
@@ -254,6 +255,8 @@ def cmd_restore(name, parts, yes):
                 "-xpzf",
                 os.path.join(path, part + ".tar.gz"),
             ]
+            # a snapshot made before NOT_SAVED may hold them: never back
+            + ["--exclude=%s" % n for n in snap.NOT_SAVED]
         )
         if rc != 0:
             log("%s: %s" % (part, err.strip()))

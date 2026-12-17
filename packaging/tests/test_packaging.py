@@ -3,6 +3,7 @@ control files and maintainer scripts. python3 -m unittest discover -s tests
 (from packaging/)."""
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -122,6 +123,72 @@ class Manifest(unittest.TestCase):
                 },
             )
         )
+        spec = {"arch": "all", "component": "c", "summary": "s", "description": "d"}
+        ok = dict(spec, depends=["fprintd", "libfprint-2-2 (>= 1:1.94.9-1+duo2.3)"])
+        self.assertEqual(build.check_spec("openduo-a", ok), [])
+        for bad in ("a (>= 1) | b", "a (~ 1)", "a (>= 1; rm)", "a(>=1)"):
+            self.assertTrue(build.check_spec("openduo-a", dict(spec, depends=[bad])), bad)
+            self.assertTrue(build.check_spec("openduo-a", dict(spec, enable=[bad])), bad)
+
+    def test_kernel_defaults_name_the_required_options(self):
+        env = {}
+        for line in build.KERNEL_DEFAULTS.splitlines():
+            if "=" in line and not line.startswith("#"):
+                k, val = line.split("=", 1)
+                env[k] = val.strip('"')
+        self.assertEqual(env["REQUIRED_OPTIONS"], "efi=qcom_release_listeners")
+        self.assertIn("efi=qcom_release_listeners", env["OPTIONS"].split())
+        # a new ESP's duo2.conf has it too (scripts/lib/esp-entries.sh)
+        self.assertIn("efi=qcom_release_listeners", text("scripts/lib/esp-entries.sh"))
+
+    def test_the_fingerprint_package(self):
+        fp = self.pkgs["openduo-fingerprint-surface-duo2"]
+        self.assertEqual(fp["component"], "fingerprint")
+        self.assertTrue(fp["device"] and fp["user"])
+        self.assertIn("fprintd", fp["depends"])
+        # OpenDuo's libfprint, the driver's revision at least; never the PAM module
+        lfp = text("fingerprint/libfprint/build-debs.sh")
+        rev = re.search(r"^LFP_REV=(\S+)$", lfp, re.M).group(1)
+        self.assertIn("libfprint-2-2 (>= %s)" % rev, fp["depends"])
+        # ... and only OpenDuo's: the virtual package its build provides
+        abi = re.search(r"^FPC_ABI=\$\{LFP_REV##\*\+duo2\.\}", lfp, re.M)
+        self.assertTrue(abi, "build-debs.sh: FPC_ABI from LFP_REV")
+        self.assertIn("libfprint-2-2-fpc-duo2 (>= %s)" % rev.rsplit("+duo2.", 1)[1], fp["depends"])
+        self.assertIn("Provides: libfprint-2-2-fpc-duo2 (= %s)", lfp)
+        self.assertEqual(fp["conflicts"], ["libpam-fprintd"])
+        # ... which Debian has not: not among the base image's Debian packages
+        self.assertIn("libfprint-2-2-fpc-duo2", build.OPENDUO_PROVIDES)
+        deps = subprocess.run(
+            [os.path.join(REPO, "packaging", "pkgtool"), "depends"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        self.assertIn("libfprint-2-2", deps)
+        self.assertNotIn("libfprint-2-2-fpc-duo2", deps)
+        for spec in self.pkgs.values():
+            self.assertNotIn("libpam-fprintd", spec.get("depends", []) + spec.get("recommends", []))
+        # libqcomtee's notice (statically linked) in its copyright
+        self.assertEqual(fp["copyright_extra"], "copyright.libqcomtee")
+        self.assertIn("copyright.libqcomtee", text("scripts/lib/stage-components.sh"))
+        self.assertIn("copyright.libqcomtee", text("fingerprint/build.sh"))
+
+    def test_copyright_extra_and_conflicts(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = os.path.join(d, "notice")
+            with open(st, "w") as f:
+                f.write("Files: x/*\nCopyright: someone\nLicense: BSD-3-Clause\n")
+            build.doc(d, "openduo-x", stanzas=st)
+            with open(os.path.join(d, "usr/share/doc/openduo-x/copyright")) as f:
+                c = f.read()
+        self.assertIn("License: GPL-3.0-or-later\n", c)
+        self.assertTrue(c.endswith("\n\nFiles: x/*\nCopyright: someone\nLicense: BSD-3-Clause\n"))
+        spec = {"component": "c", "summary": "s", "description": "d", "arch": "all"}
+        self.assertEqual(
+            build.check_spec("openduo-x", dict(spec, conflicts=["libpam-fprintd"])), []
+        )
+        self.assertTrue(build.check_spec("openduo-x", dict(spec, conflicts=["a, b"])))
+        self.assertTrue(build.check_spec("openduo-x", dict(spec, copyright_extra="../x")))
 
     def test_every_component_has_its_installer(self):
         stage = text("scripts/lib/stage-components.sh")
@@ -191,7 +258,8 @@ class ControlFiles(unittest.TestCase):
         p = build.preferences_text()
         self.assertIn("Pin: release o=OpenDuo\nPin-Priority: 990", p)
         self.assertIn("libcamera0.7", p)
-        self.assertIn(" modemmanager libmm-glib0 gir1.2-modemmanager-1.0\n", p)
+        self.assertIn(" modemmanager libmm-glib0 gir1.2-modemmanager-1.0 libfprint-2-2 ", p)
+        self.assertIn(" gir1.2-fprint-2.0\n", p)
 
 
 class Scripts(unittest.TestCase):

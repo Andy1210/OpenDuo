@@ -158,12 +158,15 @@ def defaults(rel):
 
 def boot_params(rel):
     """(options, initrd, dtb name) for a new entry: boot.conf, else duo2.conf,
-    else the package's defaults."""
+    else the package's defaults; the options with what the package names as
+    required (REQUIRED_OPTIONS: an option its kernel needs that an older
+    boot.conf or duo2.conf does not have)."""
     c, kg, d = conf(), known_good(), defaults(rel)
     options = c["options"] or kg.get("options", "") or d.get("OPTIONS", "")
     initrd = c["initrd"] or kg.get("initrd", "") or d.get("INITRD", "")
     dtb = c["dtb"] or os.path.basename(kg.get("devicetree", "")) or d.get("DTB", "")
-    return be.clean_options(options), initrd, dtb
+    options = be.with_required(be.clean_options(options), d.get("REQUIRED_OPTIONS", ""))
+    return options, initrd, dtb
 
 
 def dtb_path(rel, name):

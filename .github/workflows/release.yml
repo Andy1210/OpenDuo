@@ -17,11 +17,14 @@
 #
 # Builds in containers as on a developer's machine: the kernel from
 # Linux v7.3.4 + kernel/patches, duo-wc and Nibfair (Rust, cross), the free half
-# of the sensors (under qemu), lpac, 81voltd, duo2-touchd (the Android NDK). The camera
-# rebuilds (camera/build-debs.sh, hours under qemu) and OpenDuo's ModemManager
-# (telephony/modemmanager/build-debs.sh, under qemu) are not rebuilt here: the
-# repository keeps the ones published before (run it with build_camera /
-# build_modemmanager: true after a rebuild is due).
+# of the sensors (under qemu), lpac, 81voltd, duo2-fingerprintd, duo2-touchd (the
+# Android NDK). The camera rebuilds (camera/build-debs.sh, hours under qemu),
+# OpenDuo's ModemManager (telephony/modemmanager/build-debs.sh, under qemu) and
+# OpenDuo's libfprint (fingerprint/libfprint/build-debs.sh, under qemu) are not
+# rebuilt here: the repository keeps the ones published before (run it with
+# build_camera / build_modemmanager / build_libfprint: true after a rebuild is
+# due). A suite without the libfprint openduo-fingerprint depends on (its
+# libfprint-2-2-fpc-duo2) fails the publishing: nothing is pushed.
 name: Release
 
 on:
@@ -40,6 +43,10 @@ on:
         default: false
       build_modemmanager:
         description: "Rebuild OpenDuo's ModemManager packages too"
+        type: boolean
+        default: false
+      build_libfprint:
+        description: "Rebuild OpenDuo's libfprint packages too (the fingerprint reader's driver)"
         type: boolean
         default: false
 
@@ -93,11 +100,13 @@ jobs:
         with:
           platforms: arm64
 
-      - name: Unit tests (maint, packaging, Settings)
+      - name: Unit tests (maint, packaging, stock, the lock, Settings)
         run: |
           (cd maint && python3 -B -m unittest discover -s tests)
           (cd packaging && python3 -B -m unittest discover -s tests)
-          (cd shell/duo-settings && python3 -B -m unittest tests.test_updates)
+          (cd stock && python3 -B -m unittest discover -s tests)
+          (cd shell/duo-shell && python3 -B -m unittest tests.test_lockstore tests.test_fingermodel)
+          (cd shell/duo-settings && python3 -B -m unittest tests.test_updates tests.test_fingerprint)
 
       - name: Kernel (Linux ${{ env.KERNEL_TAG }} + kernel/patches)
         run: |
@@ -115,11 +124,12 @@ jobs:
           JOBS=$(nproc) compositor/duo-wc/build-aarch64.sh
           JOBS=$(nproc) apps/nibfair/build-aarch64.sh
 
-      - name: Sensors (the free half, under qemu), lpac and 81voltd
+      - name: Sensors (the free half, under qemu), lpac, 81voltd and duo2-fingerprintd
         run: |
           scripts/build-sensors.sh
           telephony/lpac/build.sh
           telephony/81voltd/build.sh
+          fingerprint/build.sh
 
       - name: duo2-touchd (Android NDK ${{ env.NDK_VERSION }})
         run: |
@@ -136,6 +146,10 @@ jobs:
       - name: ModemManager packages
         if: inputs.build_modemmanager
         run: telephony/modemmanager/build-debs.sh
+
+      - name: libfprint packages
+        if: inputs.build_libfprint
+        run: fingerprint/libfprint/build-debs.sh
 
       - name: Packages
         env:
@@ -170,9 +184,25 @@ jobs:
           if [ "${{ inputs.build_modemmanager }}" = true ]; then
               debs="$debs $(find out/modemmanager-debs -name '*.deb' ! -name '*-dbgsym_*' ! -name '*-dev_*')"
           fi
+          if [ "${{ inputs.build_libfprint }}" = true ]; then
+              debs="$debs $(find out/libfprint-debs -name '*.deb' ! -name '*-dbgsym_*' ! -name '*-dev_*' ! -name '*-tests_*')"
+          fi
           for suite in $SUITES; do
               # shellcheck disable=SC2086 # the list is split on purpose
               packaging/repo.sh site/apt add "$suite" $debs
+          done
+          # openduo-fingerprint needs OpenDuo's libfprint (the reader's driver),
+          # which only build_libfprint makes: every suite must have it, built
+          # now or published before, or nothing is published.
+          abi=$(sed -n 's/.*libfprint-2-2-fpc-duo2 (>= \([0-9]*\)).*/\1/p' packaging/packages.toml | head -n 1)
+          [ -n "$abi" ] || { echo "packages.toml: no libfprint-2-2-fpc-duo2 dependency" >&2; exit 1; }
+          for suite in $SUITES; do
+              if ! awk -v abi="$abi" '/^Provides:/ && match($0, /libfprint-2-2-fpc-duo2 \(= [0-9]+\)/) {
+                      if (substr($0, RSTART + 26, RLENGTH - 27) + 0 >= abi) ok = 1
+                  } END { exit !ok }' "site/apt/dists/$suite/main/binary-arm64/Packages"; then
+                  echo "$suite: no libfprint-2-2 with libfprint-2-2-fpc-duo2 (>= $abi): run with build_libfprint" >&2
+                  exit 1
+              fi
           done
           touch site/.nojekyll
           cd site

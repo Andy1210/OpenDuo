@@ -36,6 +36,7 @@ STOCK = (
     re.compile(r"^(usr/)?lib/firmware/.*\.(mbn|mdt|b\d\d)$"),
     re.compile(r"^opt/duo2-touch(/|$)"),
     re.compile(r"^opt/duo2-power-profile(/|$)"),
+    re.compile(r"^opt/duo2-fingerprint-ta(/|$)"),
     re.compile(r"^usr/share/qcom/"),
     re.compile(r"libsurfacetouch|com\.qti\.sensormodule|sns_reg|imx48\d-|imx563-"),
 )

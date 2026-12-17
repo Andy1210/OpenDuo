@@ -115,6 +115,15 @@ RUN cd /tmp/modemmanager-debs && want= \
        done \
     && apt-get update && apt-get install -y --no-install-recommends $want \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/modemmanager-debs
+# The fingerprint reader (fingerprint/README.md): trixie's fprintd with
+# OpenDuo's libfprint (its fpc_duo2 driver, fprintd's drop-in). No
+# libpam-fprintd: sudo and login stay PIN or password only; the lock screen
+# asks fprintd itself. The device appears once the phone's own TA is imported
+# (duo2-stock-import).
+COPY libfprint-debs/ /tmp/libfprint-debs/
+RUN apt-get update && apt-get install -y --no-install-recommends /tmp/libfprint-debs/libfprint-2-2_*.deb fprintd \
+    && ! dpkg-query -W libpam-fprintd >/dev/null 2>&1 \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/libfprint-debs
 # duo-wc's runtime (compositor/duo-wc/install.sh: seatd, foot, libdisplay-info2,
 # xwayland for X11 apps: Krita forces Qt's xcb platform)
 # and the bring-up tools, installed on the phone WITH their recommends (so the

@@ -39,8 +39,21 @@ KERNEL_DEFAULTS = (
     'INITRD="/duo2/initrd-boot.img"\n'
     'OPTIONS="fw_devlink.sync_state=timeout mem_sleep_default=s2idle panic=30 console=tty0 quiet '
     "duo2.boot=root rw fw_devlink=permissive arm-smmu.disable_bypass=0 printk.devkmsg=on "
-    'hung_task_panic=1 softlockup_panic=1 nmi_watchdog=panic fbcon=map:1 vt.global_cursor_default=0"\n'
+    "hung_task_panic=1 softlockup_panic=1 nmi_watchdog=panic fbcon=map:1 vt.global_cursor_default=0 "
+    'efi=qcom_release_listeners"\n'
+    "# Options this kernel needs that an older boot.conf or duo2.conf lacks: duo2-boot\n"
+    "# adds them to the entry whatever the options came from. efi=qcom_release_listeners:\n"
+    "# the UEFI hands TrustZone's listeners over (the fingerprint reader's gatekeeper\n"
+    "# and RPMB; an older kernel ignores the flag).\n"
+    'REQUIRED_OPTIONS="efi=qcom_release_listeners"\n'
 )
+# A Depends / Recommends entry: a package name, optionally with one version
+# relation, "name (>= 1:1.94.9-1+duo2.3)".
+DEPENDENCY = re.compile(r"^[A-Za-z0-9@+._:-]+(?: \((?:>=|<=|=|>>|<<) [0-9][A-Za-z0-9.+~:-]*\))?$")
+# Virtual packages that only OpenDuo's rebuilds of Debian packages provide
+# (fingerprint/libfprint/build-debs.sh): a dependency on one cannot be met by
+# Debian's own package of the same name.
+OPENDUO_PROVIDES = ("libfprint-2-2-fpc-duo2",)
 LICENSES = {
     "GPL-3.0-or-later": "/usr/share/common-licenses/GPL-3",
     "GPL-2.0-only": "/usr/share/common-licenses/GPL-2",
@@ -96,13 +109,19 @@ def check_spec(name, spec):
     for key in ("component", "summary", "description"):
         if not spec.get(key):
             p.append("no %s" % key)
-    for key in ("depends", "recommends", "enable", "restart"):
+    for key in ("depends", "recommends", "conflicts"):
+        if not all(isinstance(x, str) and DEPENDENCY.match(x) for x in spec.get(key, [])):
+            p.append("%s: package names, each with at most one version relation" % key)
+    for key in ("enable", "restart"):
         if not all(
             isinstance(x, str) and re.match(r"^[A-Za-z0-9@+._:-]+$", x) for x in spec.get(key, [])
         ):
             p.append("%s: plain names only" % key)
     if spec.get("license", "GPL-3.0-or-later") not in LICENSES:
         p.append("unknown license")
+    extra = spec.get("copyright_extra", "")
+    if not isinstance(extra, str) or "/" in extra or extra.startswith("."):
+        p.append("copyright_extra: a file name of the staged component")
     return p
 
 
@@ -244,11 +263,16 @@ def build_deb(root, fields, outdir, epoch, scripts=None, conffiles=None, trigger
     return out
 
 
-def doc(root, pkg, license_id="GPL-3.0-or-later", extra=None):
+def doc(root, pkg, license_id="GPL-3.0-or-later", extra=None, stanzas=None):
+    """usr/share/doc/PKG: copyright (OpenDuo's, then STANZAS: a file of
+    DEP-5 stanzas for what the package carries of others), EXTRA files."""
     d = os.path.join(root, "usr/share/doc", pkg)
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "copyright"), "w") as f:
         f.write(copyright_text(pkg, license_id))
+        if stanzas:
+            with open(stanzas) as g:
+                f.write("\n" + g.read().strip("\n") + "\n")
     for name, src in (extra or {}).items():
         shutil.copyfile(src, os.path.join(d, name))
 
@@ -298,9 +322,15 @@ def build_component(pkg, spec, stage, outdir, args, work):
     shutil.rmtree(root, ignore_errors=True)
     dst = os.path.join(root, COMPONENT_DIR.lstrip("/"), spec["component"])
     shutil.copytree(src, dst, symlinks=True)
-    doc(root, pkg, spec.get("license", "GPL-3.0-or-later"))
+    stanzas = None
+    if spec.get("copyright_extra"):
+        stanzas = os.path.join(src, spec["copyright_extra"])
+        if not os.path.isfile(stanzas):
+            raise SystemExit("%s: %s is not staged" % (pkg, stanzas))
+    doc(root, pkg, spec.get("license", "GPL-3.0-or-later"), stanzas=stanzas)
     fields = base_fields(pkg, args.version, spec["arch"], args)
     fields += [("Depends", spec.get("depends", [])), ("Recommends", spec.get("recommends", []))]
+    fields += [("Conflicts", spec.get("conflicts", []))]
     fields += tail_fields(spec["summary"], spec["description"], args)
     return build_deb(root, fields, outdir, args.epoch, scripts=component_scripts(pkg, spec))
 
@@ -376,6 +406,8 @@ PINNED = [
     "modemmanager",
     "libmm-glib0",
     "gir1.2-modemmanager-1.0",
+    "libfprint-2-2",
+    "gir1.2-fprint-2.0",
 ]
 
 
@@ -393,10 +425,11 @@ def preferences_text():
     return (
         "# OpenDuo builds of Debian packages win over Debian's own (docs/UPDATES.md):\n"
         "# libcamera 0.7.2 (trixie's 0.4.0 has no helpers for these sensors),\n"
-        "# pipewire rebuilt against it, and ModemManager with its data clients\n"
-        "# bound to the primary subscription. A Debian security fix to them means\n"
-        "# a rebuild (camera/build-debs.sh, telephony/modemmanager/build-debs.sh;\n"
-        "# duo2-update check says so).\n"
+        "# pipewire rebuilt against it, ModemManager with its data clients\n"
+        "# bound to the primary subscription, and libfprint with the fingerprint\n"
+        "# reader's driver (fpc_duo2). A Debian security fix to them means a rebuild\n"
+        "# (camera/build-debs.sh, telephony/modemmanager/build-debs.sh,\n"
+        "# fingerprint/libfprint/build-debs.sh; duo2-update check says so).\n"
         "Package: %s\nPin: release o=OpenDuo\nPin-Priority: 990\n" % " ".join(PINNED)
     )
 
@@ -476,7 +509,10 @@ def cmd_kernel(args):
         f.write(KERNEL_DEFAULTS)
     doc(root, pkg, "GPL-2.0-only")
     fields = base_fields(pkg, args.kversion, "arm64", args, section="kernel")
-    fields += [("Depends", ["kmod", "openduo-maint"]), ("Provides", ["openduo-kernel"])]
+    # duo2-boot from the same build at least: an older one would not add the
+    # REQUIRED_OPTIONS of boot.env to the kernel's entry.
+    maint = "openduo-maint (>= %s)" % args.version if args.version else "openduo-maint"
+    fields += [("Depends", ["kmod", maint]), ("Provides", ["openduo-kernel"])]
     fields += tail_fields(
         "OpenDuo's Linux %s for the Surface Duo 2" % rel,
         "The kernel Image, the Surface Duo 2 device trees and the modules of the build\n"

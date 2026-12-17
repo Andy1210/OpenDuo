@@ -86,6 +86,27 @@ class EntryText(unittest.TestCase):
         )
         self.assertIsNone(be.booted_entry("quiet duo2.try=abc"))
         self.assertEqual(be.seq_of("10.17"), 17)
+
+    def test_required_options(self):
+        req = "efi=qcom_release_listeners"
+        # an older duo2.conf or boot.conf without it: appended
+        self.assertEqual(be.with_required("quiet panic=30", req), "quiet panic=30 " + req)
+        # already there: unchanged, and not twice
+        self.assertEqual(be.with_required("quiet " + req, req), "quiet " + req)
+        # one efi= word: the flag joins it (a second word would clear nochunk)
+        self.assertEqual(
+            be.with_required("efi=nochunk quiet", req),
+            "efi=nochunk,qcom_release_listeners quiet",
+        )
+        self.assertEqual(
+            be.with_required("efi=nochunk,qcom_release_listeners", req),
+            "efi=nochunk,qcom_release_listeners",
+        )
+        # another key=value the user set stays his
+        self.assertEqual(be.with_required("panic=10", "panic=30 x"), "panic=10 x")
+        self.assertEqual(be.with_required("", req), req)
+        self.assertEqual(be.with_required("quiet", ""), "quiet")
+        self.assertEqual(be.with_required(None, None), "")
         self.assertIsNone(be.seq_of("1"))
 
 
