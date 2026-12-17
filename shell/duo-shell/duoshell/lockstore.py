@@ -22,8 +22,16 @@ root, and guessing through the helper is slowed by root's own back-off (five
 wrong, then 30 s, doubling to 15 min), which no app can reset. Duo Settings
 and `duo-lock --set-pin` go through the helper too.
 
+Fingerprint unlock (fingerprint/README.md) follows Android's rules, kept by
+the helper in /run/duo2-lock/fingerprint (root 0600, tmpfs: a restart
+forgets it): the time of the last PIN entry (CLOCK_BOOTTIME, which counts
+suspend) and the failed touches since the last success. A fingerprint
+unlocks only with a PIN set, and not before the first PIN after a restart,
+nor 72 h after the last PIN; every fifth failure in a row locks it out for
+30 s, the twentieth until the PIN is entered.
+
 The pure parts here (tests/test_lockstore.py): the policy text, the back-off,
-what a request needs; the helper does the files.
+the fingerprint's rules, what a request needs; the helper does the files.
 """
 
 import os
@@ -42,6 +50,14 @@ MAX_WAIT_S = 900
 
 # The helper's exit codes.
 OK, WRONG, INVALID, WAIT, NO_PIN = 0, 1, 2, 3, 4
+
+# Fingerprint unlock (Android's BiometricService / LockoutFrameworkImpl).
+FP_DIR = "/run/duo2-lock"
+FP_STATE_FILE = os.path.join(FP_DIR, "fingerprint")
+FP_TRIES_BEFORE_LOCKOUT = 5  # every 5th failure in a row: a timed lockout
+FP_LOCKOUT_S = 30
+FP_PERMANENT_AFTER = 20  # failures in a row: the PIN, until it is entered
+FP_STRONG_TIMEOUT_S = 72 * 3600  # the PIN again after this long without it
 
 
 def on(value):
@@ -127,3 +143,84 @@ def weakens(key, value, policy):
     """Whether setting `key` to `value` makes the phone less safe (then the
     current PIN is asked for, when one is set)."""
     return key in POLICY_KEYS and on(policy.get(key)) and not on(value)
+
+
+# -- fingerprint unlock ------------------------------------------------------------
+
+
+def fp_parse_state(text):
+    """The fingerprint state file -> {"strong": boottime of the last PIN or
+    None, "failures": failed touches in a row, "until": boottime the timed
+    lockout ends}."""
+    state = {"strong": None, "failures": 0, "until": 0.0}
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        try:
+            if parts[0] == "strong":
+                state["strong"] = max(0.0, float(parts[1]))
+            elif parts[0] == "failures":
+                state["failures"] = max(0, int(parts[1]))
+            elif parts[0] == "until":
+                state["until"] = max(0.0, float(parts[1]))
+        except ValueError:
+            pass
+    return state
+
+
+def fp_format_state(state):
+    lines = []
+    if state.get("strong") is not None:
+        lines.append("strong %.3f" % state["strong"])
+    lines.append("failures %d" % state.get("failures", 0))
+    lines.append("until %.3f" % state.get("until", 0.0))
+    return "\n".join(lines) + "\n"
+
+
+def fp_need_pin(state, now):
+    """Why the PIN is needed before a fingerprint unlocks, or None:
+    "restart" (no PIN since the phone started), "timeout" (none for 72 h),
+    "lockout" (too many failures in a row)."""
+    strong = state.get("strong")
+    if strong is None or now < strong:
+        return "restart"
+    if now - strong >= FP_STRONG_TIMEOUT_S:
+        return "timeout"
+    if state.get("failures", 0) >= FP_PERMANENT_AFTER:
+        return "lockout"
+    return None
+
+
+def fp_wait(state, now):
+    """Seconds left of a timed lockout (0: none)."""
+    left = state.get("until", 0.0) - now
+    return int(left + 0.999) if left > 0 else 0
+
+
+def fp_failed(state, now):
+    """A touch that did not match: the new state, and what follows:
+    ("lockout", seconds), ("need-pin", "lockout") or None."""
+    state = dict(state)
+    state["failures"] = state.get("failures", 0) + 1
+    if state["failures"] >= FP_PERMANENT_AFTER:
+        state["until"] = 0.0
+        return state, ("need-pin", "lockout")
+    if state["failures"] % FP_TRIES_BEFORE_LOCKOUT == 0:
+        state["until"] = now + FP_LOCKOUT_S
+        return state, ("lockout", FP_LOCKOUT_S)
+    return state, None
+
+
+def fp_matched(state):
+    """A fingerprint unlocked: the failures start again."""
+    state = dict(state)
+    state["failures"], state["until"] = 0, 0.0
+    return state
+
+
+def fp_strong(state, now):
+    """The PIN was entered: fingerprints unlock again for 72 h."""
+    state = fp_matched(state)
+    state["strong"] = now
+    return state

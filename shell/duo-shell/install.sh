@@ -90,10 +90,10 @@ rule=\$(mktemp)
 L=/usr/local/lib/duo-shell/duo-lock-helper
 {
 echo \"$DUO2_USER ALL=(root) NOPASSWD: /usr/local/lib/duo-shell/duo-shell-helper\"
-# The lock store's one door (duoshell/lockstore.py) and the home's encryption
-# (homecrypt/): these subcommands only
+# The lock store's one door (duoshell/lockstore.py), the home's encryption
+# (homecrypt/) and the fingerprints (after the PIN): these subcommands only
 # (migrate is the installer's).
-echo \"$DUO2_USER ALL=(root) NOPASSWD: \$L verify, \$L set, \$L clear, \$L status, \$L policy *, \$L home *\"
+echo \"$DUO2_USER ALL=(root) NOPASSWD: \$L verify, \$L set, \$L clear, \$L status, \$L policy *, \$L home *, \$L fingerprint, \$L fingerprint-enrol *, \$L fingerprint-delete *\"
 } >\$rule
 if sudo visudo -cqf \$rule; then
     sudo install -m 0440 \$rule /etc/sudoers.d/duo-shell

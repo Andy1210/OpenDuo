@@ -14,6 +14,7 @@ from .main import (
     ask,
     combo_row,
     inform,
+    pin_dialog,
     respond,
     run_async,
     run_with_input,
@@ -1232,59 +1233,8 @@ class LockPage(Page):
             return
         self.helper(["policy", key, value], "", None, lock_on)
 
-    def _pin_dialog(self, heading, fields, on_done, cancelled=None, recovery=False):
-        """A dialog with PIN fields; on_done(list of texts). With the home
-        encrypted the first field of a change (or `recovery`) takes the
-        recovery key too."""
-        encrypted = system.home_state()["state"] != "plain"
-        box = Gtk.ListBox()
-        box.add_css_class("boxed-list")
-        entries = []
-        for title in fields:
-            e = Adw.PasswordEntryRow(title=title)
-            e.set_input_purpose(Gtk.InputPurpose.PIN)
-            box.append(e)
-            entries.append(e)
-        body = _("%d to %d digits") % (system.PIN_MIN, system.PIN_MAX)
-        if recovery or (encrypted and len(fields) == 3):
-            body += _(", or the recovery key's %d digits") % system.RECOVERY_DIGITS
-        d = Adw.AlertDialog.new(heading, body)
-        d.set_extra_child(box)
-        d.add_response("cancel", _("Cancel"))
-        d.add_response("ok", _("OK"))
-        d.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
-        d.set_close_response("cancel")
-        d.set_response_enabled("ok", False)
-
-        def recovery_key(text):
-            digits = "".join(c for c in text if c not in " -")
-            return len(digits) == system.RECOVERY_DIGITS and digits.isascii() and digits.isdigit()
-
-        def changed(_e):
-            d.set_response_enabled(
-                "ok",
-                all(
-                    system.valid_pin(x.get_text())
-                    or (i == 0 and len(fields) == 3 and x.get_text())
-                    or (i == 0 and (recovery or encrypted) and recovery_key(x.get_text()))
-                    for i, x in enumerate(entries)
-                ),
-            )
-
-        for e in entries:
-            e.connect("changed", changed)
-
-        def response(_d, r):
-            texts = [e.get_text() for e in entries]
-            for e in entries:
-                e.set_text("")
-            if r == "ok":
-                on_done(texts)
-            elif cancelled:
-                cancelled()
-
-        d.connect("response", response)
-        d.present(self.window)
+    def _pin_dialog(self, heading, fields, on_done, cancelled=None, recovery=False, note=None):
+        pin_dialog(self.window, heading, fields, on_done, cancelled, recovery, note)
 
     def change_pin(self):
         has_pin = system.lock_policy()["pin"] == "yes"
@@ -1318,10 +1268,14 @@ class LockPage(Page):
             return
 
         def done(texts):
-            # No lock on blank without a PIN (the helper switches it off).
+            # No lock on blank without a PIN (the helper switches it off),
+            # and no fingerprint (the helper removes them first).
             self.helper(["clear"], texts[0] + "\n", _("PIN removed"))
 
-        self._pin_dialog(_("Remove the PIN?"), [_("Current PIN")], done)
+        note = None
+        if FingerprintPage.available():
+            note = _("Your fingerprints are removed too: they unlock only with a PIN.")
+        self._pin_dialog(_("Remove the PIN?"), [_("Current PIN")], done, note=note)
 
 
 # -- SIM card ---------------------------------------------------------------------------
@@ -2225,6 +2179,7 @@ from .batterypage import BatteryPage  # noqa: E402
 from .developerpage import DeveloperPage  # noqa: E402
 from .displayspage import ExternalDisplayPage  # noqa: E402
 from .esimpage import EsimPage  # noqa: E402
+from .fingerprintpage import FingerprintPage  # noqa: E402
 from .hotspotpage import HotspotPage  # noqa: E402
 from .keyboardpage import KeyboardPage  # noqa: E402
 from .laptoppage import LaptopPage  # noqa: E402
@@ -2247,6 +2202,7 @@ PAGES = [
     LaptopPage,
     ExternalDisplayPage,
     LockPage,
+    FingerprintPage,
     PrivacyPage,
     AndroidPage,
     WallpaperPage,
