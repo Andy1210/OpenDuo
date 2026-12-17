@@ -1,0 +1,207 @@
+From 2f62e18676490e33c82096eb6dfdb0386564ecf0 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Thu, 17 Dec 2026 01:01:45 +0100
+Subject: [PATCH 162/164] BRING-UP: misc: fpc1020_tee: Keep a stuck RPMB
+ listener apart from the device
+
+When TrustZone does not let the RPMB listener go, the driver stops
+sending keymaster64 commands and keeps the listener's buffer. The
+listener itself was a member of the device's state, though: unbinding
+the device or removing the module left qcom_scm's list holding a node in
+freed memory and a handler in unloaded code.
+
+Allocate the listener, its pool and its buffer apart from the device.
+A listener TrustZone keeps is never freed and pins the module; once the
+device is gone it answers every request with a failure. If TrustZone
+lets it go at unbind after all, everything is freed and the module
+released.
+
+Tested on the Surface Duo 2: gatekeeper commands work as before (the
+listener is registered and unregistered around each one).
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/misc/fpc1020_tee.c | 99 ++++++++++++++++++++++++++------------
+ 1 file changed, 67 insertions(+), 32 deletions(-)
+
+diff --git a/drivers/misc/fpc1020_tee.c b/drivers/misc/fpc1020_tee.c
+index 9252f47cfb8a..51ff2e501f2c 100644
+--- a/drivers/misc/fpc1020_tee.c
++++ b/drivers/misc/fpc1020_tee.c
+@@ -104,6 +104,20 @@ static bool rpmb_trace;
+ module_param(rpmb_trace, bool, 0600);
+ MODULE_PARM_DESC(rpmb_trace, "Log the shape of every RPMB listener request");
+ 
++/*
++ * The RPMB listener lives apart from the device. If TrustZone does not let
++ * it go (unregister fails), qcom_scm keeps it on its list and TrustZone may
++ * still call it: then it, its buffer and this module are kept for good, and
++ * once the device is gone it answers every request with a failure.
++ */
++struct fpc1020_rpmb_listener {
++	struct qcom_scm_qseecom_listener l;
++	struct qcom_tzmem_pool *pool;
++	bool stuck; /* TrustZone did not let it go */
++	struct mutex lock; /* fpc */
++	struct fpc1020 *fpc; /* NULL once the device is gone */
++};
++
+ struct fpc1020 {
+ 	struct device *dev;
+ 	struct miscdevice misc;
+@@ -114,10 +128,8 @@ struct fpc1020 {
+ 	struct qcom_tzmem_pool *tzmem;
+ 
+ 	struct mutex km_lock; /* keymaster requests, the fields below */
+-	struct qcom_tzmem_pool *rpmb_tzmem;
+-	struct qcom_scm_qseecom_listener rpmb_listener;
++	struct fpc1020_rpmb_listener *rpmb_listener;
+ 	struct rpmb_dev *rpmb; /* while a gatekeeper command runs */
+-	bool rpmb_stuck; /* TrustZone did not let the listener go */
+ 	unsigned int rpmb_count[4]; /* requests per type in a command */
+ 	unsigned int rpmb_refused;
+ 	unsigned int rpmb_failed;
+@@ -581,12 +593,16 @@ static void fpc1020_rpmb_write(struct fpc1020 *fpc, u8 *buf)
+ /* Called by qcom_scm with a request from TrustZone in the buffer. */
+ static int fpc1020_rpmb_handle(struct qcom_scm_qseecom_listener *listener)
+ {
+-	struct fpc1020 *fpc = container_of(listener, struct fpc1020,
+-					   rpmb_listener);
++	struct fpc1020_rpmb_listener *rl =
++		container_of(listener, struct fpc1020_rpmb_listener, l);
+ 	u8 *buf = listener->buf;
+ 	u32 cmd = fpc1020_rpmb_get(buf, 0);
++	struct fpc1020 *fpc;
+ 
+-	if (!fpc->rpmb)
++	guard(mutex)(&rl->lock);
++
++	fpc = rl->fpc;
++	if (!fpc || !fpc->rpmb)
+ 		return -ENODEV;
+ 
+ 	switch (cmd) {
+@@ -735,7 +751,7 @@ static int fpc1020_km_gatekeeper(struct fpc1020 *fpc,
+ 
+ 	guard(mutex)(&fpc->km_lock);
+ 
+-	if (fpc->rpmb_stuck)
++	if (fpc->rpmb_listener->stuck)
+ 		return -EIO;
+ 
+ 	ret = qcom_scm_qseecom_app_get_id(FPC1020_KM_APP, &app_id);
+@@ -759,7 +775,7 @@ static int fpc1020_km_gatekeeper(struct fpc1020 *fpc,
+ 	fpc->rpmb_refused = 0;
+ 	fpc->rpmb_failed = 0;
+ 
+-	ret = qcom_scm_qseecom_listener_register(&fpc->rpmb_listener);
++	ret = qcom_scm_qseecom_listener_register(&fpc->rpmb_listener->l);
+ 	if (ret) {
+ 		dev_err(fpc->dev, "RPMB listener not registered: %d\n", ret);
+ 		goto out;
+@@ -768,10 +784,12 @@ static int fpc1020_km_gatekeeper(struct fpc1020 *fpc,
+ 	ret = qcom_scm_qseecom_app_send(app_id, req, gk->req_len, rsp,
+ 					FPC1020_GK_RSP_MAX);
+ 
+-	ret2 = qcom_scm_qseecom_listener_unregister(&fpc->rpmb_listener);
++	ret2 = qcom_scm_qseecom_listener_unregister(&fpc->rpmb_listener->l);
+ 	if (ret2) {
+ 		dev_err(fpc->dev, "RPMB listener not unregistered: %d\n", ret2);
+-		fpc->rpmb_stuck = true;
++		/* TrustZone may call it after this module is gone: keep it. */
++		fpc->rpmb_listener->stuck = true;
++		__module_get(THIS_MODULE);
+ 	}
+ 
+ 	cmd = get_unaligned_le32(gk->req);
+@@ -806,7 +824,7 @@ static int fpc1020_gatekeeper(struct fpc1020 *fpc, void __user *uarg)
+ 	int ret;
+ 
+ 	if (!IS_ENABLED(CONFIG_QCOM_QSEECOM) || !IS_ENABLED(CONFIG_RPMB) ||
+-	    !fpc->rpmb_listener.buf)
++	    !fpc->rpmb_listener)
+ 		return -EOPNOTSUPP;
+ 
+ 	gk = kzalloc_obj(*gk);
+@@ -882,17 +900,23 @@ static const struct file_operations fpc1020_fops = {
+ 
+ static void fpc1020_rpmb_free(void *data)
+ {
+-	struct fpc1020 *fpc = data;
++	struct fpc1020_rpmb_listener *rl = data;
+ 
+-	/* A buffer TrustZone may still write to is never given back. */
+-	if (fpc->rpmb_stuck &&
+-	    qcom_scm_qseecom_listener_unregister(&fpc->rpmb_listener)) {
+-		dev_err(fpc->dev, "RPMB listener still registered, its buffer kept\n");
+-		return;
++	scoped_guard(mutex, &rl->lock)
++		rl->fpc = NULL;
++
++	if (rl->stuck) {
++		/* Still TrustZone's: kept, and so is the module. */
++		if (qcom_scm_qseecom_listener_unregister(&rl->l)) {
++			pr_err("fpc1020-tee: RPMB listener still registered, kept\n");
++			return;
++		}
++		module_put(THIS_MODULE);
+ 	}
+ 
+-	qcom_tzmem_free(fpc->rpmb_listener.buf);
+-	qcom_tzmem_pool_free(fpc->rpmb_tzmem);
++	qcom_tzmem_free(rl->l.buf);
++	qcom_tzmem_pool_free(rl->pool);
++	kfree(rl);
+ }
+ 
+ static int fpc1020_rpmb_setup(struct fpc1020 *fpc)
+@@ -901,25 +925,36 @@ static int fpc1020_rpmb_setup(struct fpc1020 *fpc)
+ 		.policy = QCOM_TZMEM_POLICY_STATIC,
+ 		.initial_size = FPC1020_RPMB_BUF_SIZE,
+ 	};
+-	void *buf;
++	struct fpc1020_rpmb_listener *rl;
++	int ret;
+ 
+-	fpc->rpmb_tzmem = qcom_tzmem_pool_new(&config);
+-	if (IS_ERR(fpc->rpmb_tzmem))
+-		return PTR_ERR(fpc->rpmb_tzmem);
++	rl = kzalloc_obj(*rl);
++	if (!rl)
++		return -ENOMEM;
++
++	rl->pool = qcom_tzmem_pool_new(&config);
++	if (IS_ERR(rl->pool)) {
++		ret = PTR_ERR(rl->pool);
++		kfree(rl);
++		return ret;
++	}
+ 
+-	buf = qcom_tzmem_alloc(fpc->rpmb_tzmem, FPC1020_RPMB_BUF_SIZE,
+-			       GFP_KERNEL);
+-	if (!buf) {
+-		qcom_tzmem_pool_free(fpc->rpmb_tzmem);
++	rl->l.buf = qcom_tzmem_alloc(rl->pool, FPC1020_RPMB_BUF_SIZE,
++				     GFP_KERNEL);
++	if (!rl->l.buf) {
++		qcom_tzmem_pool_free(rl->pool);
++		kfree(rl);
+ 		return -ENOMEM;
+ 	}
+ 
+-	fpc->rpmb_listener.id = FPC1020_RPMB_LISTENER;
+-	fpc->rpmb_listener.buf = buf;
+-	fpc->rpmb_listener.size = FPC1020_RPMB_BUF_SIZE;
+-	fpc->rpmb_listener.handle = fpc1020_rpmb_handle;
++	rl->l.id = FPC1020_RPMB_LISTENER;
++	rl->l.size = FPC1020_RPMB_BUF_SIZE;
++	rl->l.handle = fpc1020_rpmb_handle;
++	mutex_init(&rl->lock);
++	rl->fpc = fpc;
++	fpc->rpmb_listener = rl;
+ 
+-	return devm_add_action_or_reset(fpc->dev, fpc1020_rpmb_free, fpc);
++	return devm_add_action_or_reset(fpc->dev, fpc1020_rpmb_free, rl);
+ }
+ 
+ static int fpc1020_probe(struct platform_device *pdev)

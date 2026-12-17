@@ -1,0 +1,127 @@
+From 847ed34a782441afe04a8303d269cbe82d250db0 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Wed, 16 Dec 2026 20:23:12 +0100
+Subject: [PATCH 157/164] scsi: ufs: core: rpmb: Send a command again after a
+ unit attention
+
+A reset or a power cycle of the UFS device leaves a unit attention
+condition on every logical unit, the RPMB well known logical unit
+included. The SCSI disks clear theirs as they come up, but nothing on
+the host clears the RPMB unit's: the first SECURITY PROTOCOL command
+sent to it afterwards ends in CHECK CONDITION, UNIT ATTENTION, and
+ufs_rpmb_route_frames() hands the RPMB subsystem's user a failed
+request ("Command failed with ret=2"), however well formed the frame
+was. On the Surface Duo 2 this is the first RPMB access of every boot:
+the host's own reset at probe is enough.
+
+A device does not execute a command it reports a unit attention for,
+and reporting it clears the condition. Send the command again then, at
+most three times in all, as Android's librpmb does with the RPMB units
+it serves, and report the sense data of any other CHECK CONDITION, so
+that a failed RPMB request says why.
+
+Assisted-by: Claude:claude-opus-5-5
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/ufs/core/ufs-rpmb.c | 47 ++++++++++++++++++++++++++++++++-----
+ 1 file changed, 41 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/ufs/core/ufs-rpmb.c b/drivers/ufs/core/ufs-rpmb.c
+index eb50daada21e..80b2f569d457 100644
+--- a/drivers/ufs/core/ufs-rpmb.c
++++ b/drivers/ufs/core/ufs-rpmb.c
+@@ -19,10 +19,14 @@
+ #include <linux/list.h>
+ #include <ufs/ufshcd.h>
+ #include <linux/unaligned.h>
++#include <scsi/scsi.h>
++#include <scsi/scsi_common.h>
+ #include "ufshcd-priv.h"
+ 
+ #define UFS_RPMB_SEC_PROTOCOL		0xEC	/* JEDEC UFS application */
+ #define UFS_RPMB_SEC_PROTOCOL_ID	0x01	/* JEDEC UFS RPMB protocol ID, CDB byte3 */
++/* Sends of a command that met a unit attention, as Android's librpmb */
++#define UFS_RPMB_UA_TRIES		3
+ 
+ /* UFS RPMB device structure */
+ struct ufs_rpmb_dev {
+@@ -33,18 +37,49 @@ struct ufs_rpmb_dev {
+ 	struct list_head node;
+ };
+ 
+-static int ufs_sec_submit(struct ufs_hba *hba, u16 spsp, void *buffer, size_t len, bool send)
++/*
++ * A reset or a power cycle of the device (the host's own reset at probe, for
++ * one) leaves a unit attention on every logical unit, the RPMB well known LU
++ * included, and nothing else on the host clears the RPMB LU's: the first
++ * SECURITY PROTOCOL command after it ends in CHECK CONDITION, UNIT ATTENTION.
++ * The device does not execute a command it reports a unit attention for, and
++ * reporting the unit attention clears it, so send the command again, as
++ * Android's librpmb does. Any other failure is reported with its sense data.
++ */
++static int ufs_sec_submit(struct device *dev, struct ufs_hba *hba, u16 spsp, void *buffer,
++			  size_t len, bool send)
+ {
+ 	struct scsi_device *sdev = hba->ufs_rpmb_wlun;
++	struct scsi_sense_hdr sshdr;
++	const struct scsi_exec_args exec_args = { .sshdr = &sshdr };
++	int tries = UFS_RPMB_UA_TRIES;
+ 	u8 cdb[12] = { };
++	int ret;
+ 
+ 	cdb[0] = send ? SECURITY_PROTOCOL_OUT : SECURITY_PROTOCOL_IN;
+ 	cdb[1] = UFS_RPMB_SEC_PROTOCOL;
+ 	put_unaligned_be16(spsp, &cdb[2]);
+ 	put_unaligned_be32(len, &cdb[6]);
+ 
+-	return scsi_execute_cmd(sdev, cdb, send ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN,
+-				buffer, len, /*timeout=*/30 * HZ, 0, NULL);
++	for (;;) {
++		ret = scsi_execute_cmd(sdev, cdb, send ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN,
++				       buffer, len, /*timeout=*/30 * HZ, 0, &exec_args);
++		if (ret <= 0 || !scsi_status_is_check_condition(ret) ||
++		    !scsi_sense_valid(&sshdr))
++			break;
++
++		if (sshdr.sense_key != UNIT_ATTENTION || !--tries) {
++			dev_err(dev, "%s: sense key %#x, asc %#x, ascq %#x\n",
++				send ? "SECURITY PROTOCOL OUT" : "SECURITY PROTOCOL IN",
++				sshdr.sense_key, sshdr.asc, sshdr.ascq);
++			break;
++		}
++
++		dev_info(dev, "unit attention (asc %#x, ascq %#x): sending the command again\n",
++			 sshdr.asc, sshdr.ascq);
++	}
++
++	return ret;
+ }
+ 
+ /* UFS RPMB route frames implementation */
+@@ -97,7 +132,7 @@ static int ufs_rpmb_route_frames(struct device *dev, u8 *req, unsigned int req_l
+ 
+ 	protocol_id = ufs_rpmb->region_id << 8 | UFS_RPMB_SEC_PROTOCOL_ID;
+ 
+-	ret = ufs_sec_submit(hba, protocol_id, req, req_len, true);
++	ret = ufs_sec_submit(dev, hba, protocol_id, req, req_len, true);
+ 	if (ret) {
+ 		dev_err(dev, "Command failed with ret=%d\n", ret);
+ 		return ret;
+@@ -108,7 +143,7 @@ static int ufs_rpmb_route_frames(struct device *dev, u8 *req, unsigned int req_l
+ 
+ 		memset(frm_resp, 0, sizeof(*frm_resp));
+ 		put_unaligned_be16(RPMB_RESULT_READ, &frm_resp->req_resp);
+-		ret = ufs_sec_submit(hba, protocol_id, resp, resp_len, true);
++		ret = ufs_sec_submit(dev, hba, protocol_id, resp, resp_len, true);
+ 		if (ret) {
+ 			dev_err(dev, "Result read request failed with ret=%d\n", ret);
+ 			return ret;
+@@ -116,7 +151,7 @@ static int ufs_rpmb_route_frames(struct device *dev, u8 *req, unsigned int req_l
+ 	}
+ 
+ 	if (!ret) {
+-		ret = ufs_sec_submit(hba, protocol_id, resp, resp_len, false);
++		ret = ufs_sec_submit(dev, hba, protocol_id, resp, resp_len, false);
+ 		if (ret)
+ 			dev_err(dev, "Response read failed with ret=%d\n", ret);
+ 	}

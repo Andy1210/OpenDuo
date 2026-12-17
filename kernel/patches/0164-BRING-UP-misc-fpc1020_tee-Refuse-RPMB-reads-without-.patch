@@ -1,0 +1,41 @@
+From 6e3ea18d6cfae0f0a59b2622e9003bc4e1a4f0e6 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Thu, 17 Dec 2026 01:02:46 +0100
+Subject: [PATCH 164/164] BRING-UP: misc: fpc1020_tee: Refuse RPMB reads
+ without a reliable write count
+
+An RPMB device reporting a reliable write count of 0 makes the frames
+per transfer 0, and a read request then divided by it. Init already
+reports such a device as failed; refuse its reads up front as well
+(writes were refused already).
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/misc/fpc1020_tee.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/misc/fpc1020_tee.c b/drivers/misc/fpc1020_tee.c
+index 5a0b26aba9a7..c4ce6b397a14 100644
+--- a/drivers/misc/fpc1020_tee.c
++++ b/drivers/misc/fpc1020_tee.c
+@@ -496,14 +496,18 @@ static void fpc1020_rpmb_read(struct fpc1020 *fpc, u8 *buf)
+ 	u32 off = fpc1020_rpmb_get(buf, 12);
+ 	u32 version = fpc1020_rpmb_get(buf, 16);
+ 	u32 per = fpc1020_rpmb_get(buf, 20);
++	u32 most = fpc1020_rpmb_per(fpc);
+ 	struct fpc1020_rpmb_shape sh;
+ 	u32 trans, left, n, i, tries;
+ 	u8 *req = NULL, *rsp = NULL;
+ 	int ret = -EINVAL;
+ 
+ 	fpc1020_rpmb_shape(buf, off, &sh);
+-	if (!per || per > fpc1020_rpmb_per(fpc))
+-		per = fpc1020_rpmb_per(fpc);
++	/* A device without a reliable write count was reported failed at init. */
++	if (!most)
++		goto out;
++	if (!per || per > most)
++		per = most;
+ 	trans = DIV_ROUND_UP(sectors, per);
+ 	if (!sectors || sectors > (FPC1020_RPMB_BUF_SIZE - FPC1020_RPMB_HDR) /
+ 				  FPC1020_RPMB_FRAME ||

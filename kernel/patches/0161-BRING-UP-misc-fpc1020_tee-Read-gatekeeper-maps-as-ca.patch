@@ -1,0 +1,186 @@
+From 56ac726e3a6d5e5266ca64373333e5326606ab44 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Thu, 17 Dec 2026 01:01:13 +0100
+Subject: [PATCH 161/164] BRING-UP: misc: fpc1020_tee: Read gatekeeper maps as
+ canonical CBOR only
+
+The uid check read key 3 of a gatekeeper command's map, but took any
+encoding of the other keys: wider heads than needed, keys of any width,
+repeated keys. A parser in keymaster64 that reads keys narrower than the
+kernel does could then find a second "key 3" the kernel never saw, and
+the one-uid rule would not hold.
+
+Accept only canonical CBOR (every head in its shortest form, keys below
+24 in ascending order, each once) holding nothing but the command's own
+keys as the stock gatekeeper HAL builds them, each with a value of its
+type: enroll { 3, 5, 7, 8 }, verify { 3, 4, 6, 9 }, delete_user { 3 }.
+The uid must fit in 32 bits, and the reserved word of the ioctl must be
+zero.
+
+Tested on the host (the checker on the three commands' maps as the
+engine builds them, and on 15 malformed ones: non-minimal heads, a wide
+or repeated key, keys out of order, a key of another command, a value
+of the wrong type, a uid over 32 bits, trailing bytes) and on the
+Surface Duo 2 (the engine's gatekeeper verify still passes).
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/misc/fpc1020_tee.c      | 69 ++++++++++++++++++++++++++-------
+ include/uapi/misc/fpc1020_tee.h |  5 ++-
+ 2 files changed, 57 insertions(+), 17 deletions(-)
+
+diff --git a/drivers/misc/fpc1020_tee.c b/drivers/misc/fpc1020_tee.c
+index 43405fb75013..9252f47cfb8a 100644
+--- a/drivers/misc/fpc1020_tee.c
++++ b/drivers/misc/fpc1020_tee.c
+@@ -12,6 +12,7 @@
+  * from keymaster, and passes gatekeeper commands for one user to keymaster
+  * while it serves TrustZone's RPMB listener (below).
+  */
++#include <linux/bitops.h>
+ #include <linux/cleanup.h>
+ #include <linux/delay.h>
+ #include <linux/firmware/qcom/qcom_scm.h>
+@@ -626,7 +627,7 @@ static int fpc1020_rpmb_match(struct device *dev, const void *data)
+ static int fpc1020_cbor_head(const u8 *p, size_t len, size_t *pos, u8 *major,
+ 			     u64 *arg)
+ {
+-	unsigned int n;
++	unsigned int n, i;
+ 	u8 ai;
+ 
+ 	if (*pos >= len)
+@@ -645,48 +646,84 @@ static int fpc1020_cbor_head(const u8 *p, size_t len, size_t *pos, u8 *major,
+ 	n = 1 << (ai - 24);
+ 	if (len - *pos < n)
+ 		return -EINVAL;
+-	for (*arg = 0; n; n--)
++	for (*arg = 0, i = 0; i < n; i++)
+ 		*arg = *arg << 8 | p[(*pos)++];
+ 
++	/* The shortest form only (canonical CBOR, RFC 8949 4.2.1). */
++	if (*arg < (n == 1 ? 24 : 1ULL << (4 * n)))
++		return -EINVAL;
++
+ 	return 0;
+ }
+ 
+ /*
+- * The user id (key 3) of a gatekeeper command's map, which must be all
+- * there is: unsigned keys with unsigned or byte string values.
++ * The keys each gatekeeper command may carry (bit N: key N) and which of
++ * them are byte strings; the others are unsigned integers. As the stock
++ * gatekeeper HAL builds them: enroll { uid 3, current handle 5, current
++ * password 7, desired password 8 }, verify { uid 3, challenge 4, handle 6,
++ * password 9 }, delete_user { uid 3 }.
++ */
++static const struct {
++	u32 cmd;
++	u32 keys;
++	u32 bytes;
++} fpc1020_gk_cmds[] = {
++	{ FPC1020_GK_ENROLL, BIT(3) | BIT(5) | BIT(7) | BIT(8),
++	  BIT(5) | BIT(7) | BIT(8) },
++	{ FPC1020_GK_VERIFY, BIT(3) | BIT(4) | BIT(6) | BIT(9), BIT(6) | BIT(9) },
++	{ FPC1020_GK_DELETE_USER, BIT(3), 0 },
++};
++
++/*
++ * The user id (key 3) of a gatekeeper command's map. The map must be
++ * canonical CBOR (every head in its shortest form, the keys in ascending
++ * order, each once) and hold only the command's own keys, each with a
++ * value of its type, the user id among them and within 32 bits: there is
++ * then no second way for keymaster64 to read a user id out of it.
+  */
+-static int fpc1020_gk_uid(const u8 *p, size_t len, u64 *uid)
++static int fpc1020_gk_uid(u32 cmd, const u8 *p, size_t len, u64 *uid)
+ {
++	u32 keys = 0, bytes = 0;
+ 	u64 count, key, val, i;
+ 	bool found = false;
+ 	size_t pos = 0;
++	int last = -1;
+ 	u8 major;
+ 
++	for (i = 0; i < ARRAY_SIZE(fpc1020_gk_cmds); i++) {
++		if (fpc1020_gk_cmds[i].cmd == cmd) {
++			keys = fpc1020_gk_cmds[i].keys;
++			bytes = fpc1020_gk_cmds[i].bytes;
++		}
++	}
++	if (!keys)
++		return -EINVAL;
++
+ 	if (fpc1020_cbor_head(p, len, &pos, &major, &count) || major != 5 ||
+-	    count > 16)
++	    count > hweight32(keys))
+ 		return -EINVAL;
+ 
+ 	for (i = 0; i < count; i++) {
+-		if (fpc1020_cbor_head(p, len, &pos, &major, &key) || major != 0)
++		if (fpc1020_cbor_head(p, len, &pos, &major, &key) || major != 0 ||
++		    key >= 24 || (int)key <= last || !(keys & BIT(key)))
+ 			return -EINVAL;
++		last = key;
+ 		if (fpc1020_cbor_head(p, len, &pos, &major, &val))
+ 			return -EINVAL;
+-		if (major == 2) {
+-			if (val > len - pos)
++		if (bytes & BIT(key)) {
++			if (major != 2 || val > len - pos)
+ 				return -EINVAL;
+ 			pos += val;
+ 		} else if (major != 0) {
+ 			return -EINVAL;
+ 		}
+ 		if (key == 3) {
+-			if (major != 0 || found)
+-				return -EINVAL;
+ 			*uid = val;
+ 			found = true;
+ 		}
+ 	}
+ 
+-	return found && pos == len ? 0 : -EINVAL;
++	return found && pos == len && *uid <= U32_MAX ? 0 : -EINVAL;
+ }
+ 
+ static int fpc1020_km_gatekeeper(struct fpc1020 *fpc,
+@@ -779,7 +816,8 @@ static int fpc1020_gatekeeper(struct fpc1020 *fpc, void __user *uarg)
+ 	if (copy_from_user(gk, uarg, sizeof(*gk)))
+ 		return -EFAULT;
+ 
+-	if (gk->req_len <= sizeof(cmd) || gk->req_len > FPC1020_GK_REQ_MAX)
++	if (gk->req_len <= sizeof(cmd) || gk->req_len > FPC1020_GK_REQ_MAX ||
++	    gk->reserved)
+ 		return -EINVAL;
+ 
+ 	/* enroll, verify, delete_user, for FPC1020_GK_UID only */
+@@ -787,8 +825,9 @@ static int fpc1020_gatekeeper(struct fpc1020 *fpc, void __user *uarg)
+ 	if (cmd != FPC1020_GK_ENROLL && cmd != FPC1020_GK_VERIFY &&
+ 	    cmd != FPC1020_GK_DELETE_USER)
+ 		return -EPERM;
+-	if (fpc1020_gk_uid(gk->req + sizeof(cmd), gk->req_len - sizeof(cmd),
+-			   &uid) || uid != FPC1020_GK_UID)
++	if (fpc1020_gk_uid(cmd, gk->req + sizeof(cmd),
++			   gk->req_len - sizeof(cmd), &uid) ||
++	    uid != FPC1020_GK_UID)
+ 		return -EPERM;
+ 
+ 	ret = fpc1020_km_gatekeeper(fpc, gk);
+diff --git a/include/uapi/misc/fpc1020_tee.h b/include/uapi/misc/fpc1020_tee.h
+index 0a01c02089be..8ffb4c261c0a 100644
+--- a/include/uapi/misc/fpc1020_tee.h
++++ b/include/uapi/misc/fpc1020_tee.h
+@@ -48,8 +48,9 @@ struct fpc1020_auth_key {
+  * pass, and only for the one gatekeeper user id this interface knows,
+  * FPC1020_GK_UID (key 3 of the command's map). req is the command as the
+  * stock gatekeeper HAL builds it, { __le32 command, CBOR map }, req_len
+- * bytes; rsp is keymaster's answer, { __le32 status, __le32 length, CBOR
+- * map }. Gatekeeper keeps its records in RPMB: the driver serves TrustZone's
++ * bytes: the map in canonical CBOR, with only the command's own keys;
++ * reserved is 0. rsp is keymaster's answer, { __le32 status, __le32
++ * length, CBOR map }. Gatekeeper keeps its records in RPMB: the driver serves TrustZone's
+  * RPMB listener during the call.
+  */
+ #define FPC1020_GK_UID		0x4f440001

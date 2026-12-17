@@ -1,0 +1,70 @@
+From 7a5418847baf561b6074978790d5698b10590a43 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Wed, 16 Dec 2026 20:28:08 +0100
+Subject: [PATCH 160/164] BRING-UP: misc: fpc1020_tee: Send a failed RPMB read
+ transfer again
+
+Android's librpmb sends a failed SECURITY PROTOCOL command to the RPMB
+unit up to three times before it answers TrustZone with a failure.
+Do the same for the transfers of a read request: a read changes nothing
+on the device, so sending its request frame again is harmless, and
+TrustZone only hears of a failure that outlasted three tries. Writes
+are left to TrustZone, which reads the write counter again and repeats
+a failed write itself.
+
+Assisted-by: Claude:claude-opus-5-5
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/misc/fpc1020_tee.c | 23 +++++++++++++++++++----
+ 1 file changed, 19 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/misc/fpc1020_tee.c b/drivers/misc/fpc1020_tee.c
+index 234a2a043ba1..43405fb75013 100644
+--- a/drivers/misc/fpc1020_tee.c
++++ b/drivers/misc/fpc1020_tee.c
+@@ -85,6 +85,7 @@
+ #define FPC1020_RPMB_FRAME		512
+ #define FPC1020_RPMB_DEV_UFS		9
+ #define FPC1020_RPMB_FAIL		U32_MAX
++#define FPC1020_RPMB_READ_TRIES		3	/* as Android's librpmb */
+ 
+ enum {
+ 	FPC1020_RPMB_INIT = 0x101,
+@@ -475,7 +476,7 @@ static void fpc1020_rpmb_read(struct fpc1020 *fpc, u8 *buf)
+ 	u32 version = fpc1020_rpmb_get(buf, 16);
+ 	u32 per = fpc1020_rpmb_get(buf, 20);
+ 	struct fpc1020_rpmb_shape sh;
+-	u32 trans, left, n, i;
++	u32 trans, left, n, i, tries;
+ 	u8 *req = NULL, *rsp = NULL;
+ 	int ret = -EINVAL;
+ 
+@@ -495,11 +496,25 @@ static void fpc1020_rpmb_read(struct fpc1020 *fpc, u8 *buf)
+ 	if (!req || !rsp)
+ 		goto out;
+ 
++	/*
++	 * A read changes nothing on the device: a failed transfer is sent
++	 * again, as Android's librpmb does, before TrustZone is told of a
++	 * failure.
++	 */
+ 	for (i = 0, left = sectors; i < trans; i++, left -= n) {
+ 		n = min(left, per);
+-		ret = rpmb_route_frames(fpc->rpmb, req + i * FPC1020_RPMB_FRAME,
+-					FPC1020_RPMB_FRAME, rsp,
+-					n * FPC1020_RPMB_FRAME);
++		for (tries = FPC1020_RPMB_READ_TRIES; tries; tries--) {
++			ret = rpmb_route_frames(fpc->rpmb,
++						req + i * FPC1020_RPMB_FRAME,
++						FPC1020_RPMB_FRAME, rsp,
++						n * FPC1020_RPMB_FRAME);
++			if (!ret)
++				break;
++			if (tries > 1)
++				dev_warn(fpc->dev,
++					 "RPMB read transfer %u failed (%d): sending it again\n",
++					 i, ret);
++		}
+ 		if (ret)
+ 			break;
+ 		memcpy(buf + FPC1020_RPMB_HDR +

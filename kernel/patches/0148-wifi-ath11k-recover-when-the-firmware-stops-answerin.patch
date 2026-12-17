@@ -1,7 +1,7 @@
 From 3a86358c63ab68e5750c51cf54872f1c8bd375e2 Mon Sep 17 00:00:00 2001
 From: Andy1210 <andy1210@gmail.com>
 Date: Wed, 18 Nov 2026 23:23:21 +0100
-Subject: [PATCH 148/149] wifi: ath11k: recover when the firmware stops
+Subject: [PATCH 148/164] wifi: ath11k: recover when the firmware stops
  answering WMI commands
 
 On a WCN6855 (QCA6490) in a Surface Duo 2 the firmware stopped taking

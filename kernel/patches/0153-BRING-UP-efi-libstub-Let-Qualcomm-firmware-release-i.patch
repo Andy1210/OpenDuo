@@ -1,0 +1,179 @@
+From 286a5d712260ff415a152dd446799d3f4a20c8a7 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Wed, 16 Dec 2026 17:54:35 +0100
+Subject: [PATCH 153/164] BRING-UP: efi/libstub: Let Qualcomm firmware release
+ its TrustZone listeners
+
+Boot services drivers of Qualcomm's UEFI register TrustZone listeners:
+the UFS driver registers the RPMB listener (0x2000) and the partition
+table listener (0x2001) with buffers of boot services memory, through
+the SCM driver. Qualcomm's own DXE core signals the event group
+c1e2200d-ef9d-448b-b646-cd6e5d2783e9 in ExitBootServices(), after the
+ExitBootServices group, and the SCM driver's handler for that group
+deregisters every listener it holds and closes its TrustZone client.
+
+UEFI builds that keep Qualcomm's drivers but replace the DXE core, such
+as the Project Mu based firmware that boots Linux on the Surface Duo 2,
+never signal that group. The listeners then stay registered in
+TrustZone for the whole life of the OS with buffers in memory the OS
+now owns: a TrustZone application that reaches RPMB would have its
+request written into that memory, and the OS cannot register its own
+listener with those ids (TrustZone answers that the id is in use).
+
+Add efi=qcom_release_listeners: the stub then signals the group, the
+way EDK2's EfiEventGroupSignal() does, before it takes the final memory
+map, as the release handler may free memory. On firmware without the
+group only the stub's own empty notification function runs.
+
+Tested on the Surface Duo 2 (Project Mu based UEFI with Qualcomm's SCM
+and UFS drivers): with the option, QTEE accepts a new listener on the
+UFS driver's RPMB id (0x2000) instead of answering ERROR_ID_IN_USE;
+reboot still works and the EFI variables are untouched.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ .../admin-guide/kernel-parameters.txt         |  7 ++-
+ .../firmware/efi/libstub/efi-stub-helper.c    | 57 +++++++++++++++++++
+ drivers/firmware/efi/libstub/efistub.h        |  8 ++-
+ 3 files changed, 69 insertions(+), 3 deletions(-)
+
+diff --git a/Documentation/admin-guide/kernel-parameters.txt b/Documentation/admin-guide/kernel-parameters.txt
+index 4e64219c8da4..50eb2f9a979e 100644
+--- a/Documentation/admin-guide/kernel-parameters.txt
++++ b/Documentation/admin-guide/kernel-parameters.txt
+@@ -1604,7 +1604,8 @@ Kernel parameters
+ 	efi=		[EFI,EARLY]
+ 			Format: { "debug", "disable_early_pci_dma",
+ 				  "nochunk", "noruntime", "nosoftreserve",
+-				  "novamap", "no_disable_early_pci_dma" }
++				  "novamap", "no_disable_early_pci_dma",
++				  "qcom_release_listeners" }
+ 			debug: enable misc debug output.
+ 			disable_early_pci_dma: disable the busmaster bit on all
+ 			PCI bridges while in the EFI boot stub.
+@@ -1621,6 +1622,10 @@ Kernel parameters
+ 			novamap: do not call SetVirtualAddressMap().
+ 			no_disable_early_pci_dma: Leave the busmaster bit set
+ 			on all PCI bridges while in the EFI boot stub
++			qcom_release_listeners: before leaving boot services,
++			signal the event group with which Qualcomm's DXE core
++			has the firmware release its TrustZone listeners,
++			for firmware whose DXE core does not.
+ 
+ 	efi_no_storage_paranoia [EFI,X86,EARLY]
+ 			The kernel reserves 5KB of EFI variable storage for
+diff --git a/drivers/firmware/efi/libstub/efi-stub-helper.c b/drivers/firmware/efi/libstub/efi-stub-helper.c
+index f27f2e1f0019..09eb2f1297a4 100644
+--- a/drivers/firmware/efi/libstub/efi-stub-helper.c
++++ b/drivers/firmware/efi/libstub/efi-stub-helper.c
+@@ -23,6 +23,7 @@ bool efi_novamap;
+ 
+ static bool efi_noinitrd;
+ static bool efi_nosoftreserve;
++static bool efi_qcom_release_listeners;
+ static bool efi_disable_pci_dma = IS_ENABLED(CONFIG_EFI_DISABLE_PCI_DMA);
+ 
+ int efi_mem_encrypt;
+@@ -102,6 +103,8 @@ efi_status_t efi_parse_options(char const *cmdline)
+ 				efi_disable_pci_dma = false;
+ 			if (parse_option_str(val, "debug"))
+ 				efi_loglevel = CONSOLE_LOGLEVEL_DEBUG;
++			if (parse_option_str(val, "qcom_release_listeners"))
++				efi_qcom_release_listeners = true;
+ 		} else if (!strcmp(param, "video") &&
+ 			   val && strstarts(val, "efifb:")) {
+ 			efi_parse_option_graphics(val + strlen("efifb:"));
+@@ -411,6 +414,57 @@ char *efi_convert_cmdline(efi_loaded_image_t *image)
+ 	return (char *)cmdline_addr;
+ }
+ 
++/*
++ * Qualcomm's DXE core signals this event group in ExitBootServices(), after
++ * the ExitBootServices group. Its SCM driver then deregisters the TrustZone
++ * listeners that boot services drivers registered (the UFS driver's RPMB
++ * and partition table listeners, for instance), whose buffers are boot
++ * services memory, and closes its TrustZone client.
++ */
++#define QCOM_EFI_RELEASE_LISTENERS_GROUP_GUID \
++	EFI_GUID(0xc1e2200d, 0xef9d, 0x448b, 0xb6, 0x46, 0xcd, 0x6e, 0x5d, 0x27, 0x83, 0xe9)
++
++static void __efiapi efi_event_nop(efi_event_t event, void *context)
++{
++}
++
++/**
++ * efi_release_qcom_listeners() - Let Qualcomm firmware release its listeners
++ *
++ * Firmware for Qualcomm SoCs built on another DXE core (Project Mu, for one)
++ * may not signal the group. The listeners then stay registered in TrustZone
++ * after ExitBootServices(), pointing at memory that now belongs to the OS:
++ * a TrustZone request for one of them would be written into it, and the OS
++ * cannot register a listener with the same id. Signal the group the way
++ * EDK2's EfiEventGroupSignal() does, before the final memory map is taken,
++ * as the release handlers may free memory. On firmware without such a group
++ * only our own empty notification function runs.
++ */
++static void efi_release_qcom_listeners(void)
++{
++	efi_guid_t group = QCOM_EFI_RELEASE_LISTENERS_GROUP_GUID;
++	efi_event_t event;
++	efi_status_t status;
++
++	/* Notification functions do not work in mixed mode. */
++	if (!efi_is_native())
++		return;
++
++	status = efi_bs_call(create_event_ex, EFI_EVT_NOTIFY_SIGNAL,
++			     EFI_TPL_CALLBACK, efi_event_nop, NULL, &group,
++			     &event);
++	if (status != EFI_SUCCESS) {
++		efi_warn("Failed to create the listener release event\n");
++		return;
++	}
++
++	status = efi_bs_call(signal_event, event);
++	if (status != EFI_SUCCESS)
++		efi_warn("Failed to signal the listener release event\n");
++
++	efi_bs_call(close_event, event);
++}
++
+ /**
+  * efi_exit_boot_services() - Exit boot services
+  * @handle:	handle of the exiting image
+@@ -435,6 +489,9 @@ efi_status_t efi_exit_boot_services(void *handle, void *priv,
+ 	if (efi_disable_pci_dma)
+ 		efi_pci_disable_bridge_busmaster();
+ 
++	if (efi_qcom_release_listeners)
++		efi_release_qcom_listeners();
++
+ 	status = efi_get_memory_map(&map, true);
+ 	if (status != EFI_SUCCESS)
+ 		return status;
+diff --git a/drivers/firmware/efi/libstub/efistub.h b/drivers/firmware/efi/libstub/efistub.h
+index fd91fc15ec81..307f244f9ce1 100644
+--- a/drivers/firmware/efi/libstub/efistub.h
++++ b/drivers/firmware/efi/libstub/efistub.h
+@@ -276,7 +276,7 @@ union efi_boot_services {
+ 		efi_status_t (__efiapi *wait_for_event)(unsigned long,
+ 							efi_event_t *,
+ 							unsigned long *);
+-		void *signal_event;
++		efi_status_t (__efiapi *signal_event)(efi_event_t);
+ 		efi_status_t (__efiapi *close_event)(efi_event_t);
+ 		void *check_event;
+ 		void *install_protocol_interface;
+@@ -328,7 +328,11 @@ union efi_boot_services {
+ 		void *calculate_crc32;
+ 		void (__efiapi *copy_mem)(void *, const void *, unsigned long);
+ 		void (__efiapi *set_mem)(void *, unsigned long, unsigned char);
+-		void *create_event_ex;
++		efi_status_t (__efiapi *create_event_ex)(u32, unsigned long,
++							 efi_event_notify_t,
++							 void *,
++							 const efi_guid_t *,
++							 efi_event_t *);
+ 	};
+ 	struct {
+ 		efi_table_hdr_t hdr;

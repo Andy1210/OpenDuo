@@ -1,0 +1,123 @@
+From 83312b48f3f3d2893e1b5ee0dc42b3a5b0388b3c Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Wed, 16 Dec 2026 20:23:12 +0100
+Subject: [PATCH 158/164] BRING-UP: firmware: qcom: scm: Say why a QSEECOM call
+ failed
+
+A failed QSEECOM SCM call only logs the errno that the secure world's
+error code was mapped to, and most codes map to -EINVAL. When an
+application goes wrong in the middle of a listener exchange, that is
+all there is to go by.
+
+Keep the secure world's own code of a failed call in struct
+qcom_scm_res (SMC convention) and log it with the call (owner, service,
+command, first argument) and the response words. Log a listener
+request that could not be served and a listener response the secure
+world refused, by listener id. The qseecom_trace parameter (root only,
+off by default) logs every QSEECOM call and its answer as well; no
+buffer content is logged.
+
+Assisted-by: Claude:claude-opus-5-5
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/firmware/qcom/qcom_scm-smc.c |  1 +
+ drivers/firmware/qcom/qcom_scm.c     | 33 +++++++++++++++++++++++++++-
+ drivers/firmware/qcom/qcom_scm.h     |  3 +++
+ 3 files changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/firmware/qcom/qcom_scm-smc.c b/drivers/firmware/qcom/qcom_scm-smc.c
+index 127365ab11fc..4226dc14875e 100644
+--- a/drivers/firmware/qcom/qcom_scm-smc.c
++++ b/drivers/firmware/qcom/qcom_scm-smc.c
+@@ -218,6 +218,7 @@ int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
+ 		res->result[0] = smc_res.a1;
+ 		res->result[1] = smc_res.a2;
+ 		res->result[2] = smc_res.a3;
++		res->error = (long)smc_res.a0;
+ 	}
+ 
+ 	return (long)smc_res.a0 ? qcom_scm_remap_error(smc_res.a0) : 0;
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index 9bb117080f64..0e3958001ce7 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -2095,6 +2095,11 @@ static int qcom_scm_find_dload_address(struct device *dev, u64 *addr)
+ static DEFINE_MUTEX(qcom_scm_qseecom_call_lock);
+ static LIST_HEAD(qcom_scm_qseecom_listeners);
+ 
++/* Bring-up: log every QSEECOM call and its answer (never a buffer). */
++static bool qseecom_trace;
++module_param(qseecom_trace, bool, 0600);
++MODULE_PARM_DESC(qseecom_trace, "Log every QSEECOM SCM call and its answer");
++
+ static int __qcom_scm_qseecom_call(const struct qcom_scm_desc *desc,
+ 				   struct qcom_scm_qseecom_resp *res)
+ {
+@@ -2113,6 +2118,19 @@ static int __qcom_scm_qseecom_call(const struct qcom_scm_desc *desc,
+ 	res->resp_type = scm_res.result[1];
+ 	res->data = scm_res.result[2];
+ 
++	/* The secure world's own code is lost in the errno: keep it here. */
++	if (status)
++		dev_err(__scm->dev,
++			"qseecom: call %u/%u/%u, arg %#llx: %d (secure world %ld), result %#llx, type %#llx, data %#llx\n",
++			desc->owner, desc->svc, desc->cmd, desc->args[0],
++			status, scm_res.error, res->result, res->resp_type,
++			res->data);
++	else if (qseecom_trace)
++		dev_info(__scm->dev,
++			 "qseecom: call %u/%u/%u, arg %#llx: result %#llx, type %#llx, data %#llx\n",
++			 desc->owner, desc->svc, desc->cmd, desc->args[0],
++			 res->result, res->resp_type, res->data);
++
+ 	if (status)
+ 		return status;
+ 
+@@ -2159,6 +2177,10 @@ static int qcom_scm_qseecom_serve_listeners(struct qcom_scm_qseecom_resp *res)
+ 			ret = -ENOENT;
+ 		}
+ 
++		/*
++		 * Every request gets its response, also a failed one: the
++		 * application stays suspended in TrustZone until it has one.
++		 */
+ 		desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+ 		desc.svc = QSEECOM_TZ_SVC_LISTENER;
+ 		desc.cmd = QSEECOM_TZ_CMD_LISTENER_RESPONSE;
+@@ -2166,9 +2188,18 @@ static int qcom_scm_qseecom_serve_listeners(struct qcom_scm_qseecom_resp *res)
+ 		desc.args[0] = id;
+ 		desc.args[1] = ret ? QSEECOM_LISTENER_FAILURE : 0;
+ 
+-		ret = __qcom_scm_qseecom_call(&desc, res);
+ 		if (ret)
++			dev_warn(__scm->dev,
++				 "qseecom: listener %#llx request failed (%d): failure sent to TrustZone\n",
++				 id, ret);
++
++		ret = __qcom_scm_qseecom_call(&desc, res);
++		if (ret) {
++			dev_err(__scm->dev,
++				"qseecom: listener %#llx response not taken: %d\n",
++				id, ret);
+ 			return ret;
++		}
+ 	}
+ 
+ 	return 0;
+diff --git a/drivers/firmware/qcom/qcom_scm.h b/drivers/firmware/qcom/qcom_scm.h
+index cf90a565fdfb..4466c904de30 100644
+--- a/drivers/firmware/qcom/qcom_scm.h
++++ b/drivers/firmware/qcom/qcom_scm.h
+@@ -61,9 +61,12 @@ struct qcom_scm_desc {
+ /**
+  * struct qcom_scm_res
+  * @result:	The values returned by the secure syscall
++ * @error:	The secure world's own error code of a failed call (SMC
++ *		convention), before it is mapped to an errno
+  */
+ struct qcom_scm_res {
+ 	u64 result[MAX_QCOM_SCM_RETS];
++	long error;
+ };
+ 
+ int qcom_scm_wait_for_wq_completion(struct device *dev, u32 wq_ctx);

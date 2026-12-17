@@ -1,0 +1,670 @@
+From 74885a85711ed4d7689abb7222acaaf1904573e9 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Wed, 16 Dec 2026 18:00:23 +0100
+Subject: [PATCH 156/164] BRING-UP: misc: fpc1020_tee: Pass gatekeeper commands
+ for one user to keymaster64
+
+The fingerprint trusted application saves an enrolment only with a
+hardware auth token that gatekeeper signed for the challenge the
+application issued. Gatekeeper is a command set of Qualcomm's
+keymaster64, which keeps its records in RPMB through TrustZone's RPMB
+listener (service 0x2000).
+
+Add FPC1020_IOC_GATEKEEPER: it sends keymaster64 one gatekeeper command
+as the stock gatekeeper HAL builds it, { command, CBOR map }, and
+returns the answer. Only enroll, verify and delete_user pass, and only
+for the one gatekeeper user id of the interface (key 3 of the map,
+FPC1020_GK_UID); the map must hold nothing but unsigned integers and
+byte strings. While the command runs the driver registers the RPMB
+listener and serves it through the RPMB subsystem's UFS device (region
+0): init reports the RPMB size and the reliable write count, as
+Android's librpmb and the UEFI do; reads and writes pass TrustZone's
+frames unchanged, and only write counter reads, authenticated reads and
+authenticated writes are passed (key programming is refused). The
+listener is unregistered when the command returns; if TrustZone does not
+let it go, its buffer is never freed and no further command is sent.
+
+Tested on the Surface Duo 2: enroll and verify for the one uid return
+status 0 and the fingerprint TA accepts the token for enrolment.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/misc/Kconfig            |   5 +-
+ drivers/misc/fpc1020_tee.c      | 490 +++++++++++++++++++++++++++++++-
+ include/uapi/misc/fpc1020_tee.h |  28 ++
+ 3 files changed, 519 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+index 757e83a3ae3a..f715720e42e7 100644
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -573,13 +573,16 @@ config FPC1020_TEE
+ 	depends on OF || COMPILE_TEST
+ 	depends on GPIOLIB
+ 	depends on QCOM_SCM || !QCOM_SCM
++	depends on RPMB || !RPMB
+ 	help
+ 	  The host side of an FPC1020-family fingerprint sensor whose SPI
+ 	  bus belongs to the TrustZone OS, as on the Microsoft Surface Duo 2:
+ 	  its supply, its reset line and its interrupt, through /dev/fpc1020,
+ 	  for the user space daemon that talks to the fingerprint trusted
+ 	  application. With QCOM_QSEECOM it also hands that daemon the
+-	  auth-token key from Qualcomm's keymaster64.
++	  auth-token key from Qualcomm's keymaster64, and with RPMB (and
++	  the UFS RPMB driver) it passes gatekeeper commands for one user to
++	  keymaster64, serving TrustZone's RPMB listener during them.
+ 
+ 	  To compile this driver as a module, choose M here: the module
+ 	  will be called fpc1020_tee.
+diff --git a/drivers/misc/fpc1020_tee.c b/drivers/misc/fpc1020_tee.c
+index b268f4bb2b6e..b694c7d60078 100644
+--- a/drivers/misc/fpc1020_tee.c
++++ b/drivers/misc/fpc1020_tee.c
+@@ -9,7 +9,8 @@
+  * does those three things through /dev/fpc1020 (uapi/misc/fpc1020_tee.h);
+  * the reset timing is the one of FPC's own platform driver. On Qualcomm
+  * SoCs it also fetches the auth-token key the trusted application needs
+- * from keymaster (below).
++ * from keymaster, and passes gatekeeper commands for one user to keymaster
++ * while it serves TrustZone's RPMB listener (below).
+  */
+ #include <linux/cleanup.h>
+ #include <linux/delay.h>
+@@ -26,10 +27,13 @@
+ #include <linux/poll.h>
+ #include <linux/property.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/rpmb.h>
+ #include <linux/sizes.h>
+ #include <linux/slab.h>
+ #include <linux/spinlock.h>
++#include <linux/string.h>
+ #include <linux/uaccess.h>
++#include <linux/unaligned.h>
+ #include <linux/wait.h>
+ #include <uapi/misc/fpc1020_tee.h>
+ 
+@@ -50,6 +54,45 @@
+ #define FPC1020_KM_REQ_SIZE		64
+ #define FPC1020_KM_RSP_SIZE		960
+ 
++/*
++ * Gatekeeper (FPC1020_IOC_GATEKEEPER) keeps its records in RPMB, through
++ * TrustZone's RPMB listener, service 0x2000: the job Android's qseecomd
++ * does with librpmb, and Qualcomm's UEFI with its UFS driver. TrustZone
++ * builds and MACs every RPMB frame and checks the MAC of every answer; the
++ * listener only moves frames between TrustZone and the UFS RPMB unit (the
++ * RPMB subsystem's UFS device, region 0). It passes write counter reads,
++ * authenticated reads and authenticated writes; key programming and
++ * anything else is refused. The listener is registered only while a
++ * gatekeeper command runs.
++ *
++ * The protocol, little-endian words in the shared buffer, the request
++ * overwritten by the answer:
++ *   init       { cmd, version } -> { cmd, version, status, sectors, frames
++ *              per transfer, device type }
++ *   read       { cmd, sectors, request length, request offset, version,
++ *              frames per transfer } and a request frame per transfer at
++ *              the offset -> { cmd, status, length, offset 20, version }
++ *              and the frames read at 20
++ *   write      the same request with the frames to write; the answer is
++ *              the result frame
++ *   partition  a partition table query: there is none
++ * The geometry reported at init is the one Android's librpmb and the UEFI
++ * report: the RPMB size in 512-byte sectors and the reliable write count.
++ */
++#define FPC1020_RPMB_LISTENER		0x2000
++#define FPC1020_RPMB_BUF_SIZE		0x23000	/* as the UEFI registers it */
++#define FPC1020_RPMB_HDR		20
++#define FPC1020_RPMB_FRAME		512
++#define FPC1020_RPMB_DEV_UFS		9
++#define FPC1020_RPMB_FAIL		U32_MAX
++
++enum {
++	FPC1020_RPMB_INIT = 0x101,
++	FPC1020_RPMB_READ,
++	FPC1020_RPMB_WRITE,
++	FPC1020_RPMB_PARTITION,
++};
++
+ struct fpc1020 {
+ 	struct device *dev;
+ 	struct miscdevice misc;
+@@ -59,6 +102,14 @@ struct fpc1020 {
+ 	int irq;
+ 	struct qcom_tzmem_pool *tzmem;
+ 
++	struct mutex km_lock; /* keymaster requests, the fields below */
++	struct qcom_tzmem_pool *rpmb_tzmem;
++	struct qcom_scm_qseecom_listener rpmb_listener;
++	struct rpmb_dev *rpmb; /* while a gatekeeper command runs */
++	bool rpmb_stuck; /* TrustZone did not let the listener go */
++	unsigned int rpmb_count[4]; /* requests per type in a command */
++	unsigned int rpmb_refused;
++
+ 	struct mutex lock; /* the opener, power and reset */
+ 	bool opened;
+ 	bool wake_armed;
+@@ -279,7 +330,8 @@ static int fpc1020_auth_key(struct fpc1020 *fpc, void __user *uarg)
+ 	if (!key)
+ 		return -ENOMEM;
+ 
+-	ret = fpc1020_km_auth_key(fpc, key);
++	scoped_guard(mutex, &fpc->km_lock)
++		ret = fpc1020_km_auth_key(fpc, key);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -289,6 +341,386 @@ static int fpc1020_auth_key(struct fpc1020 *fpc, void __user *uarg)
+ 	return 0;
+ }
+ 
++static u32 fpc1020_rpmb_get(const u8 *buf, unsigned int off)
++{
++	return get_unaligned_le32(buf + off);
++}
++
++static void fpc1020_rpmb_put(u8 *buf, unsigned int off, u32 val)
++{
++	put_unaligned_le32(val, buf + off);
++}
++
++static unsigned int fpc1020_rpmb_frame_type(const u8 *frame)
++{
++	return get_unaligned_be16(frame + FPC1020_RPMB_FRAME - 2);
++}
++
++static bool fpc1020_rpmb_frame_failed(const u8 *frame)
++{
++	/* The operation result, without the counter-expired bit. */
++	return get_unaligned_be16(frame + FPC1020_RPMB_FRAME - 4) & 0x7f;
++}
++
++/* Frames per transfer: the device's reliable write count, if they fit. */
++static u32 fpc1020_rpmb_per(struct fpc1020 *fpc)
++{
++	return min_t(u32, fpc->rpmb->descr.reliable_wr_count,
++		     (FPC1020_RPMB_BUF_SIZE - FPC1020_RPMB_HDR) /
++		     FPC1020_RPMB_FRAME);
++}
++
++/* COUNT frames at OFF in BUF, each of type TYPE1 or TYPE2. */
++static bool fpc1020_rpmb_frames_ok(struct fpc1020 *fpc, const u8 *buf,
++				   u32 off, u32 count, unsigned int type1,
++				   unsigned int type2)
++{
++	unsigned int type;
++	u32 i;
++
++	if (!count || off < FPC1020_RPMB_HDR || off > FPC1020_RPMB_BUF_SIZE ||
++	    count > (FPC1020_RPMB_BUF_SIZE - off) / FPC1020_RPMB_FRAME)
++		return false;
++
++	for (i = 0; i < count; i++) {
++		type = fpc1020_rpmb_frame_type(buf + off + i * FPC1020_RPMB_FRAME);
++		if (type != type1 && type != type2) {
++			dev_warn(fpc->dev, "RPMB frame type %#06x refused\n",
++				 type);
++			fpc->rpmb_refused++;
++			return false;
++		}
++	}
++
++	return true;
++}
++
++static void fpc1020_rpmb_init(struct fpc1020 *fpc, u8 *buf)
++{
++	u32 sectors = fpc->rpmb->descr.capacity * (SZ_128K / 512);
++	u32 per = fpc1020_rpmb_per(fpc);
++	bool ok = sectors && per;
++
++	/* The version stays the one TrustZone asked for. */
++	memset(buf + 8, 0, 32);
++	fpc1020_rpmb_put(buf, 8, ok ? 0 : FPC1020_RPMB_FAIL);
++	fpc1020_rpmb_put(buf, 12, ok ? sectors : 0);
++	fpc1020_rpmb_put(buf, 16, ok ? per : 0);
++	fpc1020_rpmb_put(buf, 20, FPC1020_RPMB_DEV_UFS);
++}
++
++static void fpc1020_rpmb_read(struct fpc1020 *fpc, u8 *buf)
++{
++	u32 sectors = fpc1020_rpmb_get(buf, 4);
++	u32 off = fpc1020_rpmb_get(buf, 12);
++	u32 version = fpc1020_rpmb_get(buf, 16);
++	u32 per = fpc1020_rpmb_get(buf, 20);
++	u32 trans, left, n, i;
++	u8 *req, *rsp;
++	int ret = -EINVAL;
++
++	if (!per || per > fpc1020_rpmb_per(fpc))
++		per = fpc1020_rpmb_per(fpc);
++	trans = DIV_ROUND_UP(sectors, per);
++	if (!sectors || sectors > (FPC1020_RPMB_BUF_SIZE - FPC1020_RPMB_HDR) /
++				  FPC1020_RPMB_FRAME ||
++	    !fpc1020_rpmb_frames_ok(fpc, buf, off, trans,
++				    RPMB_GET_WRITE_COUNTER, RPMB_READ_DATA))
++		goto out;
++
++	ret = -ENOMEM;
++	req = kmemdup(buf + off, trans * FPC1020_RPMB_FRAME, GFP_KERNEL);
++	rsp = kmalloc_array(per, FPC1020_RPMB_FRAME, GFP_KERNEL);
++	if (!req || !rsp)
++		goto free;
++
++	for (i = 0, left = sectors; i < trans; i++, left -= n) {
++		n = min(left, per);
++		ret = rpmb_route_frames(fpc->rpmb, req + i * FPC1020_RPMB_FRAME,
++					FPC1020_RPMB_FRAME, rsp,
++					n * FPC1020_RPMB_FRAME);
++		if (ret)
++			break;
++		memcpy(buf + FPC1020_RPMB_HDR +
++		       (sectors - left) * FPC1020_RPMB_FRAME, rsp,
++		       n * FPC1020_RPMB_FRAME);
++	}
++free:
++	kfree(rsp);
++	kfree(req);
++out:
++	fpc1020_rpmb_put(buf, 4, ret ? FPC1020_RPMB_FAIL : 0);
++	fpc1020_rpmb_put(buf, 8, ret ? 0 : sectors * FPC1020_RPMB_FRAME);
++	fpc1020_rpmb_put(buf, 12, FPC1020_RPMB_HDR);
++	fpc1020_rpmb_put(buf, 16, version);
++}
++
++static void fpc1020_rpmb_write(struct fpc1020 *fpc, u8 *buf)
++{
++	u32 sectors = fpc1020_rpmb_get(buf, 4);
++	u32 off = fpc1020_rpmb_get(buf, 12);
++	u32 version = fpc1020_rpmb_get(buf, 16);
++	u32 per = fpc1020_rpmb_get(buf, 20);
++	u8 *req, *result;
++	int ret = -EINVAL;
++	u32 i;
++
++	if (!per || per > fpc1020_rpmb_per(fpc) || !sectors ||
++	    sectors % per ||
++	    !fpc1020_rpmb_frames_ok(fpc, buf, off, sectors, RPMB_WRITE_DATA,
++				    RPMB_WRITE_DATA))
++		goto out;
++
++	ret = -ENOMEM;
++	req = kmemdup(buf + off, sectors * FPC1020_RPMB_FRAME, GFP_KERNEL);
++	result = kzalloc(FPC1020_RPMB_FRAME, GFP_KERNEL);
++	if (!req || !result)
++		goto free;
++
++	/* Each transfer, then its result; the first failed one ends it. */
++	for (i = 0; i < sectors / per; i++) {
++		ret = rpmb_route_frames(fpc->rpmb,
++					req + i * per * FPC1020_RPMB_FRAME,
++					per * FPC1020_RPMB_FRAME, result,
++					FPC1020_RPMB_FRAME);
++		if (ret || fpc1020_rpmb_frame_failed(result))
++			break;
++	}
++	if (!ret)
++		memcpy(buf + FPC1020_RPMB_HDR, result, FPC1020_RPMB_FRAME);
++free:
++	kfree(result);
++	kfree(req);
++out:
++	fpc1020_rpmb_put(buf, 4, ret ? FPC1020_RPMB_FAIL : 0);
++	fpc1020_rpmb_put(buf, 8, ret ? 0 : FPC1020_RPMB_FRAME);
++	fpc1020_rpmb_put(buf, 12, FPC1020_RPMB_HDR);
++	fpc1020_rpmb_put(buf, 16, version);
++}
++
++/* Called by qcom_scm with a request from TrustZone in the buffer. */
++static int fpc1020_rpmb_handle(struct qcom_scm_qseecom_listener *listener)
++{
++	struct fpc1020 *fpc = container_of(listener, struct fpc1020,
++					   rpmb_listener);
++	u8 *buf = listener->buf;
++	u32 cmd = fpc1020_rpmb_get(buf, 0);
++
++	if (!fpc->rpmb)
++		return -ENODEV;
++
++	switch (cmd) {
++	case FPC1020_RPMB_INIT:
++		fpc1020_rpmb_init(fpc, buf);
++		break;
++	case FPC1020_RPMB_READ:
++		fpc1020_rpmb_read(fpc, buf);
++		break;
++	case FPC1020_RPMB_WRITE:
++		fpc1020_rpmb_write(fpc, buf);
++		break;
++	case FPC1020_RPMB_PARTITION:
++		fpc1020_rpmb_put(buf, 4, FPC1020_RPMB_FAIL);
++		fpc1020_rpmb_put(buf, 8, 0);
++		fpc1020_rpmb_put(buf, 12, 16);
++		break;
++	default:
++		dev_warn(fpc->dev, "RPMB listener request %#x refused\n", cmd);
++		fpc->rpmb_refused++;
++		return -EOPNOTSUPP;
++	}
++
++	fpc->rpmb_count[cmd - FPC1020_RPMB_INIT]++;
++
++	return 0;
++}
++
++static int fpc1020_rpmb_match(struct device *dev, const void *data)
++{
++	struct rpmb_dev *rdev = to_rpmb_dev(dev);
++
++	return rdev->descr.type == RPMB_TYPE_UFS && rdev->dev.parent &&
++	       !strcmp(dev_name(rdev->dev.parent), "ufs_rpmb0");
++}
++
++/* One CBOR head: the major type and its argument. */
++static int fpc1020_cbor_head(const u8 *p, size_t len, size_t *pos, u8 *major,
++			     u64 *arg)
++{
++	unsigned int n;
++	u8 ai;
++
++	if (*pos >= len)
++		return -EINVAL;
++
++	*major = p[*pos] >> 5;
++	ai = p[*pos] & 0x1f;
++	(*pos)++;
++	if (ai < 24) {
++		*arg = ai;
++		return 0;
++	}
++	if (ai > 27)
++		return -EINVAL;
++
++	n = 1 << (ai - 24);
++	if (len - *pos < n)
++		return -EINVAL;
++	for (*arg = 0; n; n--)
++		*arg = *arg << 8 | p[(*pos)++];
++
++	return 0;
++}
++
++/*
++ * The user id (key 3) of a gatekeeper command's map, which must be all
++ * there is: unsigned keys with unsigned or byte string values.
++ */
++static int fpc1020_gk_uid(const u8 *p, size_t len, u64 *uid)
++{
++	u64 count, key, val, i;
++	bool found = false;
++	size_t pos = 0;
++	u8 major;
++
++	if (fpc1020_cbor_head(p, len, &pos, &major, &count) || major != 5 ||
++	    count > 16)
++		return -EINVAL;
++
++	for (i = 0; i < count; i++) {
++		if (fpc1020_cbor_head(p, len, &pos, &major, &key) || major != 0)
++			return -EINVAL;
++		if (fpc1020_cbor_head(p, len, &pos, &major, &val))
++			return -EINVAL;
++		if (major == 2) {
++			if (val > len - pos)
++				return -EINVAL;
++			pos += val;
++		} else if (major != 0) {
++			return -EINVAL;
++		}
++		if (key == 3) {
++			if (major != 0 || found)
++				return -EINVAL;
++			*uid = val;
++			found = true;
++		}
++	}
++
++	return found && pos == len ? 0 : -EINVAL;
++}
++
++static int fpc1020_km_gatekeeper(struct fpc1020 *fpc,
++				 struct fpc1020_gatekeeper *gk)
++{
++	u32 cmd, app_id;
++	void *req, *rsp;
++	int ret, ret2;
++
++	guard(mutex)(&fpc->km_lock);
++
++	if (fpc->rpmb_stuck)
++		return -EIO;
++
++	ret = qcom_scm_qseecom_app_get_id(FPC1020_KM_APP, &app_id);
++	if (ret)
++		return ret;
++
++	fpc->rpmb = rpmb_dev_find_device(NULL, NULL, fpc1020_rpmb_match);
++	if (!fpc->rpmb)
++		return -ENODEV;
++
++	req = qcom_tzmem_alloc(fpc->tzmem, gk->req_len, GFP_KERNEL);
++	rsp = qcom_tzmem_alloc(fpc->tzmem, FPC1020_GK_RSP_MAX, GFP_KERNEL);
++	if (!req || !rsp) {
++		ret = -ENOMEM;
++		goto out;
++	}
++	memcpy(req, gk->req, gk->req_len);
++	memset(rsp, 0, FPC1020_GK_RSP_MAX);
++
++	memset(fpc->rpmb_count, 0, sizeof(fpc->rpmb_count));
++	fpc->rpmb_refused = 0;
++
++	ret = qcom_scm_qseecom_listener_register(&fpc->rpmb_listener);
++	if (ret) {
++		dev_err(fpc->dev, "RPMB listener not registered: %d\n", ret);
++		goto out;
++	}
++
++	ret = qcom_scm_qseecom_app_send(app_id, req, gk->req_len, rsp,
++					FPC1020_GK_RSP_MAX);
++
++	ret2 = qcom_scm_qseecom_listener_unregister(&fpc->rpmb_listener);
++	if (ret2) {
++		dev_err(fpc->dev, "RPMB listener not unregistered: %d\n", ret2);
++		fpc->rpmb_stuck = true;
++	}
++
++	cmd = get_unaligned_le32(gk->req);
++	dev_info(fpc->dev,
++		 "gatekeeper %#x: %d, status %d; RPMB init %u, read %u, write %u, partition %u, refused %u\n",
++		 cmd, ret, ret ? 0 : (s32)get_unaligned_le32(rsp),
++		 fpc->rpmb_count[0], fpc->rpmb_count[1], fpc->rpmb_count[2],
++		 fpc->rpmb_count[3], fpc->rpmb_refused);
++
++	if (!ret)
++		memcpy(gk->rsp, rsp, FPC1020_GK_RSP_MAX);
++out:
++	if (rsp) {
++		memzero_explicit(rsp, FPC1020_GK_RSP_MAX);
++		qcom_tzmem_free(rsp);
++	}
++	if (req) {
++		memzero_explicit(req, gk->req_len);
++		qcom_tzmem_free(req);
++	}
++	rpmb_dev_put(fpc->rpmb);
++	fpc->rpmb = NULL;
++
++	return ret;
++}
++
++static int fpc1020_gatekeeper(struct fpc1020 *fpc, void __user *uarg)
++{
++	struct fpc1020_gatekeeper *gk __free(kfree_sensitive) = NULL;
++	u32 cmd;
++	u64 uid;
++	int ret;
++
++	if (!IS_ENABLED(CONFIG_QCOM_QSEECOM) || !IS_ENABLED(CONFIG_RPMB) ||
++	    !fpc->rpmb_listener.buf)
++		return -EOPNOTSUPP;
++
++	gk = kzalloc_obj(*gk);
++	if (!gk)
++		return -ENOMEM;
++
++	if (copy_from_user(gk, uarg, sizeof(*gk)))
++		return -EFAULT;
++
++	if (gk->req_len <= sizeof(cmd) || gk->req_len > FPC1020_GK_REQ_MAX)
++		return -EINVAL;
++
++	/* enroll, verify, delete_user, for FPC1020_GK_UID only */
++	cmd = get_unaligned_le32(gk->req);
++	if (cmd != FPC1020_GK_ENROLL && cmd != FPC1020_GK_VERIFY &&
++	    cmd != FPC1020_GK_DELETE_USER)
++		return -EPERM;
++	if (fpc1020_gk_uid(gk->req + sizeof(cmd), gk->req_len - sizeof(cmd),
++			   &uid) || uid != FPC1020_GK_UID)
++		return -EPERM;
++
++	ret = fpc1020_km_gatekeeper(fpc, gk);
++	if (ret)
++		return ret;
++
++	if (copy_to_user(uarg, gk, sizeof(*gk)))
++		return -EFAULT;
++
++	return 0;
++}
++
+ static long fpc1020_ioctl(struct file *file, unsigned int cmd,
+ 			  unsigned long arg)
+ {
+@@ -306,6 +738,8 @@ static long fpc1020_ioctl(struct file *file, unsigned int cmd,
+ 		break;
+ 	case FPC1020_IOC_AUTH_KEY:
+ 		return fpc1020_auth_key(fpc, (void __user *)arg);
++	case FPC1020_IOC_GATEKEEPER:
++		return fpc1020_gatekeeper(fpc, (void __user *)arg);
+ 	default:
+ 		return -ENOTTY;
+ 	}
+@@ -327,6 +761,48 @@ static const struct file_operations fpc1020_fops = {
+ 	.llseek = noop_llseek,
+ };
+ 
++static void fpc1020_rpmb_free(void *data)
++{
++	struct fpc1020 *fpc = data;
++
++	/* A buffer TrustZone may still write to is never given back. */
++	if (fpc->rpmb_stuck &&
++	    qcom_scm_qseecom_listener_unregister(&fpc->rpmb_listener)) {
++		dev_err(fpc->dev, "RPMB listener still registered, its buffer kept\n");
++		return;
++	}
++
++	qcom_tzmem_free(fpc->rpmb_listener.buf);
++	qcom_tzmem_pool_free(fpc->rpmb_tzmem);
++}
++
++static int fpc1020_rpmb_setup(struct fpc1020 *fpc)
++{
++	struct qcom_tzmem_pool_config config = {
++		.policy = QCOM_TZMEM_POLICY_STATIC,
++		.initial_size = FPC1020_RPMB_BUF_SIZE,
++	};
++	void *buf;
++
++	fpc->rpmb_tzmem = qcom_tzmem_pool_new(&config);
++	if (IS_ERR(fpc->rpmb_tzmem))
++		return PTR_ERR(fpc->rpmb_tzmem);
++
++	buf = qcom_tzmem_alloc(fpc->rpmb_tzmem, FPC1020_RPMB_BUF_SIZE,
++			       GFP_KERNEL);
++	if (!buf) {
++		qcom_tzmem_pool_free(fpc->rpmb_tzmem);
++		return -ENOMEM;
++	}
++
++	fpc->rpmb_listener.id = FPC1020_RPMB_LISTENER;
++	fpc->rpmb_listener.buf = buf;
++	fpc->rpmb_listener.size = FPC1020_RPMB_BUF_SIZE;
++	fpc->rpmb_listener.handle = fpc1020_rpmb_handle;
++
++	return devm_add_action_or_reset(fpc->dev, fpc1020_rpmb_free, fpc);
++}
++
+ static int fpc1020_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -339,6 +815,7 @@ static int fpc1020_probe(struct platform_device *pdev)
+ 
+ 	fpc->dev = dev;
+ 	mutex_init(&fpc->lock);
++	mutex_init(&fpc->km_lock);
+ 	spin_lock_init(&fpc->irq_lock);
+ 	init_waitqueue_head(&fpc->wait);
+ 
+@@ -350,7 +827,7 @@ static int fpc1020_probe(struct platform_device *pdev)
+ 	if (IS_ENABLED(CONFIG_QCOM_QSEECOM)) {
+ 		struct qcom_tzmem_pool_config config = {
+ 			.policy = QCOM_TZMEM_POLICY_STATIC,
+-			.initial_size = SZ_8K,
++			.initial_size = SZ_16K,
+ 		};
+ 
+ 		if (!qcom_scm_is_available())
+@@ -360,6 +837,13 @@ static int fpc1020_probe(struct platform_device *pdev)
+ 		if (IS_ERR(fpc->tzmem))
+ 			return dev_err_probe(dev, PTR_ERR(fpc->tzmem),
+ 					     "failed to create a TZ memory pool\n");
++
++		if (IS_ENABLED(CONFIG_RPMB)) {
++			ret = fpc1020_rpmb_setup(fpc);
++			if (ret)
++				return dev_err_probe(dev, ret,
++						     "failed to set up the RPMB listener\n");
++		}
+ 	}
+ 
+ 	/* Held in reset until someone opens the device. */
+diff --git a/include/uapi/misc/fpc1020_tee.h b/include/uapi/misc/fpc1020_tee.h
+index 0a083c4276cd..0a01c02089be 100644
+--- a/include/uapi/misc/fpc1020_tee.h
++++ b/include/uapi/misc/fpc1020_tee.h
+@@ -41,4 +41,32 @@ struct fpc1020_auth_key {
+ #define FPC1020_IOC_AUTH_KEY	_IOR(FPC1020_IOC_MAGIC, 0x03, \
+ 				     struct fpc1020_auth_key)
+ 
++/*
++ * Gatekeeper, which signs the hardware auth token that authorises an
++ * enrolment, lives in the same keymaster: FPC1020_IOC_GATEKEEPER sends it
++ * one command and returns its answer. Only enroll, verify and delete_user
++ * pass, and only for the one gatekeeper user id this interface knows,
++ * FPC1020_GK_UID (key 3 of the command's map). req is the command as the
++ * stock gatekeeper HAL builds it, { __le32 command, CBOR map }, req_len
++ * bytes; rsp is keymaster's answer, { __le32 status, __le32 length, CBOR
++ * map }. Gatekeeper keeps its records in RPMB: the driver serves TrustZone's
++ * RPMB listener during the call.
++ */
++#define FPC1020_GK_UID		0x4f440001
++#define FPC1020_GK_ENROLL	0x21001
++#define FPC1020_GK_VERIFY	0x21002
++#define FPC1020_GK_DELETE_USER	0x21003
++#define FPC1020_GK_REQ_MAX	512
++#define FPC1020_GK_RSP_MAX	1024
++
++struct fpc1020_gatekeeper {
++	__u32 req_len;
++	__u32 reserved;
++	__u8 req[FPC1020_GK_REQ_MAX];
++	__u8 rsp[FPC1020_GK_RSP_MAX];
++};
++
++#define FPC1020_IOC_GATEKEEPER	_IOWR(FPC1020_IOC_MAGIC, 0x04, \
++				      struct fpc1020_gatekeeper)
++
+ #endif /* _UAPI_MISC_FPC1020_TEE_H */

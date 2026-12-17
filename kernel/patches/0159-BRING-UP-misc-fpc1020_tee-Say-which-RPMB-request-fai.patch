@@ -1,0 +1,222 @@
+From d94b2c0afb3e01557ffcfa28cfd1a3b5e9e8a39e Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Wed, 16 Dec 2026 23:54:30 +0100
+Subject: [PATCH 159/164] BRING-UP: misc: fpc1020_tee: Say which RPMB request
+ failed
+
+A gatekeeper command's summary line counts the RPMB requests it served,
+but not which of them failed or why: a read that the driver refused
+before it reached the device (a shape it does not accept) left no trace
+at all.
+
+Log every failed read or write with its shape: the sectors, the frames
+per transfer, where the frames are, and the first frame's type,
+address and block count (never its data, MAC or nonce), and count the
+failed requests in the summary. A bring-up knob, root only and off by
+default, rpmb_trace, logs every request that way, with the result
+TrustZone gets for a write.
+
+Assisted-by: Claude:claude-opus-5-5
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/misc/fpc1020_tee.c | 105 ++++++++++++++++++++++++++++++-------
+ 1 file changed, 85 insertions(+), 20 deletions(-)
+
+diff --git a/drivers/misc/fpc1020_tee.c b/drivers/misc/fpc1020_tee.c
+index b694c7d60078..234a2a043ba1 100644
+--- a/drivers/misc/fpc1020_tee.c
++++ b/drivers/misc/fpc1020_tee.c
+@@ -93,6 +93,15 @@ enum {
+ 	FPC1020_RPMB_PARTITION,
+ };
+ 
++/*
++ * Bring-up knob, root only, off by default: rpmb_trace logs every RPMB
++ * request's shape (command, sectors, frame type, address, block count,
++ * result; never a frame).
++ */
++static bool rpmb_trace;
++module_param(rpmb_trace, bool, 0600);
++MODULE_PARM_DESC(rpmb_trace, "Log the shape of every RPMB listener request");
++
+ struct fpc1020 {
+ 	struct device *dev;
+ 	struct miscdevice misc;
+@@ -109,6 +118,7 @@ struct fpc1020 {
+ 	bool rpmb_stuck; /* TrustZone did not let the listener go */
+ 	unsigned int rpmb_count[4]; /* requests per type in a command */
+ 	unsigned int rpmb_refused;
++	unsigned int rpmb_failed;
+ 
+ 	struct mutex lock; /* the opener, power and reset */
+ 	bool opened;
+@@ -362,6 +372,55 @@ static bool fpc1020_rpmb_frame_failed(const u8 *frame)
+ 	return get_unaligned_be16(frame + FPC1020_RPMB_FRAME - 4) & 0x7f;
+ }
+ 
++/* A request's first frame, for the log: never its data, MAC or nonce. */
++struct fpc1020_rpmb_shape {
++	u16 type;
++	u16 address;
++	u16 blocks;
++};
++
++static void fpc1020_rpmb_shape(const u8 *buf, u32 off,
++			       struct fpc1020_rpmb_shape *sh)
++{
++	const u8 *frame = buf + off;
++
++	memset(sh, 0, sizeof(*sh));
++	if (off < FPC1020_RPMB_HDR ||
++	    off > FPC1020_RPMB_BUF_SIZE - FPC1020_RPMB_FRAME)
++		return;
++
++	sh->type = fpc1020_rpmb_frame_type(frame);
++	sh->address = get_unaligned_be16(frame + FPC1020_RPMB_FRAME - 8);
++	sh->blocks = get_unaligned_be16(frame + FPC1020_RPMB_FRAME - 6);
++}
++
++/* A failed request always, every request with rpmb_trace. */
++static void fpc1020_rpmb_log(struct fpc1020 *fpc, const char *what,
++			     u32 sectors, u32 per, u32 off,
++			     const struct fpc1020_rpmb_shape *sh, int ret,
++			     int result)
++{
++	if (ret)
++		dev_warn(fpc->dev,
++			 "RPMB %s failed: %u sectors, %u per transfer, frames at %#x (type %#06x, address %u, blocks %u): %d\n",
++			 what, sectors, per, off, sh->type, sh->address,
++			 sh->blocks, ret);
++	else if (rpmb_trace)
++		dev_info(fpc->dev,
++			 "RPMB %s: %u sectors, %u per transfer, frames at %#x (type %#06x, address %u, blocks %u): result %#x\n",
++			 what, sectors, per, off, sh->type, sh->address,
++			 sh->blocks, result);
++}
++
++/* The answer to a read or a write: { cmd, status, length, offset, version } */
++static void fpc1020_rpmb_answer(u8 *buf, int ret, u32 len, u32 version)
++{
++	fpc1020_rpmb_put(buf, 4, ret ? FPC1020_RPMB_FAIL : 0);
++	fpc1020_rpmb_put(buf, 8, ret ? 0 : len);
++	fpc1020_rpmb_put(buf, 12, FPC1020_RPMB_HDR);
++	fpc1020_rpmb_put(buf, 16, version);
++}
++
+ /* Frames per transfer: the device's reliable write count, if they fit. */
+ static u32 fpc1020_rpmb_per(struct fpc1020 *fpc)
+ {
+@@ -415,10 +474,12 @@ static void fpc1020_rpmb_read(struct fpc1020 *fpc, u8 *buf)
+ 	u32 off = fpc1020_rpmb_get(buf, 12);
+ 	u32 version = fpc1020_rpmb_get(buf, 16);
+ 	u32 per = fpc1020_rpmb_get(buf, 20);
++	struct fpc1020_rpmb_shape sh;
+ 	u32 trans, left, n, i;
+-	u8 *req, *rsp;
++	u8 *req = NULL, *rsp = NULL;
+ 	int ret = -EINVAL;
+ 
++	fpc1020_rpmb_shape(buf, off, &sh);
+ 	if (!per || per > fpc1020_rpmb_per(fpc))
+ 		per = fpc1020_rpmb_per(fpc);
+ 	trans = DIV_ROUND_UP(sectors, per);
+@@ -432,7 +493,7 @@ static void fpc1020_rpmb_read(struct fpc1020 *fpc, u8 *buf)
+ 	req = kmemdup(buf + off, trans * FPC1020_RPMB_FRAME, GFP_KERNEL);
+ 	rsp = kmalloc_array(per, FPC1020_RPMB_FRAME, GFP_KERNEL);
+ 	if (!req || !rsp)
+-		goto free;
++		goto out;
+ 
+ 	for (i = 0, left = sectors; i < trans; i++, left -= n) {
+ 		n = min(left, per);
+@@ -445,14 +506,13 @@ static void fpc1020_rpmb_read(struct fpc1020 *fpc, u8 *buf)
+ 		       (sectors - left) * FPC1020_RPMB_FRAME, rsp,
+ 		       n * FPC1020_RPMB_FRAME);
+ 	}
+-free:
++out:
+ 	kfree(rsp);
+ 	kfree(req);
+-out:
+-	fpc1020_rpmb_put(buf, 4, ret ? FPC1020_RPMB_FAIL : 0);
+-	fpc1020_rpmb_put(buf, 8, ret ? 0 : sectors * FPC1020_RPMB_FRAME);
+-	fpc1020_rpmb_put(buf, 12, FPC1020_RPMB_HDR);
+-	fpc1020_rpmb_put(buf, 16, version);
++	if (ret)
++		fpc->rpmb_failed++;
++	fpc1020_rpmb_log(fpc, "read", sectors, per, off, &sh, ret, 0);
++	fpc1020_rpmb_answer(buf, ret, sectors * FPC1020_RPMB_FRAME, version);
+ }
+ 
+ static void fpc1020_rpmb_write(struct fpc1020 *fpc, u8 *buf)
+@@ -461,10 +521,12 @@ static void fpc1020_rpmb_write(struct fpc1020 *fpc, u8 *buf)
+ 	u32 off = fpc1020_rpmb_get(buf, 12);
+ 	u32 version = fpc1020_rpmb_get(buf, 16);
+ 	u32 per = fpc1020_rpmb_get(buf, 20);
+-	u8 *req, *result;
+-	int ret = -EINVAL;
++	struct fpc1020_rpmb_shape sh;
++	u8 *req = NULL, *result = NULL;
++	int ret = -EINVAL, res = -1;
+ 	u32 i;
+ 
++	fpc1020_rpmb_shape(buf, off, &sh);
+ 	if (!per || per > fpc1020_rpmb_per(fpc) || !sectors ||
+ 	    sectors % per ||
+ 	    !fpc1020_rpmb_frames_ok(fpc, buf, off, sectors, RPMB_WRITE_DATA,
+@@ -475,7 +537,7 @@ static void fpc1020_rpmb_write(struct fpc1020 *fpc, u8 *buf)
+ 	req = kmemdup(buf + off, sectors * FPC1020_RPMB_FRAME, GFP_KERNEL);
+ 	result = kzalloc(FPC1020_RPMB_FRAME, GFP_KERNEL);
+ 	if (!req || !result)
+-		goto free;
++		goto out;
+ 
+ 	/* Each transfer, then its result; the first failed one ends it. */
+ 	for (i = 0; i < sectors / per; i++) {
+@@ -486,16 +548,18 @@ static void fpc1020_rpmb_write(struct fpc1020 *fpc, u8 *buf)
+ 		if (ret || fpc1020_rpmb_frame_failed(result))
+ 			break;
+ 	}
+-	if (!ret)
++	if (!ret) {
++		/* TrustZone reads the result itself: a failed one is its call. */
++		res = get_unaligned_be16(result + FPC1020_RPMB_FRAME - 4);
+ 		memcpy(buf + FPC1020_RPMB_HDR, result, FPC1020_RPMB_FRAME);
+-free:
++	}
++out:
+ 	kfree(result);
+ 	kfree(req);
+-out:
+-	fpc1020_rpmb_put(buf, 4, ret ? FPC1020_RPMB_FAIL : 0);
+-	fpc1020_rpmb_put(buf, 8, ret ? 0 : FPC1020_RPMB_FRAME);
+-	fpc1020_rpmb_put(buf, 12, FPC1020_RPMB_HDR);
+-	fpc1020_rpmb_put(buf, 16, version);
++	if (ret)
++		fpc->rpmb_failed++;
++	fpc1020_rpmb_log(fpc, "write", sectors, per, off, &sh, ret, res);
++	fpc1020_rpmb_answer(buf, ret, FPC1020_RPMB_FRAME, version);
+ }
+ 
+ /* Called by qcom_scm with a request from TrustZone in the buffer. */
+@@ -641,6 +705,7 @@ static int fpc1020_km_gatekeeper(struct fpc1020 *fpc,
+ 
+ 	memset(fpc->rpmb_count, 0, sizeof(fpc->rpmb_count));
+ 	fpc->rpmb_refused = 0;
++	fpc->rpmb_failed = 0;
+ 
+ 	ret = qcom_scm_qseecom_listener_register(&fpc->rpmb_listener);
+ 	if (ret) {
+@@ -659,10 +724,10 @@ static int fpc1020_km_gatekeeper(struct fpc1020 *fpc,
+ 
+ 	cmd = get_unaligned_le32(gk->req);
+ 	dev_info(fpc->dev,
+-		 "gatekeeper %#x: %d, status %d; RPMB init %u, read %u, write %u, partition %u, refused %u\n",
++		 "gatekeeper %#x: %d, status %d; RPMB init %u, read %u, write %u, partition %u, refused %u, failed %u\n",
+ 		 cmd, ret, ret ? 0 : (s32)get_unaligned_le32(rsp),
+ 		 fpc->rpmb_count[0], fpc->rpmb_count[1], fpc->rpmb_count[2],
+-		 fpc->rpmb_count[3], fpc->rpmb_refused);
++		 fpc->rpmb_count[3], fpc->rpmb_refused, fpc->rpmb_failed);
+ 
+ 	if (!ret)
+ 		memcpy(gk->rsp, rsp, FPC1020_GK_RSP_MAX);
