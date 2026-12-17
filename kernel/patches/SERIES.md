@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 149 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 164 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -36,14 +36,41 @@ patches (class 3) are byte for byte as taken (`0138` is a cherry-pick from
 linux-next). `0135` and `0136` still carry
 `Co-Authored-By:` (the others: `Assisted-by: Claude:claude-opus-5-5`): to be
 changed before they are sent, not in the tree (the release string names the
-commit).
+commit). `0150`-`0152` (2026-12-16, branch `duo2-fp`, not promoted) are the
+fingerprint reader's host side: the `fpc1020_tee` bring-up driver (power,
+reset and interrupt of the sensor, whose SPI bus is TrustZone's, and the
+auth-token key from keymaster64 through qcom_scm's legacy QSEECOM calls) and
+its DT node (fingerprint/README.md). `0153`-`0156` (2026-12-16, same branch,
+tried as `7.3.4-duo2-gbc194a099`, not promoted) take gatekeeper's enrolment
+token: the EFI stub has the WOA UEFI release its TrustZone listeners
+(`efi=qcom_release_listeners`), qcom_scm serves QSEECOM listener requests,
+ufs-rpmb's region devices register again, and `fpc1020_tee` passes gatekeeper
+commands for one uid to keymaster64 while it serves TrustZone's RPMB listener
+(with `CONFIG_RPMB=y`). `0157`-`0160` (2026-12-16, same branch, tried as
+`7.3.4-duo2-g82b9c7ffe`, not promoted) fix the failed enrolment of that day:
+the first RPMB command of every boot met the UFS device's power-on unit
+attention and failed, which keymaster64 does not survive on its first read of
+gatekeeper's records (ufs-rpmb now sends the command again, `fpc1020_tee` sends
+a failed read transfer again), and add the logging that showed it. The fault
+injection tried with them (`inject_rpmb_failures`, `inject_rpmb_abort`) is not
+in the series: it stays on the branch `duo2-fp-inject-backup` (`82b9c7ffe`), and
+`0159`-`0160` (`7.3.4-duo2-g7a5418847`, the release kernel's fingerprint
+patches) carry only the logging and the read retry. `0161`-`0164`
+(2026-12-17, same branch, not promoted) are the first review's: gatekeeper
+maps are read as canonical CBOR with each command's keys only, nothing is
+sent to keymaster64 while TrustZone's RPMB listener cannot be registered (the
+auth-token key call included), a listener TrustZone keeps is kept apart from
+an unbound device, and an RPMB read with no reliable write count is refused.
+The NFC branch also
+numbers patches from `0150`: the two series are renumbered when they are
+merged.
 
 ## Classes
 
 | Class | Meaning | Patches |
 | --- | --- | --- |
-| 1 | Upstreamable driver, binding or DT change (as it is, or after the work in the notes) | 91 |
-| 2 | `BRING-UP:` device-local workaround, diagnostic or vendor code; not for upstream as it is (every such subject starts with `BRING-UP:`) | 36 |
+| 1 | Upstreamable driver, binding or DT change (as it is, or after the work in the notes) | 93 |
+| 2 | `BRING-UP:` device-local workaround, diagnostic or vendor code; not for upstream as it is (every such subject starts with `BRING-UP:`) | 45 |
 | 3 | Backport or cherry-pick of someone else's posted or out-of-tree work | 22 |
 
 The **Upstream** column says what to do with it:
@@ -76,6 +103,7 @@ The smallest, clearest fixes to upstream code, each standing alone:
 14. `0127` drm/msm/dsi/phy: Unprepare the interface clock across system sleep
 15. `0139`, `0140` media: iris: the HFI Gen1 error-state fixes
 16. `0141`, `0144` usb: dwc3: the qcom glue fixes (reset after remove, the VBUS override)
+17. `0155`, `0157` scsi: ufs: core: the ufs-rpmb fixes (the bus nobody registers, the unit attention)
 
 Then the RFCs that change behaviour for other boards too: `0020` and `0117`
 (PCI: qcom), `0112` (drm/msm command-mode enable), the qrtr wakeup set
@@ -117,8 +145,8 @@ charger). The video drafts `0006` and `0009` are applied now, as `0138` and
   `qcom,sm8350-cci`, `qcom,sm8350-sndcard`, `qcom,sm8350-lpass-wsa-macro`,
   `qcom,sm8350-lpass-va-macro`, `qcom,sm8350-lpassaudiocc`,
   `qcom,pm8350b-haptics` (on top of the haptics series), the q6voice ones
-  (`qcom,q6mvm`, `qcom,q6cvs`, `qcom,q6cvp`, `qcom,q6voice-dais`) and the
-  vendor `hid-over-spi`. Binding changes made inside DT patches (`0060`,
+  (`qcom,q6mvm`, `qcom,q6cvs`, `qcom,q6cvp`, `qcom,q6voice-dais`), the
+  vendor `hid-over-spi` and `fpc,fpc1020` (and the `fpc` vendor prefix). Binding changes made inside DT patches (`0060`,
   `0062`, `0068`, ...) go into patches of their own.
 - **MAINTAINERS** entries for the new drivers (elgin panel, imx48x,
   camcc-sm8350, smp2p-sleepstate).
@@ -308,3 +336,18 @@ What is left, and why:
 | 0147 | 1 | usb: dwc3: qcom | Power the controller down while the role switch reports no partner | first | after 0144; RFC to linux-usb (changes runtime PM for every dwc3-qcom behind a role switch) |
 | 0148 | 1 | wifi: ath11k | recover when the firmware stops answering WMI commands | first | three WMI timeouts in a row queue the reset work a crash does; seen once after ~19 h up (frames -ENOMEM, WMI credits never back, no RDDM) |
 | 0149 | 1 | arm64: dts: qcom: sm8350-microsoft-surface-duo2 | Limit the WLAN link to Gen2 | series | board DT series; cnss2 keeps this link at Gen2; at Gen3: CmpltTO / RxErr, then firmware crashes, once a failed recovery and a wedged system |
+| 0150 | 2 | misc | Add a driver for TEE-driven FPC1020 fingerprint sensors (`fpc1020_tee`, /dev/fpc1020) | no | the fingerprint reader's host side: supply, reset (FPC's timing), interrupt count by read/poll, a wake source while open; the user interface and the binding would need agreeing first |
+| 0151 | 2 | misc: fpc1020_tee | Hand out the auth-token key from keymaster64 | no | the one request the stock HAL sends keymaster64 (KEYMASTER_GET_AUTH_TOKEN_KEY, fingerprint) over qcom_scm's exported QSEECOM calls, without the qcom_qseecom device (uefisecapp stays unbound) |
+| 0152 | 2 | arm64: dts: qcom: sm8350-microsoft-surface-duo2 | Add the fingerprint sensor | no | reset gpio9, IRQ gpio27, S10B, as the stock DT; `fpc,fpc1020` has no binding |
+| 0153 | 2 | efi/libstub | Let Qualcomm firmware release its TrustZone listeners (`efi=qcom_release_listeners`) | rework | signals the event group c1e2200d-ef9d-448b-b646-cd6e5d2783e9 before the final memory map: Qualcomm's DXE core signals it in ExitBootServices, the WOA UEFI's Project Mu core never does, so the UFS driver's RPMB (0x2000) and GPT (0x2001) listeners stayed registered on freed boot services memory. Upstream would want it as a firmware quirk (DMI / a config table), not an option |
+| 0154 | 2 | firmware: qcom: scm | Serve QSEECOM listener requests | rework | register / unregister a kernel listener (SMC 0x32000206 / 0x32000202) and serve INCOMPLETE answers in qcom_scm_qseecom_call() (response 0x32000203), as the UEFI's ScmDxe does; blocked calls still only warned about. Upstream: an API review with the qseecom maintainers |
+| 0155 | 1 | scsi: ufs: core | Don't put the RPMB devices on a bus nobody registers | first | with CONFIG_RPMB=y, 7.3.4's ufs-rpmb fails "cannot add device 'ufs_rpmb0' to unregistered bus 'ufs_rpmb'" and no region reaches the RPMB subsystem |
+| 0156 | 2 | misc: fpc1020_tee | Pass gatekeeper commands for one user to keymaster64 | no | FPC1020_IOC_GATEKEEPER: enroll / verify / delete_user for uid 0x4f440001 only, the RPMB listener (0x2000) registered for the call and served through the RPMB subsystem's UFS region 0 (counter reads, authenticated reads and writes only) |
+| 0157 | 1 | scsi: ufs: core: rpmb | Send a command again after a unit attention | first | the first SECURITY PROTOCOL command after a reset or power cycle met CHECK CONDITION, UNIT ATTENTION (asc 0x29, ascq 0x01: power on) and failed, every boot; sent again up to three times as Android's librpmb does, other sense data logged |
+| 0158 | 2 | firmware: qcom: scm | Say why a QSEECOM call failed | no | after 0154: the secure world's own error code of a failed QSEECOM call (lost in the errno), the failed listener request and the refused response logged; `qcom_scm.qseecom_trace` (root, off) logs every call and its answer |
+| 0159 | 2 | misc: fpc1020_tee | Say which RPMB request failed | no | after 0156: every failed RPMB read or write logged by its shape (never a frame), counted in the gatekeeper summary; `rpmb_trace` (root, off) logs every request |
+| 0160 | 2 | misc: fpc1020_tee | Send a failed RPMB read transfer again | no | after 0159: up to three tries per read transfer, as librpmb; writes are retried by TrustZone itself (it reads the counter again) |
+| 0161 | 2 | misc: fpc1020_tee | Read gatekeeper maps as canonical CBOR only | no | after 0156: shortest-form heads, keys ascending and below 24, only the command's own keys with their types, nothing after the map, a uid within 32 bits, the reserved field 0; anything else -EINVAL before TrustZone sees it |
+| 0162 | 2 | misc: fpc1020_tee | Keep a stuck RPMB listener apart from the device | no | after 0156: the listener (and its buffer) is allocated on its own; if TrustZone refuses to unregister it, it and the module stay, and its handler fails once the device is gone instead of using freed memory |
+| 0163 | 2 | misc: fpc1020_tee | Send keymaster64 nothing while the RPMB listener is taken | no | after 0162: one send path for the auth-token key and gatekeeper that registers the RPMB listener (0x2000) first and sends nothing when it is taken (a boot without `efi=qcom_release_listeners`) or stuck |
+| 0164 | 2 | misc: fpc1020_tee | Refuse RPMB reads without a reliable write count | no | after 0159: a region that reports no reliable write count (0) refuses the read instead of dividing by it |

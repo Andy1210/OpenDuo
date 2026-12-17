@@ -1,0 +1,46 @@
+From cb750f26150ccb7a2dfc35fa35b5af43e7770f75 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Wed, 16 Dec 2026 18:05:29 +0100
+Subject: [PATCH 155/164] scsi: ufs: core: Don't put the RPMB devices on a bus
+ nobody registers
+
+ufs_rpmb_probe() puts each RPMB region's device on ufs_rpmb_bus_type,
+which is never registered, so device_register() fails and no region
+reaches the RPMB subsystem:
+
+  bus_add_device: cannot add device 'ufs_rpmb0' to unregistered bus 'ufs_rpmb'
+  ufshcd-qcom 1d84000.ufshc: Failed to register UFS RPMB device 0
+
+No driver binds to these devices: they only parent the RPMB class
+devices and carry the region for route_frames(). Drop the bus type.
+
+Seen with CONFIG_RPMB=y on the Surface Duo 2 (UFS 3.1, one RPMB region).
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/ufs/core/ufs-rpmb.c | 5 -----
+ 1 file changed, 5 deletions(-)
+
+diff --git a/drivers/ufs/core/ufs-rpmb.c b/drivers/ufs/core/ufs-rpmb.c
+index aa925cbb07e8..eb50daada21e 100644
+--- a/drivers/ufs/core/ufs-rpmb.c
++++ b/drivers/ufs/core/ufs-rpmb.c
+@@ -24,10 +24,6 @@
+ #define UFS_RPMB_SEC_PROTOCOL		0xEC	/* JEDEC UFS application */
+ #define UFS_RPMB_SEC_PROTOCOL_ID	0x01	/* JEDEC UFS RPMB protocol ID, CDB byte3 */
+ 
+-static const struct bus_type ufs_rpmb_bus_type = {
+-	.name = "ufs_rpmb",
+-};
+-
+ /* UFS RPMB device structure */
+ struct ufs_rpmb_dev {
+ 	u8 region_id;
+@@ -175,7 +171,6 @@ int ufs_rpmb_probe(struct ufs_hba *hba)
+ 
+ 		ufs_rpmb->hba = hba;
+ 		ufs_rpmb->dev.parent = &hba->ufs_rpmb_wlun->sdev_gendev;
+-		ufs_rpmb->dev.bus = &ufs_rpmb_bus_type;
+ 		ufs_rpmb->dev.release = ufs_rpmb_device_release;
+ 		dev_set_name(&ufs_rpmb->dev, "ufs_rpmb%d", region);
+ 

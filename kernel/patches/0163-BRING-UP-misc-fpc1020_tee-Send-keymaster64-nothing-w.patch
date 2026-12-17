@@ -1,0 +1,206 @@
+From d8b12e6bb9f8c0ec07a976fecd507919a6aa15d1 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Thu, 17 Dec 2026 01:02:38 +0100
+Subject: [PATCH 163/164] BRING-UP: misc: fpc1020_tee: Send keymaster64 nothing
+ while the RPMB listener is taken
+
+Without efi=qcom_release_listeners the WOA UEFI's own RPMB listener
+(0x2000) stays registered in TrustZone, its buffer in memory Linux has
+reused. Gatekeeper commands failed cleanly then (the registration is
+refused), but the auth-token key request went out without a listener:
+had keymaster64 needed RPMB for it, TrustZone would have written the
+request into those pages, and a failed first RPMB read of a boot is
+known to leave keymaster64 dead until the next one.
+
+Send every keymaster64 request through one function that registers the
+RPMB listener around it, the auth-token key's too, so an RPMB need is
+served there as well. When TrustZone refuses the listener as taken,
+nothing is sent and the log names the missing option.
+
+Tested on the Surface Duo 2 with the option: the auth-token key at every
+open and gatekeeper's verify work as before. A boot without the option
+was not tried.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/misc/fpc1020_tee.c | 102 +++++++++++++++++++++++++------------
+ 1 file changed, 69 insertions(+), 33 deletions(-)
+
+diff --git a/drivers/misc/fpc1020_tee.c b/drivers/misc/fpc1020_tee.c
+index 51ff2e501f2c..5a0b26aba9a7 100644
+--- a/drivers/misc/fpc1020_tee.c
++++ b/drivers/misc/fpc1020_tee.c
+@@ -64,7 +64,8 @@
+  * RPMB subsystem's UFS device, region 0). It passes write counter reads,
+  * authenticated reads and authenticated writes; key programming and
+  * anything else is refused. The listener is registered only while a
+- * gatekeeper command runs.
++ * keymaster64 command runs (fpc1020_km_send()), and nothing is sent while
++ * TrustZone refuses it the service.
+  *
+  * The protocol, little-endian words in the shared buffer, the request
+  * overwritten by the answer:
+@@ -289,17 +290,16 @@ static __poll_t fpc1020_poll(struct file *file, poll_table *wait)
+ 	return READ_ONCE(fpc->irq_count) ? EPOLLIN | EPOLLRDNORM : 0;
+ }
+ 
++static int fpc1020_km_send(struct fpc1020 *fpc, void *req, size_t req_size,
++			   void *rsp, size_t rsp_size);
++
+ static int fpc1020_km_auth_key(struct fpc1020 *fpc,
+ 			       struct fpc1020_auth_key *key)
+ {
+ 	__le32 *req, *rsp;
+-	u32 app_id, off, len;
++	u32 off, len;
+ 	int ret;
+ 
+-	ret = qcom_scm_qseecom_app_get_id(FPC1020_KM_APP, &app_id);
+-	if (ret)
+-		return ret;
+-
+ 	req = qcom_tzmem_alloc(fpc->tzmem, FPC1020_KM_REQ_SIZE, GFP_KERNEL);
+ 	if (!req)
+ 		return -ENOMEM;
+@@ -315,8 +315,15 @@ static int fpc1020_km_auth_key(struct fpc1020 *fpc,
+ 	req[0] = cpu_to_le32(FPC1020_KM_GET_AUTH_TOKEN_KEY);
+ 	req[1] = cpu_to_le32(FPC1020_KM_AUTH_FINGERPRINT);
+ 
+-	ret = qcom_scm_qseecom_app_send(app_id, req, FPC1020_KM_REQ_SIZE,
+-					rsp, FPC1020_KM_RSP_SIZE);
++	ret = fpc1020_km_send(fpc, req, FPC1020_KM_REQ_SIZE, rsp,
++			      FPC1020_KM_RSP_SIZE);
++	if (fpc->rpmb_count[0] + fpc->rpmb_count[1] + fpc->rpmb_count[2] +
++	    fpc->rpmb_count[3] + fpc->rpmb_refused)
++		dev_info(fpc->dev,
++			 "auth-token key: %d; RPMB init %u, read %u, write %u, partition %u, refused %u, failed %u\n",
++			 ret, fpc->rpmb_count[0], fpc->rpmb_count[1],
++			 fpc->rpmb_count[2], fpc->rpmb_count[3],
++			 fpc->rpmb_refused, fpc->rpmb_failed);
+ 	if (ret)
+ 		goto out;
+ 
+@@ -347,7 +354,8 @@ static int fpc1020_auth_key(struct fpc1020 *fpc, void __user *uarg)
+ 	struct fpc1020_auth_key *key __free(kfree_sensitive) = NULL;
+ 	int ret;
+ 
+-	if (!IS_ENABLED(CONFIG_QCOM_QSEECOM) || !fpc->tzmem)
++	if (!IS_ENABLED(CONFIG_QCOM_QSEECOM) || !IS_ENABLED(CONFIG_RPMB) ||
++	    !fpc->tzmem || !fpc->rpmb_listener)
+ 		return -EOPNOTSUPP;
+ 
+ 	key = kzalloc_obj(*key);
+@@ -742,16 +750,28 @@ static int fpc1020_gk_uid(u32 cmd, const u8 *p, size_t len, u64 *uid)
+ 	return found && pos == len && *uid <= U32_MAX ? 0 : -EINVAL;
+ }
+ 
+-static int fpc1020_km_gatekeeper(struct fpc1020 *fpc,
+-				 struct fpc1020_gatekeeper *gk)
++/*
++ * One request to keymaster64, with TrustZone's RPMB listener registered
++ * around it: gatekeeper keeps its records in RPMB, and any other command may
++ * need RPMB too. While the boot firmware still holds the listener (a kernel
++ * started without efi=qcom_release_listeners on firmware that needs it),
++ * TrustZone would write keymaster64's RPMB requests into memory the
++ * firmware no longer owns, so nothing is sent then.
++ */
++static int fpc1020_km_send(struct fpc1020 *fpc, void *req, size_t req_size,
++			   void *rsp, size_t rsp_size)
+ {
+-	u32 cmd, app_id;
+-	void *req, *rsp;
++	struct fpc1020_rpmb_listener *rl = fpc->rpmb_listener;
++	u32 app_id;
+ 	int ret, ret2;
+ 
+-	guard(mutex)(&fpc->km_lock);
++	lockdep_assert_held(&fpc->km_lock);
++
++	memset(fpc->rpmb_count, 0, sizeof(fpc->rpmb_count));
++	fpc->rpmb_refused = 0;
++	fpc->rpmb_failed = 0;
+ 
+-	if (fpc->rpmb_listener->stuck)
++	if (rl->stuck)
+ 		return -EIO;
+ 
+ 	ret = qcom_scm_qseecom_app_get_id(FPC1020_KM_APP, &app_id);
+@@ -762,35 +782,53 @@ static int fpc1020_km_gatekeeper(struct fpc1020 *fpc,
+ 	if (!fpc->rpmb)
+ 		return -ENODEV;
+ 
+-	req = qcom_tzmem_alloc(fpc->tzmem, gk->req_len, GFP_KERNEL);
+-	rsp = qcom_tzmem_alloc(fpc->tzmem, FPC1020_GK_RSP_MAX, GFP_KERNEL);
+-	if (!req || !rsp) {
+-		ret = -ENOMEM;
++	ret = qcom_scm_qseecom_listener_register(&rl->l);
++	if (ret == -EBUSY) {
++		dev_err_ratelimited(fpc->dev,
++				    "RPMB listener %#x is taken (boot with efi=qcom_release_listeners): nothing sent to keymaster64\n",
++				    rl->l.id);
+ 		goto out;
+ 	}
+-	memcpy(req, gk->req, gk->req_len);
+-	memset(rsp, 0, FPC1020_GK_RSP_MAX);
+-
+-	memset(fpc->rpmb_count, 0, sizeof(fpc->rpmb_count));
+-	fpc->rpmb_refused = 0;
+-	fpc->rpmb_failed = 0;
+-
+-	ret = qcom_scm_qseecom_listener_register(&fpc->rpmb_listener->l);
+ 	if (ret) {
+ 		dev_err(fpc->dev, "RPMB listener not registered: %d\n", ret);
+ 		goto out;
+ 	}
+ 
+-	ret = qcom_scm_qseecom_app_send(app_id, req, gk->req_len, rsp,
+-					FPC1020_GK_RSP_MAX);
++	ret = qcom_scm_qseecom_app_send(app_id, req, req_size, rsp, rsp_size);
+ 
+-	ret2 = qcom_scm_qseecom_listener_unregister(&fpc->rpmb_listener->l);
++	ret2 = qcom_scm_qseecom_listener_unregister(&rl->l);
+ 	if (ret2) {
+ 		dev_err(fpc->dev, "RPMB listener not unregistered: %d\n", ret2);
+ 		/* TrustZone may call it after this module is gone: keep it. */
+-		fpc->rpmb_listener->stuck = true;
++		rl->stuck = true;
+ 		__module_get(THIS_MODULE);
+ 	}
++out:
++	rpmb_dev_put(fpc->rpmb);
++	fpc->rpmb = NULL;
++
++	return ret;
++}
++
++static int fpc1020_km_gatekeeper(struct fpc1020 *fpc,
++				 struct fpc1020_gatekeeper *gk)
++{
++	void *req, *rsp;
++	u32 cmd;
++	int ret;
++
++	guard(mutex)(&fpc->km_lock);
++
++	req = qcom_tzmem_alloc(fpc->tzmem, gk->req_len, GFP_KERNEL);
++	rsp = qcom_tzmem_alloc(fpc->tzmem, FPC1020_GK_RSP_MAX, GFP_KERNEL);
++	if (!req || !rsp) {
++		ret = -ENOMEM;
++		goto out;
++	}
++	memcpy(req, gk->req, gk->req_len);
++	memset(rsp, 0, FPC1020_GK_RSP_MAX);
++
++	ret = fpc1020_km_send(fpc, req, gk->req_len, rsp, FPC1020_GK_RSP_MAX);
+ 
+ 	cmd = get_unaligned_le32(gk->req);
+ 	dev_info(fpc->dev,
+@@ -810,8 +848,6 @@ static int fpc1020_km_gatekeeper(struct fpc1020 *fpc,
+ 		memzero_explicit(req, gk->req_len);
+ 		qcom_tzmem_free(req);
+ 	}
+-	rpmb_dev_put(fpc->rpmb);
+-	fpc->rpmb = NULL;
+ 
+ 	return ret;
+ }

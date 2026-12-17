@@ -1,0 +1,328 @@
+From a985c83745e24521c723728c540a49299eb958ea Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Wed, 16 Dec 2026 18:00:23 +0100
+Subject: [PATCH 154/164] BRING-UP: firmware: qcom: scm: Serve QSEECOM listener
+ requests
+
+A QSEECOM application that needs a service of the normal world, such as
+RPMB access for keymaster's records, gets it through a listener: the
+client registers a buffer for the listener's id, TrustZone writes the
+request into it and returns INCOMPLETE with the id in the response
+data, and the call goes on once the client has written the answer and
+sent the listener response. qcom_scm only warns about INCOMPLETE so far
+and leaves the application waiting.
+
+Keep a list of listeners that kernel drivers register
+(qcom_scm_qseecom_listener_register(), with SMC 0x32000206 as
+Qualcomm's UEFI and Android's qseecom driver do) and serve their
+requests in qcom_scm_qseecom_call(), holding the QSEECOM call lock until
+the call completes: the handler writes the answer into the buffer and
+the response (0x32000203) carries its status. A request for an id that
+is not registered here gets a failed response, so that the application
+does not stay suspended. Blocked calls are still only warned about.
+
+Tested on the Surface Duo 2: keymaster64's gatekeeper enroll, verify and
+delete_user, with fpc1020_tee's RPMB listener serving the reads and
+writes TrustZone asked for.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/firmware/qcom/qcom_scm.c       | 177 +++++++++++++++++++++++--
+ include/linux/firmware/qcom/qcom_scm.h |  31 +++++
+ 2 files changed, 198 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index 3eaa4c9ccf3c..9bb117080f64 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -111,6 +111,7 @@ enum qcom_scm_qseecom_tz_owner {
+ enum qcom_scm_qseecom_tz_svc {
+ 	QSEECOM_TZ_SVC_APP_ID_PLACEHOLDER	= 0,
+ 	QSEECOM_TZ_SVC_APP_MGR			= 1,
++	QSEECOM_TZ_SVC_LISTENER			= 2,
+ 	QSEECOM_TZ_SVC_INFO			= 6,
+ };
+ 
+@@ -123,6 +124,15 @@ enum qcom_scm_qseecom_tz_cmd_info {
+ 	QSEECOM_TZ_CMD_INFO_VERSION		= 3,
+ };
+ 
++enum qcom_scm_qseecom_tz_cmd_listener {
++	QSEECOM_TZ_CMD_LISTENER_UNREGISTER	= 2,
++	QSEECOM_TZ_CMD_LISTENER_RESPONSE	= 3,
++	QSEECOM_TZ_CMD_LISTENER_REGISTER	= 6,
++};
++
++/* The status a listener response gives TrustZone when serving failed. */
++#define QSEECOM_LISTENER_FAILURE		0xFFFFFFFF
++
+ #define RSCTABLE_BUFFER_NOT_SUFFICIENT		20
+ 
+ #define QSEECOM_MAX_APP_NAME_SIZE		64
+@@ -2081,8 +2091,9 @@ static int qcom_scm_find_dload_address(struct device *dev, u64 *addr)
+ 
+ #ifdef CONFIG_QCOM_QSEECOM
+ 
+-/* Lock for QSEECOM SCM call executions */
++/* Lock for QSEECOM SCM call executions and the listener list */
+ static DEFINE_MUTEX(qcom_scm_qseecom_call_lock);
++static LIST_HEAD(qcom_scm_qseecom_listeners);
+ 
+ static int __qcom_scm_qseecom_call(const struct qcom_scm_desc *desc,
+ 				   struct qcom_scm_qseecom_resp *res)
+@@ -2108,13 +2119,69 @@ static int __qcom_scm_qseecom_call(const struct qcom_scm_desc *desc,
+ 	return 0;
+ }
+ 
++static struct qcom_scm_qseecom_listener *qcom_scm_qseecom_listener_find(u64 id)
++{
++	struct qcom_scm_qseecom_listener *listener;
++
++	lockdep_assert_held(&qcom_scm_qseecom_call_lock);
++
++	list_for_each_entry(listener, &qcom_scm_qseecom_listeners, node)
++		if (listener->id == id)
++			return listener;
++
++	return NULL;
++}
++
++/*
++ * TrustZone answers INCOMPLETE when the application it runs needs a listener
++ * on the way: the request is in the listener's buffer and the listener's id
++ * in @res->data. Serve it and hand the answer back, as often as TrustZone
++ * asks, until the call itself completes.
++ */
++static int qcom_scm_qseecom_serve_listeners(struct qcom_scm_qseecom_resp *res)
++{
++	struct qcom_scm_qseecom_listener *listener;
++	struct qcom_scm_desc desc = {};
++	u64 id;
++	int ret;
++
++	lockdep_assert_held(&qcom_scm_qseecom_call_lock);
++
++	while (res->result == QSEECOM_RESULT_INCOMPLETE) {
++		id = res->data;
++		listener = qcom_scm_qseecom_listener_find(id);
++		if (listener) {
++			ret = listener->handle(listener);
++		} else {
++			dev_err_ratelimited(__scm->dev,
++					    "qseecom: request for listener %#llx, which is not ours\n",
++					    id);
++			ret = -ENOENT;
++		}
++
++		desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
++		desc.svc = QSEECOM_TZ_SVC_LISTENER;
++		desc.cmd = QSEECOM_TZ_CMD_LISTENER_RESPONSE;
++		desc.arginfo = QCOM_SCM_ARGS(2, QCOM_SCM_VAL, QCOM_SCM_VAL);
++		desc.args[0] = id;
++		desc.args[1] = ret ? QSEECOM_LISTENER_FAILURE : 0;
++
++		ret = __qcom_scm_qseecom_call(&desc, res);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
+ /**
+  * qcom_scm_qseecom_call() - Perform a QSEECOM SCM call.
+  * @desc: SCM call descriptor.
+  * @res:  SCM call response (output).
+  *
+  * Performs the QSEECOM SCM call described by @desc, returning the response in
+- * @rsp.
++ * @rsp. Requests TrustZone makes of registered listeners on the way are
++ * served before this returns.
+  *
+  * Return: Zero on success, nonzero on failure.
+  */
+@@ -2125,12 +2192,14 @@ static int qcom_scm_qseecom_call(const struct qcom_scm_desc *desc,
+ 
+ 	/*
+ 	 * Note: Multiple QSEECOM SCM calls should not be executed same time,
+-	 * so lock things here. This needs to be extended to callback/listener
+-	 * handling when support for that is implemented.
++	 * so lock things here, also while listener requests are served (the
++	 * application is suspended in TrustZone until they are answered).
+ 	 */
+ 
+ 	mutex_lock(&qcom_scm_qseecom_call_lock);
+ 	status = __qcom_scm_qseecom_call(desc, res);
++	if (!status)
++		status = qcom_scm_qseecom_serve_listeners(res);
+ 	mutex_unlock(&qcom_scm_qseecom_call_lock);
+ 
+ 	dev_dbg(__scm->dev, "%s: owner=%x, svc=%x, cmd=%x, result=%lld, type=%llx, data=%llx\n",
+@@ -2143,12 +2212,10 @@ static int qcom_scm_qseecom_call(const struct qcom_scm_desc *desc,
+ 	}
+ 
+ 	/*
+-	 * TODO: Handle incomplete and blocked calls:
+-	 *
+-	 * Incomplete and blocked calls are not supported yet. Some devices
+-	 * and/or commands require those, some don't. Let's warn about them
+-	 * prominently in case someone attempts to try these commands with a
+-	 * device/command combination that isn't supported yet.
++	 * TODO: Handle blocked calls (a listener busy with another
++	 * application's request). Let's warn about them prominently in case
++	 * someone attempts to try these commands with a device/command
++	 * combination that needs it.
+ 	 */
+ 	WARN_ON(res->result == QSEECOM_RESULT_INCOMPLETE);
+ 	WARN_ON(res->result == QSEECOM_RESULT_BLOCKED_ON_LISTENER);
+@@ -2295,6 +2362,96 @@ int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
+ }
+ EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send);
+ 
++/**
++ * qcom_scm_qseecom_listener_register() - Register a QSEECOM listener.
++ * @listener: The listener: its id, its buffer (TZ memory) and the size of
++ *            the buffer, and the handler that serves a request.
++ *
++ * Registers the listener with TrustZone. From then on, a QSEECOM call whose
++ * application needs the listener's service returns only after @listener's
++ * handler has served each of those requests: TrustZone writes a request into
++ * the buffer, the handler writes the answer over it and returns zero (or an
++ * error, which TrustZone gets as a failed request). The handler runs with
++ * the QSEECOM call lock held: it must not make QSEECOM calls itself.
++ *
++ * Return: Zero on success, -EBUSY if TrustZone refused the id (another
++ * client holds it), another error on failure.
++ */
++int qcom_scm_qseecom_listener_register(struct qcom_scm_qseecom_listener *listener)
++{
++	struct qcom_scm_qseecom_resp res = {};
++	struct qcom_scm_desc desc = {};
++	int status;
++
++	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
++	desc.svc = QSEECOM_TZ_SVC_LISTENER;
++	desc.cmd = QSEECOM_TZ_CMD_LISTENER_REGISTER;
++	desc.arginfo = QCOM_SCM_ARGS(3, QCOM_SCM_VAL, QCOM_SCM_RW,
++				     QCOM_SCM_VAL);
++	desc.args[0] = listener->id;
++	desc.args[1] = qcom_tzmem_to_phys(listener->buf);
++	desc.args[2] = listener->size;
++
++	guard(mutex)(&qcom_scm_qseecom_call_lock);
++
++	if (qcom_scm_qseecom_listener_find(listener->id))
++		return -EBUSY;
++
++	status = __qcom_scm_qseecom_call(&desc, &res);
++	if (status)
++		return status;
++
++	if (res.result != QSEECOM_RESULT_SUCCESS) {
++		dev_info(__scm->dev,
++			 "qseecom: listener %#x not registered: result %#llx\n",
++			 listener->id, res.result);
++		return -EBUSY;
++	}
++
++	list_add_tail(&listener->node, &qcom_scm_qseecom_listeners);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(qcom_scm_qseecom_listener_register);
++
++/**
++ * qcom_scm_qseecom_listener_unregister() - Unregister a QSEECOM listener.
++ * @listener: A listener registered with qcom_scm_qseecom_listener_register().
++ *
++ * Return: Zero on success: TrustZone no longer uses the listener's buffer.
++ * On failure the listener stays registered (and served): its buffer must
++ * not be freed.
++ */
++int qcom_scm_qseecom_listener_unregister(struct qcom_scm_qseecom_listener *listener)
++{
++	struct qcom_scm_qseecom_resp res = {};
++	struct qcom_scm_desc desc = {};
++	int status;
++
++	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
++	desc.svc = QSEECOM_TZ_SVC_LISTENER;
++	desc.cmd = QSEECOM_TZ_CMD_LISTENER_UNREGISTER;
++	desc.arginfo = QCOM_SCM_ARGS(1, QCOM_SCM_VAL);
++	desc.args[0] = listener->id;
++
++	guard(mutex)(&qcom_scm_qseecom_call_lock);
++
++	status = __qcom_scm_qseecom_call(&desc, &res);
++	if (!status && res.result != QSEECOM_RESULT_SUCCESS)
++		status = -EIO;
++	if (status) {
++		dev_err(__scm->dev,
++			"qseecom: listener %#x not unregistered: %d, result %#llx\n",
++			listener->id, status, res.result);
++		return status;
++	}
++
++	list_del(&listener->node);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(qcom_scm_qseecom_listener_unregister);
++
+ /*
+  * We do not yet support re-entrant calls via the qseecom interface. To prevent
+  + any potential issues with this, only allow validated machines for now.
+diff --git a/include/linux/firmware/qcom/qcom_scm.h b/include/linux/firmware/qcom/qcom_scm.h
+index 5747bd191bf1..a776b333a7ed 100644
+--- a/include/linux/firmware/qcom/qcom_scm.h
++++ b/include/linux/firmware/qcom/qcom_scm.h
+@@ -167,11 +167,30 @@ int qcom_scm_shm_bridge_create(u64 pfn_and_ns_perm_flags,
+ 			       u64 ns_vmids, u64 *handle);
+ int qcom_scm_shm_bridge_delete(u64 handle);
+ 
++/**
++ * struct qcom_scm_qseecom_listener - A QSEECOM listener served in the kernel.
++ * @id:     The listener (service) id TrustZone knows it by.
++ * @buf:    Its shared buffer (TZ memory), where TrustZone puts a request and
++ *          the handler the answer.
++ * @size:   The size of @buf.
++ * @handle: Serves the request in @buf; returns zero or an error.
++ * @node:   Private to qcom_scm.
++ */
++struct qcom_scm_qseecom_listener {
++	u32 id;
++	void *buf;
++	size_t size;
++	int (*handle)(struct qcom_scm_qseecom_listener *listener);
++	struct list_head node;
++};
++
+ #ifdef CONFIG_QCOM_QSEECOM
+ 
+ int qcom_scm_qseecom_app_get_id(const char *app_name, u32 *app_id);
+ int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
+ 			      void *rsp, size_t rsp_size);
++int qcom_scm_qseecom_listener_register(struct qcom_scm_qseecom_listener *listener);
++int qcom_scm_qseecom_listener_unregister(struct qcom_scm_qseecom_listener *listener);
+ 
+ #else /* CONFIG_QCOM_QSEECOM */
+ 
+@@ -187,6 +206,18 @@ static inline int qcom_scm_qseecom_app_send(u32 app_id,
+ 	return -EINVAL;
+ }
+ 
++static inline int
++qcom_scm_qseecom_listener_register(struct qcom_scm_qseecom_listener *listener)
++{
++	return -EINVAL;
++}
++
++static inline int
++qcom_scm_qseecom_listener_unregister(struct qcom_scm_qseecom_listener *listener)
++{
++	return -EINVAL;
++}
++
+ #endif /* CONFIG_QCOM_QSEECOM */
+ 
+ int qcom_scm_qtee_invoke_smc(phys_addr_t inbuf, size_t inbuf_size,

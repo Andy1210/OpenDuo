@@ -1,0 +1,70 @@
+From 58cc39618c90b69739702423fc8f10567a0c6c3b Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Wed, 16 Dec 2026 14:13:33 +0100
+Subject: [PATCH 152/164] BRING-UP: arm64: dts: qcom:
+ sm8350-microsoft-surface-duo2: Add the fingerprint sensor
+
+The fingerprint sensor in the power button: reset on GPIO 9 (active
+low), its interrupt on GPIO 27 (rising, pulled down, a wake source) and
+its I/O supply from S10B, as the stock device tree has them. Its SPI bus
+is one of the QUP SEs the TrustZone OS keeps (gpio-reserved-ranges), so
+it does not appear here.
+
+For the fpc1020_tee bring-up driver; the compatible has no binding yet.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ .../qcom/sm8350-microsoft-surface-duo2.dts    | 33 +++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts b/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
+index 71898b0c860f..dac6ece7978b 100644
+--- a/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
++++ b/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
+@@ -120,6 +120,25 @@ trip-point0 {
+ 		};
+ 	};
+ 
++	/*
++	 * The fingerprint sensor in the power button. Its SPI bus (one of the
++	 * QUP SEs the TrustZone OS keeps for itself) is the fingerprint
++	 * trusted application's; Linux powers it, resets it and sees its
++	 * interrupt.
++	 */
++	fingerprint {
++		compatible = "fpc,fpc1020";
++
++		reset-gpios = <&tlmm 9 GPIO_ACTIVE_LOW>;
++		irq-gpios = <&tlmm 27 GPIO_ACTIVE_HIGH>;
++		vdd-io-supply = <&vreg_s10b_1p8>;
++
++		pinctrl-0 = <&fp_irq_default>, <&fp_reset_default>;
++		pinctrl-names = "default";
++
++		wakeup-source;
++	};
++
+ 	gpio-keys {
+ 		compatible = "gpio-keys";
+ 
+@@ -1727,6 +1746,20 @@ spkr_3_sd_n_default: spkr-3-sd-n-default-state {
+ 		bias-disable;
+ 		output-low;
+ 	};
++
++	fp_irq_default: fp-irq-default-state {
++		pins = "gpio27";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-down;
++	};
++
++	fp_reset_default: fp-reset-default-state {
++		pins = "gpio9";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
+ };
+ 
+ &uart2 {

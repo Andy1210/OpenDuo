@@ -1,0 +1,249 @@
+From b08b970b47c172d8be13692cf5b940f72f8d03dd Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Wed, 16 Dec 2026 14:13:23 +0100
+Subject: [PATCH 151/164] BRING-UP: misc: fpc1020_tee: Hand out the auth-token
+ key from keymaster64
+
+FPC's trusted application checks the hardware auth tokens of enrolment
+with a key it gets from keymaster: Android's fingerprint HAL asks
+Qualcomm's keymaster64 application for it (KEYMASTER_GET_AUTH_TOKEN_KEY,
+fingerprint) and passes the answer, encapsulated so that only the
+fingerprint application can open it, on to the fingerprint application.
+
+keymaster64 is started by the boot firmware as a legacy QSEECOM
+application, which the QTEE object interface (qcomtee) cannot reach on
+the Surface Duo 2. qcom_scm exports the QSEECOM application calls when
+CONFIG_QCOM_QSEECOM is set, without the qcom_qseecom device and its
+machine allowlist, so no other QSEECOM client (such as uefisecapp)
+comes up because of this. Send keymaster64 that one request, the stock
+HAL's, and give the encapsulated key to the opener of /dev/fpc1020
+(FPC1020_IOC_AUTH_KEY). Nothing else is ever sent to keymaster64.
+
+Tested with the same request from a debug module on the running kernel
+of the Surface Duo 2 (keymaster64 is application 1; status 0, a 152-byte
+key the fingerprint application accepts).
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/misc/Kconfig            |   4 +-
+ drivers/misc/fpc1020_tee.c      | 115 +++++++++++++++++++++++++++++++-
+ include/uapi/misc/fpc1020_tee.h |  17 +++++
+ 3 files changed, 134 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+index 8014aaeaa8fc..757e83a3ae3a 100644
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -572,12 +572,14 @@ config FPC1020_TEE
+ 	tristate "FPC1020 fingerprint sensor driven by a TEE"
+ 	depends on OF || COMPILE_TEST
+ 	depends on GPIOLIB
++	depends on QCOM_SCM || !QCOM_SCM
+ 	help
+ 	  The host side of an FPC1020-family fingerprint sensor whose SPI
+ 	  bus belongs to the TrustZone OS, as on the Microsoft Surface Duo 2:
+ 	  its supply, its reset line and its interrupt, through /dev/fpc1020,
+ 	  for the user space daemon that talks to the fingerprint trusted
+-	  application.
++	  application. With QCOM_QSEECOM it also hands that daemon the
++	  auth-token key from Qualcomm's keymaster64.
+ 
+ 	  To compile this driver as a module, choose M here: the module
+ 	  will be called fpc1020_tee.
+diff --git a/drivers/misc/fpc1020_tee.c b/drivers/misc/fpc1020_tee.c
+index f5f08a8cf686..b268f4bb2b6e 100644
+--- a/drivers/misc/fpc1020_tee.c
++++ b/drivers/misc/fpc1020_tee.c
+@@ -7,10 +7,14 @@
+  * powers the sensor, pulses its reset line and passes its interrupt on to
+  * the user space daemon that talks to the trusted application. This driver
+  * does those three things through /dev/fpc1020 (uapi/misc/fpc1020_tee.h);
+- * the reset timing is the one of FPC's own platform driver.
++ * the reset timing is the one of FPC's own platform driver. On Qualcomm
++ * SoCs it also fetches the auth-token key the trusted application needs
++ * from keymaster (below).
+  */
+ #include <linux/cleanup.h>
+ #include <linux/delay.h>
++#include <linux/firmware/qcom/qcom_scm.h>
++#include <linux/firmware/qcom/qcom_tzmem.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/interrupt.h>
+ #include <linux/miscdevice.h>
+@@ -22,6 +26,8 @@
+ #include <linux/poll.h>
+ #include <linux/property.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/sizes.h>
++#include <linux/slab.h>
+ #include <linux/spinlock.h>
+ #include <linux/uaccess.h>
+ #include <linux/wait.h>
+@@ -30,6 +36,20 @@
+ #define FPC1020_VDD_IO_LOAD_UA	6000
+ #define FPC1020_WAKE_HOLD_MS	1000
+ 
++/*
++ * The auth-token key: Qualcomm's keymaster64 trusted application, started
++ * by the boot firmware, answers KEYMASTER_GET_AUTH_TOKEN_KEY with the key
++ * the fingerprint trusted application checks enrolment tokens with,
++ * encapsulated for that application. keymaster64 is a legacy QSEECOM
++ * application, reached through qcom_scm's QSEECOM calls; this request (the
++ * stock fingerprint HAL's) is the only one this driver sends it.
++ */
++#define FPC1020_KM_APP			"keymaster64"
++#define FPC1020_KM_GET_AUTH_TOKEN_KEY	0x205
++#define FPC1020_KM_AUTH_FINGERPRINT	2
++#define FPC1020_KM_REQ_SIZE		64
++#define FPC1020_KM_RSP_SIZE		960
++
+ struct fpc1020 {
+ 	struct device *dev;
+ 	struct miscdevice misc;
+@@ -37,6 +57,7 @@ struct fpc1020 {
+ 	struct gpio_desc *reset_gpio;
+ 	struct gpio_desc *irq_gpio;
+ 	int irq;
++	struct qcom_tzmem_pool *tzmem;
+ 
+ 	struct mutex lock; /* the opener, power and reset */
+ 	bool opened;
+@@ -193,6 +214,81 @@ static __poll_t fpc1020_poll(struct file *file, poll_table *wait)
+ 	return READ_ONCE(fpc->irq_count) ? EPOLLIN | EPOLLRDNORM : 0;
+ }
+ 
++static int fpc1020_km_auth_key(struct fpc1020 *fpc,
++			       struct fpc1020_auth_key *key)
++{
++	__le32 *req, *rsp;
++	u32 app_id, off, len;
++	int ret;
++
++	ret = qcom_scm_qseecom_app_get_id(FPC1020_KM_APP, &app_id);
++	if (ret)
++		return ret;
++
++	req = qcom_tzmem_alloc(fpc->tzmem, FPC1020_KM_REQ_SIZE, GFP_KERNEL);
++	if (!req)
++		return -ENOMEM;
++
++	rsp = qcom_tzmem_alloc(fpc->tzmem, FPC1020_KM_RSP_SIZE, GFP_KERNEL);
++	if (!rsp) {
++		qcom_tzmem_free(req);
++		return -ENOMEM;
++	}
++
++	memset(req, 0, FPC1020_KM_REQ_SIZE);
++	memset(rsp, 0, FPC1020_KM_RSP_SIZE);
++	req[0] = cpu_to_le32(FPC1020_KM_GET_AUTH_TOKEN_KEY);
++	req[1] = cpu_to_le32(FPC1020_KM_AUTH_FINGERPRINT);
++
++	ret = qcom_scm_qseecom_app_send(app_id, req, FPC1020_KM_REQ_SIZE,
++					rsp, FPC1020_KM_RSP_SIZE);
++	if (ret)
++		goto out;
++
++	/* { s32 status, u32 offset of the key, u32 its length, ... } */
++	key->status = le32_to_cpu(rsp[0]);
++	off = le32_to_cpu(rsp[1]);
++	len = le32_to_cpu(rsp[2]);
++	if (key->status)
++		goto out;
++
++	if (off < 3 * sizeof(*rsp) || off > FPC1020_KM_RSP_SIZE ||
++	    len > FPC1020_KM_RSP_SIZE - off || len > sizeof(key->data)) {
++		ret = -EBADMSG;
++		goto out;
++	}
++	memcpy(key->data, (u8 *)rsp + off, len);
++	key->len = len;
++out:
++	memzero_explicit(rsp, FPC1020_KM_RSP_SIZE);
++	qcom_tzmem_free(rsp);
++	qcom_tzmem_free(req);
++
++	return ret;
++}
++
++static int fpc1020_auth_key(struct fpc1020 *fpc, void __user *uarg)
++{
++	struct fpc1020_auth_key *key __free(kfree_sensitive) = NULL;
++	int ret;
++
++	if (!IS_ENABLED(CONFIG_QCOM_QSEECOM) || !fpc->tzmem)
++		return -EOPNOTSUPP;
++
++	key = kzalloc_obj(*key);
++	if (!key)
++		return -ENOMEM;
++
++	ret = fpc1020_km_auth_key(fpc, key);
++	if (ret)
++		return ret;
++
++	if (copy_to_user(uarg, key, sizeof(*key)))
++		return -EFAULT;
++
++	return 0;
++}
++
+ static long fpc1020_ioctl(struct file *file, unsigned int cmd,
+ 			  unsigned long arg)
+ {
+@@ -208,6 +304,8 @@ static long fpc1020_ioctl(struct file *file, unsigned int cmd,
+ 	case FPC1020_IOC_IRQ_LEVEL:
+ 		level = gpiod_get_value_cansleep(fpc->irq_gpio);
+ 		break;
++	case FPC1020_IOC_AUTH_KEY:
++		return fpc1020_auth_key(fpc, (void __user *)arg);
+ 	default:
+ 		return -ENOTTY;
+ 	}
+@@ -249,6 +347,21 @@ static int fpc1020_probe(struct platform_device *pdev)
+ 		return dev_err_probe(dev, PTR_ERR(fpc->vdd_io),
+ 				     "failed to get the vdd-io supply\n");
+ 
++	if (IS_ENABLED(CONFIG_QCOM_QSEECOM)) {
++		struct qcom_tzmem_pool_config config = {
++			.policy = QCOM_TZMEM_POLICY_STATIC,
++			.initial_size = SZ_8K,
++		};
++
++		if (!qcom_scm_is_available())
++			return -EPROBE_DEFER;
++
++		fpc->tzmem = devm_qcom_tzmem_pool_new(dev, &config);
++		if (IS_ERR(fpc->tzmem))
++			return dev_err_probe(dev, PTR_ERR(fpc->tzmem),
++					     "failed to create a TZ memory pool\n");
++	}
++
+ 	/* Held in reset until someone opens the device. */
+ 	fpc->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+ 	if (IS_ERR(fpc->reset_gpio))
+diff --git a/include/uapi/misc/fpc1020_tee.h b/include/uapi/misc/fpc1020_tee.h
+index c148f75c6f65..0a083c4276cd 100644
+--- a/include/uapi/misc/fpc1020_tee.h
++++ b/include/uapi/misc/fpc1020_tee.h
+@@ -24,4 +24,21 @@
+ /* The interrupt line's level now. */
+ #define FPC1020_IOC_IRQ_LEVEL	_IOR(FPC1020_IOC_MAGIC, 0x02, __u32)
+ 
++#define FPC1020_AUTH_KEY_MAX	1024
++
++/*
++ * The auth-token key the fingerprint trusted application checks enrolment
++ * tokens with, as the TEE's keymaster hands it out: encapsulated for that
++ * application, which alone can open it. status is keymaster's answer (0:
++ * the key is in data, len bytes).
++ */
++struct fpc1020_auth_key {
++	__s32 status;
++	__u32 len;
++	__u8 data[FPC1020_AUTH_KEY_MAX];
++};
++
++#define FPC1020_IOC_AUTH_KEY	_IOR(FPC1020_IOC_MAGIC, 0x03, \
++				     struct fpc1020_auth_key)
++
+ #endif /* _UAPI_MISC_FPC1020_TEE_H */
