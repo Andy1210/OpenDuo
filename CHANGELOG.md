@@ -149,6 +149,10 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - Bug reports with personal identifiers masked.
 
 ### Fixed
+- Security: the session now starts at the lock screen when a PIN is set (it came
+  up unlocked after a restart of the phone). The shell locks before the home
+  screen shows, whatever lock_on_blank / lock_on_close are, and retries until
+  duo-wc is locked; an encrypted home asks its PIN once per boot.
 - A phone that froze right after an update could come back with OpenDuo's
   own scripts and services empty (no mobile network, no automatic sleep): the
   packages' installers wrote them without syncing. Every package and the

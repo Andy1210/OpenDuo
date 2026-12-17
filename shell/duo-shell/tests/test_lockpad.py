@@ -35,6 +35,35 @@ class Pin(unittest.TestCase):
             self.assertEqual(lockpad.read_conf(os.path.join(d, "none.conf")), {})
 
 
+class StartLock(unittest.TestCase):
+    def test_a_pin_locks_the_start_whatever_the_later_rules(self):
+        self.assertTrue(lockpad.start_lock_wanted(True, False, False, False))
+
+    def test_no_pin_nothing_changes(self):
+        self.assertFalse(lockpad.start_lock_wanted(False, False, False, False))
+        self.assertFalse(lockpad.start_lock_wanted(False, False, True, True))
+
+    def test_once_per_session(self):
+        self.assertFalse(lockpad.start_lock_wanted(True, True, False, False))
+
+    def test_encrypted_home_opened_this_boot_is_not_asked_twice(self):
+        # the key is in the kernel (no "locked" file): a real PIN did that
+        self.assertFalse(lockpad.start_lock_wanted(True, False, True, False))
+        # still locked: the lock screen's PIN is the unlock
+        self.assertTrue(lockpad.start_lock_wanted(True, False, True, True))
+
+    def test_marker_is_per_runtime_dir(self):
+        old = os.environ.get("XDG_RUNTIME_DIR")
+        os.environ["XDG_RUNTIME_DIR"] = "/run/user/1000"
+        try:
+            self.assertEqual(lockpad.boot_marker(), "/run/user/1000/duo-shell/start-lock")
+        finally:
+            if old is None:
+                del os.environ["XDG_RUNTIME_DIR"]
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = old
+
+
 class Keypad(unittest.TestCase):
     def test_layout_fits_and_hits(self):
         keys = lockpad.keypad(538, 757, 272)

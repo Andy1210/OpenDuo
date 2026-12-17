@@ -34,6 +34,31 @@ HOME_ENCRYPTED = "/run/duo2-home/encrypted"
 HOME_LOCKED = "/run/duo2-home/locked"
 
 
+def boot_marker():
+    """The note that this login's session was locked at its start: in the
+    user's runtime dir, so a new boot (or login) has none, and a shell that
+    restarts in the same session does not lock a phone its owner unlocked."""
+    base = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return os.path.join(base, "duo-shell", "start-lock")
+
+
+def start_lock_wanted(pin_set, done, encrypted, home_locked):
+    """Whether the session must start locked (pure). Android always comes up
+    at the lock screen when a PIN is set, whatever lock_on_blank and
+    lock_on_close say (those govern later locks only).
+
+    pin_set: the policy has pin = yes. done: this session was locked at its
+    start already. encrypted / home_locked: /run/duo2-home/{encrypted,locked}:
+    an encrypted home whose key is in the kernel was opened by a real PIN
+    entry on the lock screen in THIS boot (/run is a tmpfs), so asking again
+    would make the owner type it twice."""
+    if not pin_set or done:
+        return False
+    if encrypted and not home_locked:
+        return False
+    return True
+
+
 def home_encrypted(path=HOME_ENCRYPTED):
     return os.path.exists(path)
 
