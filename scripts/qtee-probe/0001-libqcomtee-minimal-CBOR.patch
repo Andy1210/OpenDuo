@@ -1,0 +1,156 @@
+From b915155a497ac4ff4191d4cdc482237bbed8de03 Mon Sep 17 00:00:00 2001
+From: duo2-os <duo2-os@localhost>
+Date: Tue, 15 Dec 2026 21:35:31 +0100
+Subject: [PATCH] libqcomtee: minimal CBOR for the credentials object
+
+The credentials buffer is a CBOR map of two unsigned integers (the UID and
+the time in ms): encode it by hand instead of needing QCBOR or libcbor for
+the aarch64 cross build.
+---
+ libqcomtee/src/objects/credentials_obj.c | 115 +++++------------------
+ 1 file changed, 23 insertions(+), 92 deletions(-)
+
+diff --git a/libqcomtee/src/objects/credentials_obj.c b/libqcomtee/src/objects/credentials_obj.c
+index 6a2e857..df763cc 100644
+--- a/libqcomtee/src/objects/credentials_obj.c
++++ b/libqcomtee/src/objects/credentials_obj.c
+@@ -5,12 +5,8 @@
+ #include <unistd.h>
+ #include <sys/time.h>
+ #include <qcomtee_object_types.h>
+-#ifdef USE_QCBOR
+-#include <qcbor/qcbor.h>
+-#else
+-#include <cbor.h>
+ #include <string.h>
+-#endif
++#include <stdint.h>
+ 
+ #define IIO_OP_GET_LENGTH 0
+ #define IIO_OP_READ_AT_OFFSET 1
+@@ -34,103 +30,38 @@ enum {
+ };
+ 
+ #define CREDENTIALS_BUF_SIZE_INC 4096
+-#ifdef USE_QCBOR
+-static int realloc_useful_buf(UsefulBuf *buf)
++/* Minimal CBOR (map of two unsigned integers), instead of QCBOR or libcbor. */
++static size_t cbor_uint(unsigned char *p, uint8_t major, uint64_t v)
+ {
+-	void *ptr;
++	int n, i;
+ 
+-	ptr = realloc(buf->ptr, buf->len + CREDENTIALS_BUF_SIZE_INC);
+-	if (!ptr)
+-		return -1;
+-
+-	buf->ptr = ptr;
+-	buf->len += CREDENTIALS_BUF_SIZE_INC;
+-	memset(buf->ptr, 0, buf->len);
+-
+-	return 0;
++	if (v < 24) {
++		p[0] = (major << 5) | (uint8_t)v;
++		return 1;
++	}
++	n = v < 0x100 ? 1 : v < 0x10000 ? 2 : v < 0x100000000ULL ? 4 : 8;
++	p[0] = (major << 5) | (n == 1 ? 24 : n == 2 ? 25 : n == 4 ? 26 : 27);
++	for (i = 0; i < n; i++)
++		p[1 + i] = (unsigned char)(v >> (8 * (n - 1 - i)));
++	return 1 + n;
+ }
+ 
+-/* Get credentials. */
+-static int credentials_init(struct qcomtee_ubuf *ubuf)
+-{
+-	QCBOREncodeContext e_ctx;
+-	UsefulBufC enc;
+-	UsefulBuf creds_useful_buf = { NULL, 0 };
+-
+-	do {
+-		if (realloc_useful_buf(&creds_useful_buf)) {
+-			free(creds_useful_buf.ptr);
+-			return -1;
+-		}
+-
+-		/* Use UID and system time to create a CBOR buffer. */
+-		QCBOREncode_Init(&e_ctx, creds_useful_buf);
+-		QCBOREncode_OpenMap(&e_ctx);
+-		QCBOREncode_AddInt64ToMapN(&e_ctx, attr_uid, getuid());
+-		QCBOREncode_AddInt64ToMapN(&e_ctx, attr_system_time,
+-					   get_time_in_ms());
+-		QCBOREncode_CloseMap(&e_ctx);
+-	} while (QCBOREncode_Finish(&e_ctx, &enc) ==
+-		 QCBOR_ERR_BUFFER_TOO_SMALL);
+-
+-	ubuf->addr = (void *)enc.ptr;
+-	ubuf->size = enc.len;
+-
+-	return 0;
+-}
+-#else
+ static int credentials_init(struct qcomtee_ubuf *ubuf)
+ {
+-	cbor_mutable_data buffer = NULL;
+-	cbor_item_t *creds_map = NULL;
+-	struct cbor_pair map_pair;
+-	size_t buffer_size = CREDENTIALS_BUF_SIZE_INC;
++	unsigned char *b = calloc(1, 32);
++	size_t n = 0;
+ 
+-	buffer = (unsigned char *)calloc(buffer_size, sizeof(unsigned char));
+-	if (buffer == NULL)
++	if (!b)
+ 		return -1;
+-
+-	creds_map = cbor_new_definite_map(2);
+-	if (creds_map == NULL)
+-		goto map_init_fail;
+-
+-	map_pair.key = cbor_build_uint8(attr_uid);
+-	map_pair.value = cbor_build_uint32((uint32_t)getuid());
+-	if (!cbor_map_add(creds_map, map_pair))
+-		goto map_add_fail;
+-
+-	map_pair.key = cbor_build_uint8(attr_system_time);
+-	map_pair.value = cbor_build_uint64((uint64_t)get_time_in_ms());
+-	if (!cbor_map_add(creds_map, map_pair))
+-		goto map_add_fail;
+-
+-	/*
+-	 * On failure in serialization we jump to map_serialize_fail
+-	 * because cbor_decref() recursively frees all items already
+-	 * added to the map. However, if cbor_map_add() fails, we
+-	 * must manually decref the current key/value as ownership
+-	 * is not transferred.
+-	 */
+-	buffer_size = cbor_serialize_map(creds_map, buffer, buffer_size);
+-	if (buffer_size == 0)
+-		goto map_serialize_fail;
+-
+-	ubuf->addr = (void *)buffer;
+-	ubuf->size = buffer_size;
+-
+-	cbor_decref(&creds_map);
++	b[n++] = 0xa2; /* map of 2 pairs */
++	n += cbor_uint(b + n, 0, attr_uid);
++	n += cbor_uint(b + n, 0, (uint64_t)getuid());
++	n += cbor_uint(b + n, 0, attr_system_time);
++	n += cbor_uint(b + n, 0, (uint64_t)get_time_in_ms());
++	ubuf->addr = b;
++	ubuf->size = n;
+ 	return 0;
+-
+-map_add_fail:
+-	cbor_decref(&map_pair.key);
+-	cbor_decref(&map_pair.value);
+-map_serialize_fail:
+-	cbor_decref(&creds_map);
+-map_init_fail:
+-	free(buffer);
+-	return -1;
+ }
+-#endif
+ 
+ /* CREDENTIAL callback object. */
+ struct qcomtee_credentials {

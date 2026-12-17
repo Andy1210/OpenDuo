@@ -1,0 +1,40 @@
+--- a/libfprint/meson.build
++++ b/libfprint/meson.build
+@@ -153,6 +153,12 @@
+         [ 'drivers/realtek/realtek.c' ],
+     'focaltech_moc' :
+         [ 'drivers/focaltech_moc/focaltech_moc.c' ],
++    'fpc_duo2' :
++        [ 'drivers/fpc_duo2/fpc_duo2.c', 'drivers/fpc_duo2/fpc_tee.c',
++          'drivers/fpc_duo2/gatekeeper.c',
++          'drivers/fpc_duo2/libqcomtee/src/qcomtee_object.c',
++          'drivers/fpc_duo2/libqcomtee/src/objects/credentials_obj.c',
++          'drivers/fpc_duo2/libqcomtee/src/objects/mem_obj.c' ],
+ }
+ 
+ helper_sources = {
+@@ -178,6 +184,14 @@
+ foreach helper : driver_helpers
+     drivers_sources += helper_sources[helper]
+ endforeach
++if 'fpc_duo2' in drivers
++    # libqcomtee (github.com/quic/quic-teec, BSD-3-Clause), vendored with the
++    # driver; its linux/tee.h carries the QTEE object ioctls.
++    drivers_cflags += [
++        '-I' + meson.current_source_dir() / 'drivers/fpc_duo2/libqcomtee/include',
++        '-I' + meson.current_source_dir() / 'drivers/fpc_duo2/libqcomtee/src',
++    ]
++endif
+ 
+ 
+ fp_enums = gnome.mkenums_simple('fp-enums',
+--- a/meson.build
++++ b/meson.build
+@@ -144,6 +144,7 @@
+     'fpcmoc',
+     'realtek',
+     'focaltech_moc',
++    'fpc_duo2',
+ ]
+ 
+ spi_drivers = [

@@ -8,7 +8,8 @@ profile. None of them is in the image. Installing OpenDuo replaces only
 Android's user data partition, so every stock partition is still on the
 phone, and this module reads them from there (read only):
 
-    modem_<slot>      FAT: the DSP images, WLAN firmware, modem configuration
+    modem_<slot>      FAT: the DSP images, WLAN firmware, modem configuration,
+                      the fingerprint reader's trusted application (fpcrel)
     bluetooth_<slot>  FAT: the Bluetooth patch and NVM files
     dsp_<slot>        ext4: the sensor DSP's FastRPC skeletons
     super             Android's dynamic partitions (vendor, system, system_ext
@@ -66,6 +67,21 @@ TOUCH = "opt/duo2-touch"
 SENSORS = "usr/share/qcom/sm8350/Microsoft/surfaceduo2"
 POWER = "opt/duo2-power-profile"
 STATE = "var/lib/duo2-stock"
+# The fingerprint reader's trusted application (FPC's "fpcrel", in the modem
+# partition's image/ directory), its pieces as they are: fprintd's driver
+# joins them when it loads the TA into TrustZone (fingerprint/README.md).
+FINGERPRINT_TA = "fpcrel"
+# Its own directory, not the firmware tree: the TA is no kernel firmware
+# (fprintd's driver reads it, FP_DUO2_FPC), and openduo-stock's postinst
+# imports it during an update, while duo2-update's check after an upgrade
+# takes any change under /usr/lib/firmware as a fault (docs/UPDATES.md).
+FINGERPRINT = "opt/duo2-fingerprint-ta"
+# Where the installed TA came from (under STATE, JSON): the slot, the sha256
+# of that slot's modem partition and of each TA file (None: that modem has
+# no TA). Only the ACTIVE slot's TA is the one its TrustZone and Android
+# run; a new active slot or modem (an Android update) imports it again
+# (fingerprint_current), and a modem without a TA is not copied again.
+FINGERPRINT_STATE = "fingerprint"
 
 # The camera modules in the vendor image: module, sensor model, the file the
 # device tree names (scripts/build-camera-tables.sh).
@@ -112,6 +128,15 @@ def gpt_entries(path, sector):
 def slot_active(attr):
     """Qualcomm's A/B bits in a GPT entry's attributes: bit 50 = active."""
     return bool((attr >> 50) & 1)
+
+
+def active_slot(bylabel="/dev/disk/by-partlabel"):
+    """The slot Android last booted, or StockError when not exactly one is."""
+    attrs = boot_attrs(bylabel)
+    active = [s for s in ("a", "b") if s in attrs and slot_active(attrs[s])]
+    if len(active) != 1:
+        raise StockError("no single active slot (boot_a, boot_b)")
+    return active[0]
 
 
 def slot_order(attrs):
@@ -269,6 +294,27 @@ def elf_needed(path):
     return names
 
 
+def mdt_pieces(path):
+    """The segment files a split image's NAME.mdt needs: (NAME.bNN, size)
+    for every program header with data in the file, as the loader joins
+    them (fingerprint/fpc_tee.c ta_join)."""
+    with open(path, "rb") as f:
+        data = f.read(4096)
+    if data[:4] != b"\x7fELF" or len(data) < 64 or data[4] != 2 or data[5] != 1:
+        raise StockError("%s: not a 64-bit little-endian ELF" % path)
+    phoff = struct.unpack_from("<Q", data, 0x20)[0]
+    phsize, phnum = struct.unpack_from("<HH", data, 0x36)
+    if phsize < 56 or phoff + phnum * phsize > len(data):
+        raise StockError("%s: program headers outside the .mdt" % path)
+    name = os.path.basename(path)[: -len(".mdt")]
+    pieces = []
+    for i in range(phnum):
+        filesz = struct.unpack_from("<Q", data, phoff + i * phsize + 32)[0]
+        if filesz:
+            pieces.append(("%s.b%02d" % (name, i), filesz))
+    return pieces
+
+
 # --- the stock images --------------------------------------------------------
 
 
@@ -384,6 +430,27 @@ def build_firmware(img, work, helpers, out):
     debugfs(img.paths["vendor"], "rdump /firmware %s" % os.path.join(stock, "vendor"))
     os.makedirs(os.path.dirname(out), exist_ok=True)
     run(["bash", os.path.join(helpers, "scripts", "collect-firmware.sh"), stock, out])
+
+
+def build_fingerprint(work, dest):
+    """The fingerprint TA from the modem partition build_firmware extracted:
+    the .mdt and every piece it names, each of the size it says (a partial
+    TA is not installed), 0644, into DEST (the TA's own directory)."""
+    src = os.path.join(work, "stock", "modem", "image")
+    mdt = os.path.join(src, FINGERPRINT_TA + ".mdt")
+    if not os.path.exists(mdt):
+        raise StockError("no %s.mdt in the modem partition's image/" % FINGERPRINT_TA)
+    pieces = mdt_pieces(mdt)
+    for name, size in pieces:
+        p = os.path.join(src, name)
+        if not os.path.exists(p) or os.path.getsize(p) != size:
+            raise StockError("%s: missing or not %d bytes" % (name, size))
+    os.makedirs(dest, exist_ok=True)
+    os.chmod(dest, 0o755)
+    for name in [FINGERPRINT_TA + ".mdt"] + [n for n, _size in pieces]:
+        shutil.copyfile(os.path.join(src, name), os.path.join(dest, name))
+        os.chmod(os.path.join(dest, name), 0o644)
+    return 1 + len(pieces)
 
 
 def build_camera(img, work, helpers, fwdir):
@@ -686,23 +753,28 @@ def merge_firmware(new, dest, manifest):
 
 
 REQUIRED = ("firmware", "touch", "sensors")
-OPTIONAL = ("camera", "power")
+OPTIONAL = ("camera", "power", "fingerprint")
 
 
-def build_all(img, work, helpers, daemon_dir, stage):
-    """Every part into stage/ (a tree laid out like the root). Returns
-    (made, warnings); raises on a required part."""
+def build_all(img, work, helpers, daemon_dir, stage, skip=()):
+    """Every part into stage/ (a tree laid out like the root), but SKIP's
+    (each a warning). Returns (made, warnings); raises on a required part."""
     made, warnings = {}, []
     fw = os.path.join(stage, FIRMWARE)
     steps = [
         ("firmware", lambda: build_firmware(img, work, helpers, fw)),
         ("camera", lambda: build_camera(img, work, helpers, fw)),
+        ("fingerprint", lambda: build_fingerprint(work, os.path.join(stage, FINGERPRINT))),
         ("touch", lambda: build_touch(img, work, daemon_dir, os.path.join(stage, TOUCH))),
         ("sensors", lambda: build_sensors(img, work, os.path.join(stage, SENSORS))),
         ("power", lambda: build_power(img, work, helpers, os.path.join(stage, POWER))),
     ]
     for name, fn in steps:
         log("== %s" % name)
+        if name in skip:
+            warnings.append("%s: %s" % (name, skip[name]))
+            log("  skipped: %s" % skip[name])
+            continue
         try:
             made[name] = fn()
         except (StockError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as e:
@@ -722,10 +794,18 @@ def install(stage, root, made):
         os.path.join(st, "firmware.list"),
     )
     log("  %d firmware files in /%s" % (n, FIRMWARE))
-    for rel, part in ((TOUCH, "touch"), (SENSORS, "sensors"), (POWER, "power")):
+    for rel, part in (
+        (TOUCH, "touch"),
+        (SENSORS, "sensors"),
+        (POWER, "power"),
+        (FINGERPRINT, "fingerprint"),
+    ):
         if part in made:
             replace_dir(os.path.join(stage, rel), os.path.join(root, rel))
             log("  /%s" % rel)
+    if "fingerprint" not in made and remove_fingerprint(root):
+        # not this slot's TA, or the modem has none: an earlier one goes
+        log("  /%s removed" % FINGERPRINT)
 
 
 def write_state(root, img, made, warnings):
@@ -750,13 +830,13 @@ def free_bytes(path):
     return st.f_bavail * st.f_frsize
 
 
-def import_from(img, root, helpers, daemon_dir, work_parent, keep_work=False):
+def import_from(img, root, helpers, daemon_dir, work_parent, keep_work=False, skip=None):
     """Build every part from img and install it under root."""
     work = tempfile.mkdtemp(prefix="work.", dir=work_parent)
     try:
         stage = os.path.join(work, "stage")
         os.makedirs(stage)
-        made, warnings = build_all(img, work, helpers, daemon_dir, stage)
+        made, warnings = build_all(img, work, helpers, daemon_dir, stage, skip or {})
         log("== install")
         install(stage, root, made)
         return write_state(root, img, made, warnings)
@@ -768,8 +848,11 @@ def import_from(img, root, helpers, daemon_dir, work_parent, keep_work=False):
 def device_import(
     root, helpers, daemon_dir, slot=None, keep_work=False, bylabel="/dev/disk/by-partlabel"
 ):
-    """The phone: try the active slot, then the other one."""
-    order = [slot] if slot else slot_order(boot_attrs(bylabel))
+    """The phone: try the active slot, then the other one (all but the
+    fingerprint TA, which only the active slot's, or SLOT's, may give)."""
+    attrs = boot_attrs(bylabel)
+    order = [slot] if slot else slot_order(attrs)
+    active = [x for x in ("a", "b") if x in attrs and slot_active(attrs[x])]
     work_parent = os.path.join(root, STATE)
     os.makedirs(work_parent, exist_ok=True)
     need_space = sum(KNOWN[n][0] for n in SUPER_PARTS) + (1 << 30)
@@ -793,7 +876,15 @@ def device_import(
                     "  WARNING: not the stock release OpenDuo is tested with (%s; differs: %s)"
                     % (KNOWN_RELEASE, ", ".join(bad))
                 )
-            return import_from(img, root, helpers, daemon_dir, work_parent, keep_work)
+            ta_slot = slot or (s if active == [s] else None)
+            skip = {} if ta_slot else {"fingerprint": "not the active slot's TA"}
+            state = import_from(img, root, helpers, daemon_dir, work_parent, keep_work, skip)
+            if ta_slot:
+                try:
+                    record_fingerprint(root, s, bylabel, "fingerprint" in state["parts"])
+                except (StockError, OSError) as e:
+                    log("  the fingerprint TA's record: %s" % e)
+            return state
         except (StockError, OSError) as e:
             log("  slot %s: %s" % (s, e))
             errors.append("slot %s: %s" % (s, e))
@@ -801,6 +892,181 @@ def device_import(
             if not keep_work:
                 shutil.rmtree(images_dir, ignore_errors=True)
     raise StockError("; ".join(errors))
+
+
+def fsync_path(path, directory=False):
+    fd = os.open(path, os.O_RDONLY | (os.O_DIRECTORY if directory else 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def sha256_file(path, copy_to=None):
+    """sha256 of a file or a partition, read whole (and copied to copy_to)."""
+    h = hashlib.sha256()
+    out = open(copy_to, "wb") if copy_to else None
+    try:
+        with open(path, "rb") as f:
+            while True:
+                b = f.read(8 << 20)
+                if not b:
+                    break
+                h.update(b)
+                if out:
+                    out.write(b)
+    finally:
+        if out:
+            out.close()
+    return h.hexdigest()
+
+
+def ta_hashes(d):
+    """{file: sha256} of the TA's .mdt and pieces in d; StockError when not whole."""
+    pieces = mdt_pieces(os.path.join(d, FINGERPRINT_TA + ".mdt"))
+    for name, size in pieces:
+        p = os.path.join(d, name)
+        if not os.path.isfile(p) or os.path.getsize(p) != size:
+            raise StockError("%s: missing or not %d bytes" % (name, size))
+    names = [FINGERPRINT_TA + ".mdt"] + [n for n, _size in pieces]
+    return {n: sha256_file(os.path.join(d, n)) for n in names}
+
+
+def read_fingerprint_state(root):
+    try:
+        with open(os.path.join(root, STATE, FINGERPRINT_STATE)) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def write_fingerprint_state(root, slot, modem, ta):
+    st = os.path.join(root, STATE)
+    os.makedirs(st, exist_ok=True)
+    data = {
+        "imported": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "slot": slot,
+        "modem_sha256": modem,
+        "ta": ta,
+    }
+    tmp = os.path.join(st, FINGERPRINT_STATE + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1, sort_keys=True)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, os.path.join(st, FINGERPRINT_STATE))
+    return data
+
+
+def record_fingerprint(root, slot, bylabel="/dev/disk/by-partlabel", made=True):
+    """After a whole import from a slot: where the TA came from (made) or
+    that this modem has none."""
+    modem = sha256_file(os.path.join(bylabel, "modem_%s" % slot))
+    ta = ta_hashes(os.path.join(root, FINGERPRINT)) if made else None
+    return write_fingerprint_state(root, slot, modem, ta)
+
+
+def fingerprint_current(root, bylabel="/dev/disk/by-partlabel"):
+    """(True, why) when the installed TA is the active slot's (or that
+    modem has none): nothing to import. Reads the modem partition (no copy)."""
+    state = read_fingerprint_state(root)
+    if not state:
+        return False, "no record of where the TA came from"
+    s = active_slot(bylabel)
+    if state.get("slot") != s:
+        return False, "the active slot is %s, the TA is from %s" % (s, state.get("slot"))
+    dev = os.path.join(bylabel, "modem_%s" % s)
+    if sha256_file(dev) != state.get("modem_sha256"):
+        return False, "modem_%s changed" % s
+    ta = state.get("ta")
+    if ta is None:
+        return True, "modem_%s has no fingerprint TA" % s
+    d = os.path.join(root, FINGERPRINT)
+    try:
+        if ta_hashes(d) != ta:
+            return False, "the installed TA differs from modem_%s's" % s
+    except (StockError, OSError):
+        return False, "the installed TA is not whole"
+    return True, "the TA of modem_%s" % s
+
+
+def fingerprint_present(root):
+    """The TA's .mdt and every piece it names, each of its size, under root."""
+    d = os.path.join(root, FINGERPRINT)
+    try:
+        pieces = mdt_pieces(os.path.join(d, FINGERPRINT_TA + ".mdt"))
+    except (StockError, OSError):
+        return False
+    for name, size in pieces:
+        p = os.path.join(d, name)
+        if not os.path.isfile(p) or os.path.getsize(p) != size:
+            return False
+    return True
+
+
+def remove_fingerprint(root):
+    """The installed TA (its directory); how many files went."""
+    d = os.path.join(root, FINGERPRINT)
+    try:
+        n = len(os.listdir(d))
+    except OSError:
+        return 0
+    shutil.rmtree(d)
+    fsync_path(os.path.dirname(d), directory=True)
+    return n
+
+
+def fingerprint_import(root, slot=None, bylabel="/dev/disk/by-partlabel"):
+    """Only the fingerprint reader's TA, from the modem partition of the
+    ACTIVE slot (or SLOT, when given): never the other slot's, whose TA may
+    be another release than the TrustZone and Android that run. For a
+    phone imported before the TA was part of the import, and after an
+    Android update (the stock package runs it on an upgrade unless
+    fingerprint_current: README.md). The partition is read into a scratch
+    copy first (mtools reads that, not the device). Returns (slot, files);
+    raises StockError when the slot has no whole TA: nothing is installed
+    then (the phone has no reader), and that is recorded, so the same modem
+    is not copied again."""
+    s = slot or active_slot(bylabel)
+    st = os.path.join(root, STATE)
+    os.makedirs(st, exist_ok=True)
+    work = tempfile.mkdtemp(prefix="fingerprint.", dir=st)
+    try:
+        dev = os.path.join(bylabel, "modem_%s" % s)
+        if not os.path.exists(dev):
+            raise StockError("no partition modem_%s" % s)
+        img = os.path.join(work, "modem.img")
+        modem = sha256_file(dev, copy_to=img)
+        src = os.path.join(work, "stock", "modem", "image")
+        os.makedirs(src)
+        stage = os.path.join(work, "stage")
+        try:
+            env = dict(os.environ, MTOOLS_SKIP_CHECK="1")
+            run(["mcopy", "-n", "-i", img, "::image/%s.*" % FINGERPRINT_TA, src + "/"], env=env)
+            n = build_fingerprint(work, stage)
+        except (StockError, subprocess.SubprocessError) as e:
+            # The TA of an earlier modem is not this TrustZone's: it goes.
+            removed = remove_fingerprint(root)
+            write_fingerprint_state(root, s, modem, None)
+            if removed:
+                log("  the earlier modem's TA removed: %d files" % removed)
+            raise StockError("modem_%s: %s" % (s, e)) from e
+        # Every file on the disk before the new directory takes the old
+        # one's place: an interruption leaves the old TA, none, or the new
+        # one whole; fingerprint_current finds which (its sha256s).
+        for name in os.listdir(stage):
+            fsync_path(os.path.join(stage, name))
+        fsync_path(stage, directory=True)
+        dest = os.path.join(root, FINGERPRINT)
+        replace_dir(stage, dest)
+        fsync_path(os.path.dirname(dest), directory=True)
+        write_fingerprint_state(root, s, modem, ta_hashes(dest))
+        log("  the fingerprint TA from modem_%s: %d files in /%s" % (s, n, FINGERPRINT))
+        return s, n
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def device_check(bylabel="/dev/disk/by-partlabel"):
