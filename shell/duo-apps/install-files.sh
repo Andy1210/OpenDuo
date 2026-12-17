@@ -73,6 +73,10 @@ install -D -m 0755 software/duo2-polkit-confirm /usr/local/lib/duo2/duo2-polkit-
 install -d -m 0755 /etc/polkit-1/rules.d
 sed "s/@USER@/$U/" software/50-duo2-packagekit.rules >/etc/polkit-1/rules.d/50-duo2-packagekit.rules
 chmod 0644 /etc/polkit-1/rules.d/50-duo2-packagekit.rules
+# Files: USB sticks and cards mount, unmount and eject for the desktop user
+# (udisks2 allows them to an active session only; the user has none).
+sed "s/@USER@/$U/" software/50-duo2-udisks2.rules >/etc/polkit-1/rules.d/50-duo2-udisks2.rules
+chmod 0644 /etc/polkit-1/rules.d/50-duo2-udisks2.rules
 install -D -m 0644 software/deployment-featured.ini /etc/xdg/gnome-software/deployment-featured.ini
 install -D -m 0644 software/works-on-duo.xml /usr/share/swcatalog/xml/duo2-os-works-on-duo.xml
 

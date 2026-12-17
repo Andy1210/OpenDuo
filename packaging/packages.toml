@@ -92,6 +92,7 @@ recommends = ["fonts-cantarell", "fonts-noto-color-emoji", "appstream", "apt-con
               "gnome-software-plugin-deb", "gnome-software-plugin-flatpak", "flatpak", "packagekit",
               "packagekit-tools"]
 check = ["/usr/local/lib/duo-apps/session-start", "/etc/polkit-1/rules.d/50-duo2-packagekit.rules",
+         "/etc/polkit-1/rules.d/50-duo2-udisks2.rules",
          "/etc/environment.d/60-duo2-qt.conf", "enabled-global:duo-apps-session.path"]
 
 [package.openduo-duo-settings]
