@@ -27,6 +27,44 @@ OUT = os.environ.get("OUT", "/tmp")
 KEY = "123456-234567-345678-456789-567890-678901"
 
 
+def type_pin(pad, digits):
+    for k in digits:
+        pad.press(k)
+    pad.press("ok")
+    spin(100)
+
+
+def check_pad(win, pad, failures, shot):
+    """The pad covers the whole window, has no text field (no on-screen
+    keyboard) and shows dots, never the digits."""
+    spin(400)
+    content = win.get_content()
+    ok, b = pad.compute_bounds(content)
+    got = (round(b.get_x()), round(b.get_y()), round(b.get_width()), round(b.get_height()))
+    if not ok or got != (0, 0, content.get_width(), content.get_height()):
+        failures.append(
+            "the pad does not cover the window: %r of %dx%d"
+            % (got, content.get_width(), content.get_height())
+        )
+    todo = [pad]
+    while todo:
+        w = todo.pop()
+        if isinstance(w, (Gtk.Text, Gtk.Editable)):
+            failures.append("a text field in the pad: %s" % type(w).__name__)
+        c = w.get_first_child()
+        while c is not None:
+            todo.append(c)
+            c = c.get_next_sibling()
+    for k in "135":
+        pad.press(k)
+    spin(100)
+    if pad.dots.get_label() != "\u25cf" * 3 or "1" in pad.dots.get_label():
+        failures.append("the pad shows %r for 3 digits" % pad.dots.get_label())
+    render(win, os.path.join(OUT, shot))
+    for _k in "135":
+        pad.press("back")
+
+
 def dialog_of(win):
     d = win.get_visible_dialog()
     spin(200)
@@ -114,15 +152,17 @@ def main():
             failures.append("the switch went on before anything was done")
         d.emit("response", "ok")
         spin(400)
-    d = dialog_of(win)
-    if d is None or "PIN" not in (d.get_heading() or ""):
-        failures.append("no PIN dialog")
+    pad = win.pin_pad
+    if pad is None or pad.prompt.get_label() != "Enter your PIN":
+        failures.append("no PIN pad for the encryption")
     else:
-        entry = d.get_extra_child().get_first_child()
-        entry.set_text("2468")
-        spin(100)
-        d.emit("response", "ok")
+        check_pad(win, pad, failures, "lock-encrypt-pin.png")
+        type_pin(pad, "2468")
         spin(600)
+        if pad.get_parent() is not None or win.pin_pad is not None:
+            failures.append("the pad stayed after OK")
+        if pad.model.digits or pad.model.answers or pad.dots.get_label():
+            failures.append("the digits stayed after the pad closed")
     if (["home", "enable", "recovery"], "2468\n") not in calls:
         failures.append("the PIN did not go to home enable on stdin: %r" % calls[-2:])
     d = dialog_of(win)
@@ -164,23 +204,62 @@ def main():
         spin(300)
     page.change_pin()
     spin(300)
-    d = dialog_of(win)
-    if d is None:
-        failures.append("no change PIN dialog")
+    pad = win.pin_pad
+    if pad is None:
+        failures.append("no change PIN pad")
     else:
-        box = d.get_extra_child()
-        rows = []
-        child = box.get_first_child()
-        while child is not None:
-            rows.append(child)
-            child = child.get_next_sibling()
-        rows[0].set_text(KEY.replace("-", ""))
-        rows[1].set_text("97531")
-        rows[2].set_text("97531")
-        spin(100)
-        if not d.get_response_enabled("ok"):
+        prompts = [pad.prompt.get_label()]
+        type_pin(pad, KEY.replace("-", ""))  # the recovery key as the current PIN
+        prompts.append(pad.prompt.get_label())
+        if "36 of 36" not in pad.dots.get_label() and pad.model.index != 1:
             failures.append("the recovery key is not taken as the current PIN")
-        d.emit("response", "cancel")
+        type_pin(pad, "97531")
+        prompts.append(pad.prompt.get_label())
+        want = ["Enter your PIN or recovery key", "Enter a new PIN", "Confirm the new PIN"]
+        if prompts != want:
+            failures.append("change PIN asks %r" % prompts)
+        render(win, os.path.join(OUT, "lock-change-pin.png"))
+        pad.cancel()
+        spin(200)
+        if win.pin_pad is not None or pad.model.answers:
+            failures.append("Cancel left the pad or its answers")
+    # Set, change, remove: the pad each time, no text field.
+    home.update(state="plain", progress=0)
+    page.shown()
+    spin(200)
+    sets = []
+    page.helper = lambda args, text, ok_text=None, after=None: sets.append((args, text))
+    page.change_pin()
+    spin(200)
+    pad = win.pin_pad
+    for answer in ("2468", "97531", "97531"):
+        type_pin(pad, answer)
+    spin(200)
+    if sets[-1:] != [(["set"], "2468\n97531\n")]:
+        failures.append("change PIN sent %r" % sets[-1:])
+    page.remove_pin()
+    spin(200)
+    pad = win.pin_pad
+    if pad is None or pad.heading.get_label() != "Remove the PIN?":
+        failures.append("no pad for removing the PIN")
+    else:
+        type_pin(pad, "2468")
+        spin(200)
+        if sets[-1:] != [(["clear"], "2468\n")]:
+            failures.append("remove PIN sent %r" % sets[-1:])
+    # On its side (wide): the words beside the keys, the window still covered.
+    page.set_rule("lock_on_blank", False)
+    spin(200)
+    pad = win.pin_pad
+    if pad is None:
+        failures.append("no pad for a less safe rule")
+    else:
+        win.set_default_size(900, 500)
+        spin(600)
+        if pad.inner.get_orientation() != Gtk.Orientation.HORIZONTAL:
+            failures.append("the pad is not side by side on a wide window")
+        check_pad(win, pad, failures, "lock-pin-wide.png")
+        pad.cancel()
         spin(200)
     for f in failures:
         print("FAIL:", f)

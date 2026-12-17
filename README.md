@@ -123,11 +123,13 @@ not available.
   with a taskbar, the other a keyboard (drawn from your keyboard layout) and
   a touchpad.
 - **Shell:** status bars, home screen with widgets, app grid with search,
-  quick menu, notifications, lock screen with PIN and emergency calls,
+  quick menu, notifications, lock screen with PIN, fingerprint unlock and
+  emergency calls,
   incoming-call screen, SIM PIN dialog.
 - **Duo Settings:** WiFi, Bluetooth, SIM and voicemail, eSIM, hotspot,
   display, appearance, battery usage, sound and ringtones, rotation and
-  postures, lock screen and encryption, pen, Android apps, language and
+  postures, lock screen, fingerprint and encryption (every PIN on a
+  full-screen number pad), pen, Android apps, language and
   region, developer options, and an About page with the OpenDuo version.
 - **Apps in the image:** GNOME Calls, Chatty (SMS), Contacts, Clocks,
   Weather, Calendar, Files, Text Editor, Firefox ESR, Chromium, Angelfish,
