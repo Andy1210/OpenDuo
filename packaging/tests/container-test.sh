@@ -20,7 +20,9 @@
 #
 # Needs the built parts (scripts/lib/stage-components.sh), a kernel build
 # (KROOT, KOUT: packaging/build-packages.sh) and a clean tree.
-# Writes only out/package-test/.
+# Writes only out/package-test/: its keyring package names file:/repo and a
+# throwaway key, so its packages never go to out/packages/, where a phone's
+# update or a release could pick them up.
 set -euo pipefail
 R=$(cd "$(dirname "$0")/../.." && pwd)
 T=$R/out/package-test
@@ -44,9 +46,9 @@ KEY_NAME="OpenDuo package test key (throwaway)" PUBLIC_DIR="$T/pub" "$R/packagin
 export OPENDUO_KEYRING=$T/pub/openduo-archive-keyring.asc GNUPGHOME=$T/key/gnupg OPENDUO_APT_URL=file:/repo
 
 echo "== this version"
-KOUT=$KOUT KROOT=$KROOT "$R/packaging/build-packages.sh" | tail -n 2
+OPENDUO_PACKAGES_DIR=$T/packages KOUT=$KOUT KROOT=$KROOT "$R/packaging/build-packages.sh" | tail -n 2
 mkdir -p "$T/this"
-cp -a "$R/out/packages/debs/." "$T/this/"
+cp -a "$T/packages/debs/." "$T/this/"
 
 echo "== the next version (a scratch worktree, one more commit)"
 N=$T/next
@@ -63,18 +65,18 @@ done
 echo "# container-test: the next version" >>"$N/firewall/firewall.nft"
 sed -i 's/^## \[Unreleased\]$/## [Unreleased]\n\n### Package test\n- the next version (packaging\/tests\/container-test.sh)/' "$N/CHANGELOG.md"
 git -C "$N" -c user.name=package-test -c user.email=test@example.org commit -q -a -m "package test: the next version"
-"$N/packaging/build-packages.sh" --no-kernel | tail -n 2
+OPENDUO_PACKAGES_DIR=$T/next-packages "$N/packaging/build-packages.sh" --no-kernel | tail -n 2
 mkdir -p "$T/next-debs"
-cp -a "$N/out/packages/debs/." "$T/next-debs/"
+cp -a "$T/next-packages/debs/." "$T/next-debs/"
 krel=$(cat "$KROOT/$KOUT/include/config/kernel.release")
 base_rel=${krel%-g*}
 fake=$base_rel-gfeedc0ffe
 echo "== a second kernel package: $krel's build as $fake"
 S=$T/kstage
 mkdir -p "$S/modules"
-cp -a "$R/out/packages/stage/kernel/lib/modules/$krel" "$S/modules/$fake"
-cp -a "$R/out/packages/stage/kernel/boot" "$S/boot"
-cp -a "$R/out/packages/stage/kernel/config" "$S/config"
+cp -a "$T/packages/stage/kernel/lib/modules/$krel" "$S/modules/$fake"
+cp -a "$T/packages/stage/kernel/boot" "$S/boot"
+cp -a "$T/packages/stage/kernel/config" "$S/config"
 epoch=$(git -C "$N" log -1 --format=%ct)
 kver=$("$R/packaging/pkgtool" kernel-version "$fake" "$epoch")
 version=$("$R/packaging/pkgtool" version "$N/VERSION" "$epoch" "$(git -C "$N" rev-parse --short=7 HEAD)")
