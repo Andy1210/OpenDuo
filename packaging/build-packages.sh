@@ -2,9 +2,9 @@
 # Build OpenDuo's Debian packages (docs/UPDATES.md): every component of
 # packaging/packages.toml, openduo-release, openduo-archive-keyring, the
 # kernel (when a kernel build is there) and the metapackages, into
-# out/packages/debs/. Reproducible: the version and every file's time come
-# from the commit (SOURCE_DATE_EPOCH), the archives from the builder
-# container (packaging/Dockerfile).
+# out/packages/debs/ (OPENDUO_PACKAGES_DIR below). Reproducible: the version
+# and every file's time come from the commit (SOURCE_DATE_EPOCH), the
+# archives from the builder container (packaging/Dockerfile).
 #
 #   packaging/build-packages.sh [--no-kernel] [--only PKG...]
 #
@@ -18,6 +18,9 @@
 #   KOUT, KSRC          the kernel build and its tree (default out/linux, src/linux),
 #                       relative to KROOT (default this checkout; a worktree
 #                       names its main checkout: packaging/stage-kernel.sh)
+#   OPENDUO_PACKAGES_DIR  where the packages and their staging go (default
+#                       out/packages; the package test passes its own directory,
+#                       so a test build never takes the place of a real one)
 #   ALLOW_DIRTY=1       build from uncommitted changes (the version says .dirty)
 set -euo pipefail
 R=$(cd "$(dirname "$0")/.." && pwd)
@@ -27,7 +30,9 @@ if [ "${OPENDUO_RELEASE:-}" != 1 ] && [ -f "$R/local.env" ]; then
     # shellcheck source=/dev/null
     . "$R/local.env"
 fi
-O=$R/out/packages
+O=${OPENDUO_PACKAGES_DIR:-$R/out/packages}
+mkdir -p "$O"
+O=$(cd "$O" && pwd)
 KOUT=${KOUT:-out/linux}
 KSRC=${KSRC:-src/linux}
 KROOT=${KROOT:-$R}
@@ -55,7 +60,7 @@ echo "== OpenDuo $version"
 
 image=openduo-pkg:trixie
 docker image inspect "$image" >/dev/null 2>&1 || docker build -q -t "$image" "$R/packaging" >/dev/null
-run() { # the builder, the repository at /work, out/packages at /out
+run() { # the builder, the repository at /work, the packages' directory at /out
     docker run --rm -u "$(id -u):$(id -g)" -e SOURCE_DATE_EPOCH="$epoch" -e PYTHONDONTWRITEBYTECODE=1 \
         -e OPENDUO_MAINTAINER="${OPENDUO_MAINTAINER:-}" -e OPENDUO_HOMEPAGE="${OPENDUO_HOMEPAGE:-}" \
         -v "$R":/work:ro -v "$O":/out -w /work/packaging "$image" "$@"
