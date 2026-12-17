@@ -13,6 +13,7 @@ writes those partitions.
 | Touch runtime: Microsoft's heat processor, the stock linker and libraries | `vendor`, `system`, the VNDK apex in `system_ext` | `/opt/duo2-touch` (with `duo2-touchd` and its liblog shim from the touch package) |
 | Sensor DSP configuration and THIS phone's sensor registry | `vendor` (`/etc/sensors`), `dsp_<slot>` (`/sdsp`), `persist` (`/sensors/registry`) | `/usr/share/qcom/sm8350/Microsoft/surfaceduo2` |
 | Power profile | the vendor overlay in `vendor` (or `framework-res.apk` in `system`) | `/opt/duo2-power-profile/power_profile.xml` |
+| The fingerprint reader's trusted application (FPC's `fpcrel`: the `.mdt` and every `.bNN` it names, each of its size, or nothing) | `modem_<slot>` (`image/fpcrel.*`) | `/opt/duo2-fingerprint-ta/fpcrel.*` (fprintd's driver loads it: fingerprint/README.md; not the firmware tree, below); optional: a phone without it imports the rest |
 
 The factory WiFi and Bluetooth addresses and the touch panels' alignment
 come from `sfpd` at every boot already (`duo2-factory-addr`,
@@ -27,6 +28,35 @@ the phone restarts once, and the drivers find their firmware. The marker
 `/var/lib/duo2-stock/imported` (JSON: the slot, the stock release, the parts)
 keeps it from running again; the log is `/var/log/duo2-stock-import.log`.
 
+**The fingerprint TA on an upgrade** (2026-12-17): a phone imported before the
+TA was part of the import has none, and an Android update moves the phone to
+the other slot, whose TA may be another release. `duo2-stock-import
+--fingerprint` takes only the TA, from the modem partition of the ACTIVE slot
+(never the other one: its TA need not be the one the running TrustZone and
+Android use; `--slot` names one by hand), read into a scratch copy first; the
+files are written and synced in a new directory, which then takes the old
+one's place. `/var/lib/duo2-stock/fingerprint` (JSON) records where the TA came
+from: the slot, the sha256 of that modem partition and of each TA file, or
+that the modem has none. The stock package's installer runs it with
+`--if-changed` when the import's marker is there: it reads the active slot's
+modem partition (no copy) and imports only when the slot, the modem or the
+installed files differ from the record. A modem without a TA is therefore
+copied once, not on every upgrade; without a TA the import logs why and the
+update goes on (no reader, no Settings page). The whole import (first boot)
+takes the TA only from the active slot too, and writes the same record.
+Tested on the phone into a scratch root: the active slot's nine files, the
+same as the installed ones. When the active slot's modem has no TA, the TA
+installed from an earlier modem is removed: it is not the TrustZone's that
+runs now. The TA has its own directory, `/opt/duo2-fingerprint-ta/`, not the
+firmware tree: it is no kernel firmware, and the installer imports it during
+an update, while the update's check afterwards (docs/UPDATES.md) takes any
+change under `/usr/lib/firmware` as a fault; that check runs in the
+`duo2-update` that started the update, so an older one must find nothing to
+object to (before the release, until the second review on 2026-12-17, the TA
+went to `/usr/lib/firmware/qcom/sm8350/microsoft/`, and the update bringing it
+reported a failure). A test phone that had it there keeps those nine files,
+unused, until they are removed by hand.
+
 By hand, as root:
 
 ```sh
@@ -39,7 +69,8 @@ sudo duo2-stock-import             # import again (then restart the phone)
 - **The slot.** The one Android last booted: the "active" bit (50) of
   `boot_a` / `boot_b` in the GPT. Installing OpenDuo writes the UEFI into the
   boot partitions but never their GPT entries, so the bit survives. If that
-  slot does not give a usable set, the other one is tried.
+  slot does not give a usable set, the other one is tried (for everything but
+  the fingerprint TA).
 - **super** holds the dynamic partitions (Virtual A/B). Its LP metadata
   (one metadata slot per A/B slot; the checksums are checked) lists the
   extents of `vendor_<slot>`, `system_<slot>` and `system_ext_<slot>`; a
@@ -79,6 +110,7 @@ python3 -I stock/duo2-stock-import --images DIR --persist persist.img --root OUT
 | `duo2-stock-import.service` | `/etc/systemd/system/` (enabled by the package `openduo-stock-surface-duo2`; not in an image built with the firmware) |
 
 Tests: `cd stock && python3 -m unittest discover -s tests` (the GPT bits, the
-LP metadata, the extent copy, the ELF reader, the firmware merge). With
+LP metadata, the extent copy, the ELF reader, the firmware merge, the
+fingerprint TA's pieces). With
 `DUO2_STOCK_IMAGES` (an unpacked OTA's `img/`), `DUO2_STOCK_PERSIST` and
 `debugfs` + `mcopy` in `PATH`, the whole import also runs on real images.

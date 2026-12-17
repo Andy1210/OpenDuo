@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import duo2stock as ds
@@ -247,6 +248,221 @@ class Install(unittest.TestCase):
             ds.replace_dir(new, dest)
             self.assertEqual(os.listdir(dest), ["linker64"])
             self.assertFalse(os.path.exists(dest + ".old"))
+
+    def test_the_ta_has_its_own_directory(self):
+        """The whole import: the TA into its own directory, never the
+        firmware tree; an import without it (not the active slot, or a
+        modem without one) leaves no earlier TA behind."""
+        with tempfile.TemporaryDirectory() as d:
+            stage, root = os.path.join(d, "stage"), os.path.join(d, "root")
+            os.makedirs(os.path.join(stage, ds.FIRMWARE, "qcom"))
+            open(os.path.join(stage, ds.FIRMWARE, "qcom", "adsp.mbn"), "w").close()
+            os.makedirs(os.path.join(stage, ds.FINGERPRINT))
+            open(os.path.join(stage, ds.FINGERPRINT, "fpcrel.mdt"), "w").close()
+            ds.install(stage, root, {"firmware": 1, "fingerprint": 1})
+            self.assertEqual(os.listdir(os.path.join(root, ds.FINGERPRINT)), ["fpcrel.mdt"])
+            with open(os.path.join(root, ds.STATE, "firmware.list")) as f:
+                self.assertEqual(f.read(), "qcom/adsp.mbn\n")
+            ds.install(stage, root, {"firmware": 1})
+            self.assertFalse(os.path.exists(os.path.join(root, ds.FINGERPRINT)))
+
+
+def split_image(d, name, sizes):
+    """A made-up split image: NAME.mdt (an ELF64 header and program headers
+    with these file sizes, 0 = no data) and NAME.bNN for each with data."""
+    ph = b"".join(struct.pack("<IIQQQQQQ", 1, 0, 0, 0, 0, n, n, 0) for n in sizes)
+    hdr = bytearray(64)
+    hdr[:6] = b"\x7fELF\x02\x01"
+    struct.pack_into("<Q", hdr, 0x20, 64)
+    struct.pack_into("<HH", hdr, 0x36, 56, len(sizes))
+    with open(os.path.join(d, name + ".mdt"), "wb") as f:
+        f.write(bytes(hdr) + ph)
+    for i, n in enumerate(sizes):
+        if n:
+            with open(os.path.join(d, "%s.b%02d" % (name, i)), "wb") as f:
+                f.write(bytes([i]) * n)
+
+
+class Fingerprint(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.src = os.path.join(self.d, "work", "stock", "modem", "image")
+        os.makedirs(self.src)
+        self.ta = os.path.join(self.d, "stage", ds.FINGERPRINT)
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def test_the_ta_and_its_pieces_are_copied(self):
+        split_image(self.src, "fpcrel", [100, 0, 30, 7])
+        split_image(self.src, "adsp", [5])
+        self.assertEqual(
+            ds.mdt_pieces(os.path.join(self.src, "fpcrel.mdt")),
+            [("fpcrel.b00", 100), ("fpcrel.b02", 30), ("fpcrel.b03", 7)],
+        )
+        self.assertEqual(ds.build_fingerprint(os.path.join(self.d, "work"), self.ta), 4)
+        dest = self.ta
+        self.assertEqual(
+            sorted(os.listdir(dest)), ["fpcrel.b00", "fpcrel.b02", "fpcrel.b03", "fpcrel.mdt"]
+        )
+        self.assertEqual(os.stat(os.path.join(dest, "fpcrel.b02")).st_mode & 0o777, 0o644)
+        self.assertEqual(open(os.path.join(dest, "fpcrel.b03"), "rb").read(), b"\x03" * 7)
+
+    def test_a_partial_ta_is_not_installed(self):
+        split_image(self.src, "fpcrel", [100, 30])
+        with open(os.path.join(self.src, "fpcrel.b01"), "ab") as f:
+            f.write(b"x")
+        with self.assertRaises(ds.StockError):
+            ds.build_fingerprint(os.path.join(self.d, "work"), self.ta)
+        os.remove(os.path.join(self.src, "fpcrel.b01"))
+        with self.assertRaises(ds.StockError):
+            ds.build_fingerprint(os.path.join(self.d, "work"), self.ta)
+        self.assertFalse(os.path.exists(self.ta))
+
+    def test_no_ta_is_optional(self):
+        self.assertIn("fingerprint", ds.OPTIONAL)
+        with self.assertRaises(ds.StockError):
+            ds.build_fingerprint(os.path.join(self.d, "work"), self.ta)
+
+    def test_present_and_outside_the_firmware_tree(self):
+        """The TA is no kernel firmware, and an update's postinst may import
+        it: nothing of it goes under /usr/lib/firmware, whose changes
+        duo2-update's check after an upgrade takes as a fault."""
+        self.assertFalse(ds.FINGERPRINT.startswith(ds.FIRMWARE))
+        root = os.path.join(self.d, "root")
+        self.assertFalse(ds.fingerprint_present(root))
+        split_image(self.src, "fpcrel", [100, 30])
+        ds.build_fingerprint(os.path.join(self.d, "work"), self.ta)
+        ds.replace_dir(self.ta, os.path.join(root, ds.FINGERPRINT))
+        self.assertTrue(ds.fingerprint_present(root))
+        # a piece cut short: not present (the import runs again)
+        dest = os.path.join(root, ds.FINGERPRINT)
+        with open(os.path.join(dest, "fpcrel.b01"), "r+b") as f:
+            f.truncate(5)
+        self.assertFalse(ds.fingerprint_present(root))
+        self.assertEqual(ds.remove_fingerprint(root), 3)
+        self.assertFalse(os.path.exists(dest))
+        self.assertEqual(ds.remove_fingerprint(root), 0)
+
+    def test_import_needs_a_modem_partition(self):
+        root = os.path.join(self.d, "root")
+        with self.assertRaises(ds.StockError) as e:
+            ds.fingerprint_import(root, "a", bylabel=os.path.join(self.d, "nolabels"))
+        self.assertIn("no partition modem_a", str(e.exception))
+        self.assertEqual(os.listdir(os.path.join(root, ds.STATE)), [])
+
+
+class FingerprintSlot(unittest.TestCase):
+    """fingerprint_import / fingerprint_current against made-up partitions
+    (mcopy stood in for: it copies a made-up TA when the modem has one)."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.labels = os.path.join(self.d, "labels")
+        self.root = os.path.join(self.d, "root")
+        os.makedirs(self.labels)
+        for slot in ("a", "b"):
+            self.modem(slot, slot.encode() * 4096)
+        self.ta = os.path.join(self.d, "ta")
+        os.makedirs(self.ta)
+        split_image(self.ta, "fpcrel", [100, 30])
+        self.has_ta = {"a": True, "b": True}
+        self.copies = []
+        self.active = "a"
+        real_run = ds.run
+
+        def run(cmd, **kw):
+            if cmd[0] != "mcopy":
+                return real_run(cmd, **kw)
+            with open(cmd[3], "rb") as f:
+                slot = "a" if f.read(1) == b"a" else "b"
+            self.copies.append(slot)
+            if not self.has_ta[slot]:
+                raise ds.StockError("mcopy: no image/fpcrel.*")
+            for n in os.listdir(self.ta):
+                shutil.copyfile(os.path.join(self.ta, n), os.path.join(cmd[-1], n))
+            return ""
+
+        self.patches = [
+            mock.patch.object(ds, "run", run),
+            mock.patch.object(ds, "active_slot", lambda bylabel=None: self.active),
+        ]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        shutil.rmtree(self.d)
+
+    def modem(self, slot, data):
+        with open(os.path.join(self.labels, "modem_" + slot), "wb") as f:
+            f.write(data)
+
+    def current(self):
+        return ds.fingerprint_current(self.root, self.labels)
+
+    def test_only_the_active_slot(self):
+        self.active = "b"
+        os.remove(os.path.join(self.labels, "modem_b"))
+        with self.assertRaises(ds.StockError) as e:
+            ds.fingerprint_import(self.root, bylabel=self.labels)
+        self.assertIn("modem_b", str(e.exception))
+        self.assertEqual(self.copies, [])  # never the other slot's
+        self.assertFalse(ds.fingerprint_present(self.root))
+        # an explicit slot is taken
+        self.assertEqual(ds.fingerprint_import(self.root, "a", self.labels), ("a", 3))
+
+    def test_recorded_and_imported_again_when_it_changes(self):
+        self.assertEqual(self.current()[0], False)  # no record yet
+        self.assertEqual(ds.fingerprint_import(self.root, bylabel=self.labels), ("a", 3))
+        state = ds.read_fingerprint_state(self.root)
+        self.assertEqual(state["slot"], "a")
+        self.assertEqual(state["modem_sha256"], hashlib.sha256(b"a" * 4096).hexdigest())
+        self.assertEqual(sorted(state["ta"]), ["fpcrel.b00", "fpcrel.b01", "fpcrel.mdt"])
+        self.assertEqual(self.current(), (True, "the TA of modem_a"))
+        # a piece rewritten (an interrupted update): not current
+        piece = os.path.join(self.root, ds.FINGERPRINT, "fpcrel.b01")
+        with open(piece, "r+b") as f:
+            f.write(b"x")
+        self.assertFalse(self.current()[0])
+        ds.fingerprint_import(self.root, bylabel=self.labels)
+        self.assertTrue(self.current()[0])
+        # Android updated: the other slot is active, then this slot's modem changed
+        self.active = "b"
+        self.assertIn("active slot is b", self.current()[1])
+        self.active = "a"
+        self.modem("a", b"a" * 8192)
+        self.assertEqual(self.current(), (False, "modem_a changed"))
+        self.assertEqual(self.copies, ["a", "a"])  # checking copies nothing
+
+    def test_a_modem_without_a_ta_is_not_copied_again(self):
+        self.has_ta["a"] = False
+        with self.assertRaises(ds.StockError):
+            ds.fingerprint_import(self.root, bylabel=self.labels)
+        self.assertIsNone(ds.read_fingerprint_state(self.root)["ta"])
+        self.assertEqual(self.current(), (True, "modem_a has no fingerprint TA"))
+        self.assertEqual(self.copies, ["a"])
+        self.assertFalse(ds.fingerprint_present(self.root))
+        self.active = "b"  # the update brought one
+        self.assertFalse(self.current()[0])
+        self.assertEqual(ds.fingerprint_import(self.root, bylabel=self.labels), ("b", 3))
+        self.assertTrue(self.current()[0])
+
+    def test_a_modem_without_a_ta_removes_the_earlier_one(self):
+        """An Android update to a modem without a TA: the earlier modem's TA
+        is not this TrustZone's, so it is not left to load."""
+        self.assertEqual(ds.fingerprint_import(self.root, bylabel=self.labels), ("a", 3))
+        self.assertTrue(ds.fingerprint_present(self.root))
+        self.modem("a", b"a" * 8192)
+        self.has_ta["a"] = False
+        with self.assertRaises(ds.StockError):
+            ds.fingerprint_import(self.root, bylabel=self.labels)
+        self.assertFalse(ds.fingerprint_present(self.root))
+        self.assertFalse(os.path.exists(os.path.join(self.root, ds.FINGERPRINT)))
+        self.assertEqual(self.current(), (True, "modem_a has no fingerprint TA"))
+        # nothing of it ever went into the firmware tree
+        self.assertFalse(os.path.exists(os.path.join(self.root, ds.FIRMWARE)))
 
 
 class Unit(unittest.TestCase):

@@ -26,3 +26,14 @@ mv "$L.new" "$L"
 rm -rf "$L.old"
 ln -sf "$L/duo2-stock-import" /usr/local/sbin/duo2-stock-import
 install -m 0644 duo2-stock-import.service /etc/systemd/system/duo2-stock-import.service
+# The fingerprint reader's TA: a phone imported before it was part of the
+# import gets it now, and a phone whose active slot or modem changed (an
+# Android update) the new one, always from the ACTIVE slot's modem partition
+# (read only). --if-changed reads that partition and copies nothing when the
+# installed TA is its own, or when it is known to have none. No TA, no
+# reader: the import says why in its log and the upgrade goes on. Not in an
+# image's build: there is no marker there.
+if [ -f /var/lib/duo2-stock/imported ] && [ -b /dev/disk/by-partlabel/modem_a ]; then
+    /usr/local/sbin/duo2-stock-import --fingerprint --if-changed >>/var/log/duo2-stock-import.log 2>&1 ||
+        echo "duo2-stock-import: no fingerprint TA (see /var/log/duo2-stock-import.log)" >&2
+fi

@@ -1,0 +1,47 @@
+#!/usr/bin/python3 -I
+"""Join a split Qualcomm firmware image into one ELF.
+
+    squash-mdt DIR/NAME OUT    reads DIR/NAME.mdt and DIR/NAME.b00 ...
+
+Each program header's segment is read from NAME.b<index> and placed at its
+p_offset, as linux-msm's pil-squasher does: the IQSEEComCompatAppLoader takes
+a TA as one buffer (fpprobe.c), the modem partition holds it split.
+"""
+
+import struct
+import sys
+
+
+def squash(src, out):
+    with open(src + ".mdt", "rb") as f:
+        mdt = f.read()
+    if mdt[:4] != b"\x7fELF" or mdt[4] != 2:
+        raise SystemExit("%s.mdt: not an ELF64 header" % src)
+    (phoff,) = struct.unpack_from("<Q", mdt, 0x20)
+    phentsize, phnum = struct.unpack_from("<HH", mdt, 0x36)
+    img = bytearray()
+    for i in range(phnum):
+        p_type, _flags, p_offset, _va, _pa, p_filesz, _memsz, _align = struct.unpack_from(
+            "<IIQQQQQQ", mdt, phoff + i * phentsize
+        )
+        if p_filesz == 0:
+            continue
+        with open("%s.b%02d" % (src, i), "rb") as f:
+            seg = f.read()
+        if len(seg) != p_filesz:
+            raise SystemExit(
+                "%s.b%02d: %d bytes, the header says %d" % (src, i, len(seg), p_filesz)
+            )
+        if len(img) < p_offset + p_filesz:
+            img.extend(bytes(p_offset + p_filesz - len(img)))
+        img[p_offset : p_offset + p_filesz] = seg
+        print("segment %d: type %d offset 0x%x size 0x%x" % (i, p_type, p_offset, p_filesz))
+    with open(out, "wb") as f:
+        f.write(img)
+    print("%s: %d bytes" % (out, len(img)))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        raise SystemExit("usage: squash-mdt DIR/NAME OUT")
+    squash(sys.argv[1], sys.argv[2])

@@ -7,6 +7,16 @@ configuration and calibration, the camera tables, the power profile.
     duo2-stock-import --check       read only: which slot, do its images match
                                     the tested stock release (nothing written)
     duo2-stock-import --slot a|b    this slot only
+    duo2-stock-import --fingerprint [--if-changed]
+                                    the fingerprint reader's TA only, from
+                                    the ACTIVE slot (or --slot): for a phone
+                                    imported before it was part of the
+                                    import, and after an Android update.
+                                    --if-changed (the stock package's
+                                    upgrade): nothing when the installed TA
+                                    is the active slot's modem's, or that
+                                    modem is known to have none (it reads
+                                    the partition, copies nothing)
     duo2-stock-import --first-boot  what duo2-stock-import.service runs: the
                                     import, then a restart (the drivers and
                                     services load the files at boot)
@@ -18,7 +28,8 @@ configuration and calibration, the camera tables, the power profile.
                                     manual way (docs/INSTALL.md) and the tests
 
 Writes /usr/lib/firmware (merged), /opt/duo2-touch, /opt/duo2-power-profile,
-/usr/share/qcom/sm8350/Microsoft/surfaceduo2 and /var/lib/duo2-stock/imported.
+/opt/duo2-fingerprint-ta, /usr/share/qcom/sm8350/Microsoft/surfaceduo2 and
+/var/lib/duo2-stock/imported.
 Needs root (the partitions), debugfs (e2fsprogs) and mcopy (mtools).
 """
 
@@ -51,6 +62,8 @@ def main(argv):
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--slot", choices=["a", "b"])
     ap.add_argument("--first-boot", action="store_true")
+    ap.add_argument("--fingerprint", action="store_true")
+    ap.add_argument("--if-changed", action="store_true")
     ap.add_argument("--images")
     ap.add_argument("--persist")
     ap.add_argument("--root", default="/")
@@ -69,6 +82,27 @@ def main(argv):
     touchd = a.touchd or os.path.join(root, "usr/local/lib/duo2-touch")
     if a.check:
         print(json.dumps(ds.device_check(), indent=1, sort_keys=True))
+        return 0
+    if a.fingerprint:
+        if not shutil.which("mcopy"):
+            print("duo2-stock-import: no mcopy (mtools)", file=sys.stderr)
+            return 2
+        if os.geteuid() != 0:
+            print("duo2-stock-import: run as root (it reads the partitions)", file=sys.stderr)
+            return 2
+        try:
+            if a.if_changed and not a.slot:
+                current, why = ds.fingerprint_current(root)
+                if current:
+                    return 0  # nothing to log on every upgrade
+                ds.log("== the fingerprint reader's TA: %s" % why)
+            else:
+                ds.log("== the fingerprint reader's TA")
+            slot, n = ds.fingerprint_import(root, a.slot)
+        except (ds.StockError, OSError) as e:
+            ds.log("duo2-stock-import: no fingerprint TA: %s" % e)
+            return 1
+        ds.log("== done: %d files from slot %s" % (n, slot))
         return 0
     for tool in ("debugfs", "mcopy"):
         if not shutil.which(tool):

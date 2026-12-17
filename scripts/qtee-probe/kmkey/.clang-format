@@ -1,0 +1,38 @@
+# kmkey is kernel code: the kernel's own style (Documentation/process/
+# coding-style.rst; its tree's .clang-format, trimmed to what this file
+# needs). checkpatch.pl --strict is the real check.
+BasedOnStyle: LLVM
+IndentWidth: 8
+ContinuationIndentWidth: 8
+UseTab: Always
+TabWidth: 8
+ColumnLimit: 80
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  AfterEnum: false
+  AfterStruct: false
+  AfterControlStatement: false
+  BeforeElse: false
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortEnumsOnASingleLine: false
+IndentCaseLabels: false
+AlignAfterOpenBracket: Align
+AlignConsecutiveMacros: AcrossComments
+AlignTrailingComments:
+  Kind: Leave
+AlignOperands: Align
+BreakBeforeBinaryOperators: None
+PointerAlignment: Right
+ReflowComments: false
+SortIncludes: CaseSensitive
+IncludeBlocks: Preserve
+SpaceBeforeParens: ControlStatementsExceptControlMacros
+Cpp11BracedListStyle: false
+PenaltyBreakAssignment: 10
+PenaltyBreakBeforeFirstCallParameter: 30
+PenaltyExcessCharacter: 100
+PenaltyReturnTypeOnItsOwnLine: 60

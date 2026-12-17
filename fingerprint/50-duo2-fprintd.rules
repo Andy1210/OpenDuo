@@ -1,0 +1,28 @@
+// duo2-os: the phone's GUI user may USE their own fingerprints without a
+// password: fprintd's net.reactivated.fprint.device.verify (Claim,
+// VerifyStart, ListEnrolledFingers: Settings > Fingerprint's "Touch to
+// test"), allowed by fprintd's policy to an ACTIVE local session only, and
+// duo-wc's session has no logind session (the user has a "manager" session
+// only). Adding or removing a fingerprint (.enroll) is NOT the user's: a
+// fingerprint needs the lock screen's PIN, as on Android, and only root
+// checks it (duo-lock-helper fingerprint-enrol / fingerprint-delete, run by
+// Settings through sudo). Otherwise any app of the user's, or anyone with
+// the unlocked phone for a minute, could enrol a finger the lock screen
+// would then accept. So .enroll and .setusername (another user's prints)
+// are a hard NO for the GUI user, whatever session it has (fprintd's own
+// policy would ask for the account's password in an active local session,
+// which is not the PIN); root is not asked. @USER@ is replaced at install
+// (the GUI user).
+polkit.addRule(function(action, subject) {
+    if (subject.user != "@USER@") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    if (action.id == "net.reactivated.fprint.device.verify") {
+        return polkit.Result.YES;
+    }
+    if (action.id == "net.reactivated.fprint.device.enroll" ||
+        action.id == "net.reactivated.fprint.device.setusername") {
+        return polkit.Result.NO;
+    }
+    return polkit.Result.NOT_HANDLED;
+});
