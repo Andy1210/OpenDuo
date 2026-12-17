@@ -6,7 +6,7 @@ import time
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
-from . import bluetooth, conf, pen, region, sim, system, touchcal, wallpaper, wifi
+from . import bluetooth, conf, pen, pinpad, region, sim, system, touchcal, wallpaper, wifi
 from .main import (
     Page,
     SliderRow,
@@ -1070,8 +1070,8 @@ class LockPage(Page):
 
         def go():
             self._pin_dialog(
-                _("Enter the PIN"),
-                [_("PIN")],
+                _("Encrypt my data"),
+                [_("Enter your PIN")],
                 lambda texts: self.home_helper(
                     ["enable", "recovery" if recovery.get_active() else "norecovery"],
                     texts[0],
@@ -1157,8 +1157,8 @@ class LockPage(Page):
     def disable_encryption(self):
         def go():
             self._pin_dialog(
-                _("Enter the PIN"),
-                [_("PIN")],
+                _("Turn off encryption"),
+                [_("Enter your PIN")],
                 lambda texts: self.home_helper(
                     ["disable"], texts[0], lambda _out: self.offer_restart()
                 ),
@@ -1183,7 +1183,7 @@ class LockPage(Page):
         decrypting = system.home_state()["state"] == "decrypt-pending"
         self._pin_dialog(
             _("Cancel the change?"),
-            [_("PIN or recovery key") if decrypting else _("PIN")],
+            [_("Enter your PIN or recovery key") if decrypting else _("Enter your PIN")],
             lambda texts: self.home_helper(
                 ["cancel"], texts[0], lambda _out: self.toast(_("Nothing changes at the restart"))
             ),
@@ -1193,8 +1193,8 @@ class LockPage(Page):
     def new_recovery_key(self):
         def go():
             self._pin_dialog(
-                _("Enter the PIN"),
-                [_("PIN or recovery key")],
+                _("New recovery key"),
+                [_("Enter your PIN or recovery key")],
                 lambda texts: self.home_helper(
                     ["recovery-key"],
                     texts[0],
@@ -1229,7 +1229,7 @@ class LockPage(Page):
             def done(texts):
                 self.helper(["policy", key, value], texts[0] + "\n", None, lock_on)
 
-            self._pin_dialog(_("Enter the PIN"), [_("Current PIN")], done, cancelled=self.shown)
+            self._pin_dialog(_("Lock screen"), [_("Enter your PIN")], done, cancelled=self.shown)
             return
         self.helper(["policy", key, value], "", None, lock_on)
 
@@ -1239,11 +1239,11 @@ class LockPage(Page):
     def change_pin(self):
         has_pin = system.lock_policy()["pin"] == "yes"
         current = (
-            _("Current PIN or recovery key")
+            _("Enter your PIN or recovery key")
             if system.home_state()["state"] != "plain"
-            else _("Current PIN")
+            else _("Enter your PIN")
         )
-        fields = ([current] if has_pin else []) + [_("New PIN"), _("New PIN again")]
+        fields = ([current] if has_pin else []) + [_("Enter a new PIN"), _("Confirm the new PIN")]
 
         def done(texts):
             new, again = texts[-2], texts[-1]
@@ -1275,7 +1275,7 @@ class LockPage(Page):
         note = None
         if FingerprintPage.available():
             note = _("Your fingerprints are removed too: they unlock only with a PIN.")
-        self._pin_dialog(_("Remove the PIN?"), [_("Current PIN")], done, note=note)
+        self._pin_dialog(_("Remove the PIN?"), [_("Enter your PIN")], done, note=note)
 
 
 # -- SIM card ---------------------------------------------------------------------------
@@ -1485,46 +1485,20 @@ class SimPage(Page):
             self.vm_entry.set_text(number)
         self.toast(_("Voicemail number saved") if number else _("Voicemail number removed"))
 
-    def _dialog(self, heading, fields, on_done):
-        """A dialog with SIM PIN fields (4 to 8 digits); on_done(texts) on
-        OK, the switch put back on Cancel. The fields are emptied either way."""
-        box = Gtk.ListBox()
-        box.add_css_class("boxed-list")
-        entries = []
-        for title in fields:
-            e = Adw.PasswordEntryRow(title=title)
-            e.set_input_purpose(Gtk.InputPurpose.PIN)
-            box.append(e)
-            entries.append(e)
-        body = _("%d to %d digits") % (sim.PIN_MIN, sim.PIN_MAX)
-        left = self.left_text(self.view.get("left"))
-        if left:
-            body += "\n" + left
-        d = Adw.AlertDialog.new(heading, body)
-        d.set_extra_child(box)
-        d.add_response("cancel", _("Cancel"))
-        d.add_response("ok", _("OK"))
-        d.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
-        d.set_close_response("cancel")
-        d.set_response_enabled("ok", False)
-
-        def changed(_e):
-            d.set_response_enabled("ok", all(sim.valid_sim_pin(x.get_text()) for x in entries))
-
-        for e in entries:
-            e.connect("changed", changed)
-
-        def response(_d, r):
-            texts = [e.get_text() for e in entries]
-            for e in entries:
-                e.set_text("")
-            if r == "ok":
-                on_done(texts)
-            else:
-                self.update()
-
-        d.connect("response", response)
-        d.present(self.window)
+    def _dialog(self, heading, prompts, on_done):
+        """The SIM PIN (4 to 8 digits) on the full-screen pad, one question
+        per prompt; on_done(answers) after the last, the switch put back on
+        Cancel. The digits go with the pad either way."""
+        hint = _("%d to %d digits") % (sim.PIN_MIN, sim.PIN_MAX)
+        steps = [pinpad.Step(p, hint, sim.valid_sim_pin, sim.PIN_MAX) for p in prompts]
+        pinpad.show(
+            self.window,
+            heading,
+            steps,
+            on_done,
+            cancelled=self.update,
+            note=self.left_text(self.view.get("left")) or None,
+        )
 
     def _answer(self, ok, error, saved):
         if ok:
@@ -1549,7 +1523,9 @@ class SimPage(Page):
                 ),
             )
 
-        self._dialog(_("Lock the SIM") if on else _("Unlock the SIM"), [_("Current SIM PIN")], done)
+        self._dialog(
+            _("Lock the SIM") if on else _("Unlock the SIM"), [_("Enter the SIM PIN")], done
+        )
 
     def change_pin(self):
         if self.simlock is None or not self.view["can_change"]:
@@ -1566,7 +1542,7 @@ class SimPage(Page):
 
         self._dialog(
             _("Change the SIM PIN"),
-            [_("Current SIM PIN"), _("New SIM PIN"), _("New SIM PIN again")],
+            [_("Enter the SIM PIN"), _("Enter a new SIM PIN"), _("Confirm the new SIM PIN")],
             done,
         )
 

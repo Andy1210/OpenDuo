@@ -10,7 +10,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
-from . import penscroll  # noqa: E402
+from . import penscroll, pinpad  # noqa: E402
 
 APP_ID = "org.duo2os.Settings"
 gettext.textdomain("duo-settings")
@@ -313,64 +313,39 @@ def inform(window, heading, body):
     return d
 
 
-def pin_dialog(window, heading, fields, on_done, cancelled=None, recovery=False, note=None):
-    """A dialog with PIN fields; on_done(list of texts). With the home
-    encrypted the first field of a change (or `recovery`) takes the
-    recovery key too. `note`: a line above the fields."""
+def pin_dialog(window, heading, prompts, on_done, cancelled=None, recovery=False, note=None):
+    """The lock screen's PIN, asked on the full-screen pad (pinpad.py):
+    one question per prompt ("Enter your PIN", "Enter a new PIN", "Confirm
+    the new PIN"); on_done(list of answers), cancelled() on Cancel. With the
+    home encrypted the first answer of a change (or with `recovery`) may be
+    the recovery key. `note`: a line under the hint."""
     from . import system
 
     encrypted = system.home_state()["state"] != "plain"
-    box = Gtk.ListBox()
-    box.add_css_class("boxed-list")
-    entries = []
-    for title in fields:
-        e = Adw.PasswordEntryRow(title=title)
-        e.set_input_purpose(Gtk.InputPurpose.PIN)
-        box.append(e)
-        entries.append(e)
-    body = _("%d to %d digits") % (system.PIN_MIN, system.PIN_MAX)
-    if recovery or (encrypted and len(fields) == 3):
-        body += _(", or the recovery key's %d digits") % system.RECOVERY_DIGITS
-    if note:
-        body = note + "\n\n" + body
-    d = Adw.AlertDialog.new(heading, body)
-    d.set_extra_child(box)
-    d.add_response("cancel", _("Cancel"))
-    d.add_response("ok", _("OK"))
-    d.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
-    d.set_close_response("cancel")
-    d.set_response_enabled("ok", False)
+    change = len(prompts) == 3
 
     def recovery_key(text):
-        digits = "".join(c for c in text if c not in " -")
-        return len(digits) == system.RECOVERY_DIGITS and digits.isascii() and digits.isdigit()
+        return len(text) == system.RECOVERY_DIGITS and text.isascii() and text.isdigit()
 
-    def changed(_e):
-        d.set_response_enabled(
-            "ok",
-            all(
-                system.valid_pin(x.get_text())
-                or (i == 0 and len(fields) == 3 and x.get_text())
-                or (i == 0 and (recovery or encrypted) and recovery_key(x.get_text()))
-                for i, x in enumerate(entries)
-            ),
-        )
+    steps = []
+    for i, prompt in enumerate(prompts):
+        takes_key = i == 0 and (recovery or (encrypted and change))
+        hint = _("%d to %d digits") % (system.PIN_MIN, system.PIN_MAX)
+        if takes_key:
+            hint += _(", or the recovery key's %d digits") % system.RECOVERY_DIGITS
 
-    for e in entries:
-        e.connect("changed", changed)
+        def valid(text, i=i, takes_key=takes_key):
+            # The current PIN of a change is taken as it is (an older rule's
+            # PIN still opens it); root checks it.
+            return (
+                system.valid_pin(text)
+                or (i == 0 and change and bool(text))
+                or (takes_key and recovery_key(text))
+            )
 
-    def response(_d, r):
-        texts = [e.get_text() for e in entries]
-        for e in entries:
-            e.set_text("")
-        if r == "ok":
-            on_done(texts)
-        elif cancelled:
-            cancelled()
-
-    d.connect("response", response)
-    d.present(window)
-    return d
+        max_len = system.RECOVERY_DIGITS if takes_key else system.PIN_MAX
+        steps.append(pinpad.Step(prompt, hint, valid, max_len))
+    return pinpad.show(window, heading, steps, on_done, cancelled, note)
 
 
 class Window(Adw.ApplicationWindow):
@@ -389,7 +364,10 @@ class Window(Adw.ApplicationWindow):
         self.split.set_min_sidebar_width(240)
         self.split.set_max_sidebar_width(300)
         self.toasts.set_child(self.split)
-        self.set_content(self.toasts)
+        # The top layer: the PIN pad (pinpad.py) covers the whole window.
+        self.pin_layer = Gtk.Overlay(child=self.toasts)
+        self.pin_pad = None
+        self.set_content(self.pin_layer)
         penscroll.install(self)  # the pen scrolls the pages like a finger (GTK: touch only)
 
         side = Adw.ToolbarView()
@@ -510,7 +488,8 @@ class App(Adw.Application):
         self.window.present()
 
 
-CSS = """
+CSS = (
+    """
 .touch-layout row.activatable:hover:not(:active) { background-color: transparent; }
 .touch-layout row.activatable:focus:not(:focus-visible) { background-color: transparent; }
 .settings-icon { -gtk-icon-size: 20px; margin-right: 4px; }
@@ -522,6 +501,8 @@ CSS = """
 .big-status { font-size: 1.6em; font-weight: 800; }
 .code-label { font-size: 2.2em; font-weight: 800; letter-spacing: 4px; }
 """
+    + pinpad.CSS
+)
 
 
 def main():
