@@ -58,7 +58,7 @@ below). The state of a typical phone and what is done about each:
 | kernel | OpenDuo's own (`openduo-kernel-surface-duo2-*`, or one put there by hand) | a Debian kernel would run its hooks, fill `/boot`, confuse the boot entries | `linux-image-*`, `linux-headers-*`, `flash-kernel`, `grub*`, `shim*`, `u-boot*` pinned to −1 (`/etc/apt/preferences.d/duo2-never`), refused by `duo2-update` |
 | systemd-boot | only `systemd-boot-efi` and `-tools` | the `systemd-boot` package's postinst runs `bootctl update`, its unit writes the ESP at boot | `systemd-boot` pinned to −1; the ESP is mounted read-only |
 | ESP (`/boot/efi`) | automounted read-only: kernels, DTBs, initramfs images, entries | only `duo2-boot` (packaged kernels) and `scripts/duo2-try` / `duo2-promote` write it | `duo2-update` compares every file's sha256 before and after; the packaged kernels' own files are expected to change |
-| firmware (`/usr/lib/firmware`) | the phone's own files, owned by no package | a Debian `firmware-*` package would overwrite them silently | `firmware-*` pinned to −1; downloaded packages are looked into; sha256 before and after |
+| firmware (`/usr/lib/firmware`) | the phone's own files, owned by no package | a Debian `firmware-*` package would overwrite them silently | `firmware-*` pinned to −1; downloaded packages are looked into; sha256 before and after (so nothing of ours writes there during an update: the fingerprint TA, which openduo-stock's installer may import then, has its own directory, `/opt/duo2-fingerprint-ta`) |
 | modules (`/usr/lib/modules`) | the running kernel's | — | sha256 before and after (a packaged kernel may take over its own release's files) |
 | `initramfs-tools` | `update_initramfs=no` | a trigger would build an initramfs | the conffile is kept (`--force-confold`) and checked afterwards |
 | mesa, libqmi, systemd | Debian's | GPU, modem, PID 1 behave differently | allowed; `duo2-update` says what to try afterwards |
@@ -160,7 +160,13 @@ options <the known-good entry's options> openduo.entry=openduo-<release>
 
 The options, the initramfs and the DTB name are the known-good entry's
 (`duo2.conf`), unless `/etc/duo2/boot.conf` says otherwise; the initramfs does
-not depend on the kernel. `n` counts the kernels installed on the phone, so the
+not depend on the kernel. An option the kernel itself needs is added whatever
+the options came from: the package's `boot.env` names it in
+`REQUIRED_OPTIONS` (since 2026-12-17 `efi=qcom_release_listeners`, the
+fingerprint reader's gatekeeper; merged into an `efi=` word already there),
+so a phone whose `duo2.conf` predates it gets it with its next kernel. The
+kernel package depends on the `openduo-maint` of its own build, whose
+duo2-boot does this. `n` counts the kernels installed on the phone, so the
 newest one sorts first.
 
 **Boot counting.** systemd-boot counts a try down before it boots the entry,
@@ -376,7 +382,9 @@ and `rescue.conf` stay untouched; blesses the entry; then switches to the
 testing channel, upgrades, and checks that the new files landed, the owner's
 settings and a unit the owner disabled stayed, the new kernel is tried first
 with the previous one kept, a failed kernel goes last, and a purged kernel
-leaves the ESP. The container has no systemd running, so the boot health
+leaves the ESP. It writes only `out/package-test/`: its packages (their
+keyring package names `file:/repo` and the throwaway key) never replace
+`out/packages/`. The container has no systemd running, so the boot health
 check itself is tested against the systemd the unit tests run under
 (`maint/tests/test_boot_health_systemd.py`, skipped without one).
 
@@ -466,7 +474,12 @@ package list with versions, the manually installed and held packages, `/etc`,
 the ESP as a tarball (for repairs by hand only), the sha256 of the ESP, the
 firmware and the running kernel's modules, and the packages repacked before an
 update. About 300 MB; 3 are kept. **It contains secrets** (WiFi passwords, ssh
-host keys, the lock PIN's hash, Bluetooth keys): only root reads it.
+host keys, the lock PIN's hash, Bluetooth keys): only root reads it. The
+fingerprint reader's state (`/var/lib/duo2-fingerprint`: the TA's template
+database, fprintd's records, gatekeeper's secret and handle) is never in it,
+and a restore never writes it, not even from a snapshot made before this rule:
+an older copy would bring back fingerprints that were removed, and gatekeeper's
+files must match what TrustZone keeps in RPMB (fingerprint/README.md).
 
 `duo2-snapshot create [--label L] [--repack PKG...] [--keep N]`, `list`, `show
 NAME`, `diff NAME` (the changes to `/etc`), `restore NAME etc|usr-local|opt|var-lib
@@ -491,7 +504,8 @@ The ways back, layer by layer:
 
 `duo2-backup` copies the GUI user's home (without caches: `maint/backup.filter`),
 the Android apps' data (`INCLUDE_ANDROID`) and the system's settings
-(`INCLUDE_SYSTEM`: `/etc`, `/var/lib/duo2*`, BlueZ, the package lists) to a NAS
+(`INCLUDE_SYSTEM`: `/etc`, `/var/lib/duo2*` but the fingerprint reader's
+state, BlueZ, the package lists: fingerprints are added again after a restore) to a NAS
 or a PC with rsync over ssh. Not copied: the Waydroid images (downloadable
 again), `/usr/local` and the system (rebuilt from the recipe). The target gets
 `current/` (the latest full copy) and `deleted/<date>/` (what a run replaced or
