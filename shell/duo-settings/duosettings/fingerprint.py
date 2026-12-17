@@ -108,11 +108,14 @@ def next_finger(enrolled):
 
 
 class Enrolment:
-    """One "Add a fingerprint": the touches taken, the most there can be
-    (NumEnrollStages: the most the TA takes plus fprintd's own duplicate
-    check; the TA ends sooner, as soon as it has enough of the finger, so
-    the line says "of up to"), the instruction and the end. A refused touch
-    (a retry) does not count.
+    """One "Add a fingerprint": the touches taken and how far along it is,
+    the instruction and the end. The progress is a percentage of the most
+    touches there can be (NumEnrollStages: the TA's own count of the touches
+    it still takes at most, after each touch it took, plus fprintd's
+    duplicate check; the TA ends sooner, as soon as it has enough of the
+    finger, and then it jumps to 100 %). It never goes back, stays below
+    100 % until fprintd says the fingerprint is stored ("completed"), and a
+    refused touch (a retry) does not count.
 
     status(result, done) takes an EnrollStatus signal; state is "touch"
     (going on), "done" (saved), "failed" or "timeout"."""
@@ -120,6 +123,7 @@ class Enrolment:
     def __init__(self, stages):
         self.stages = max(int(stages or 0), 1)
         self.passed = 0
+        self.shown = 0  # the percentage shown so far: it never goes back
         self.state = "touch"
         self.text = _("Touch the sensor.")
 
@@ -127,19 +131,23 @@ class Enrolment:
         if stages and stages > 0:
             self.stages = int(stages)
 
-    def fraction(self):
+    def percent(self):
+        """0-99 while it goes on, 100 only once the fingerprint is stored."""
         if self.state == "done":
-            return 1.0
-        return min(self.passed / self.stages, 0.97)
+            return 100
+        self.shown = max(self.shown, min(99, 100 * self.passed // self.stages))
+        return self.shown
 
-    def touch_label(self):
-        """The line "Touch N of up to M": the touch the user is on."""
+    def fraction(self):
+        return self.percent() / 100.0
+
+    def progress_label(self):
+        """The big line: the percentage, or how it ended."""
         if self.state == "done":
             return _("Fingerprint added")
         if self.state in ("failed", "timeout"):
             return _("Fingerprint not added")
-        total = max(self.stages, self.passed + 1)
-        return _("Touch %d of up to %d") % (min(self.passed + 1, total), total)
+        return _("%d%%") % self.percent()
 
     def status(self, result, done):
         kind = result[len("enroll-") :] if result.startswith("enroll-") else result

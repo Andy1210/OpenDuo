@@ -45,7 +45,7 @@ the token; not promoted):
 | Enrolment (begin 11/1, step 11/2, end 11/3) | works up to the store (2026-12-16, the owner's finger, from Settings, six times): 12-18 touches taken, 11/3 status 0; the store then failed (fixed, "Template storage"); a stored enrolment not yet seen |
 | Enrolment and storage with the owner's finger (2026-12-16, `+duo2.2`) | works: one finger enrolled from Settings, the database stored (325 KiB) |
 | Identification (11/4) and the template update (11/5) | works (2026-12-16, the owner's Touch to test): recognised; 11/5 updated the template and the database was stored |
-| libfprint's `fpc_duo2` driver (OpenDuo's libfprint 1:1.94.9-1+duo2.6), Debian's fprintd 1.94.5, Settings > Fingerprint, the lock screen | packaged (2026-12-17) and installed as an update; finger-less tests below ("Finger-less checks of the packages") |
+| libfprint's `fpc_duo2` driver (OpenDuo's libfprint 1:1.94.9-1+duo2.7), Debian's fprintd 1.94.5, Settings > Fingerprint, the lock screen | packaged (2026-12-17) and installed as an update; finger-less tests below ("Finger-less checks of the packages") |
 
 Details and the evidence: [docs/STOCK-KERNEL-GAPS.md](../docs/STOCK-KERNEL-GAPS.md), "Fingerprint:
 the QTEE probe".
@@ -162,6 +162,14 @@ armed while the screen is off). Identify waits for a lifted finger only after a 
 (a match, a miss, a refused touch), so one long touch is not read twice; a cancelled wait leaves
 nothing to lift. The engine raises `finger-needed` when the sensor is armed and `finger-down` at
 the interrupt (the driver's finger status: fprintd's `finger-present`, "Reading…").
+**The lift is proved twice** (since `+duo2.7`): after the HAL's finger-up report the engine arms
+finger-down detection (`10/3`) and takes the finger as lifted only when it stays quiet for 150 ms;
+an interrupt inside that window whose check (`10/11`) shows a finger is the same touch ("Lift
+your finger", the finger-up wait again after 60 ms), one without a finger a stray wake-up. In the
+enrolments of 2026-12-16 the finger-up wait alone reported "up" within 30 ms while the finger
+stayed on (`10/1` status 1, which the TA's handler gives when its coverage check finds no finger
+on the sensor: `fpc_sensor_check_finger_lost` 3; still on is status 0), the finger-down
+interrupt came at once, and one resting touch became two or three enrol steps ~0.35 s apart.
 
 **The event callback** (`fpc_tee.h`) is how the engine says what the finger must do: a short stable
 name, mapped to one libfprint retry/error and to the English text Android shows (below). The CLI
@@ -222,7 +230,24 @@ result per touch, so a step-8 touch counts and its hint is only logged.
 one less per taken touch (24 in all; a refused touch does not count). The TA ends sooner, as soon
 as the touches cover enough of the finger (its coverage reaches 100 %, read in `fpc_algo_enroll`):
 in the six enrolments of 2026-12-16 after 12, 12, 13, 14, 15 and 18 taken touches. The coverage is
-not sent to the host, so the count shown is "touch N of up to 24" (+ fprintd's duplicate check).
+not sent to the host (it is in the TA's enrol result, `FpcBioEnrolAdd`'s word that ends the
+enrolment at 100; 11/2 answers only the touches left), so Settings shows a percentage of the most
+touches: taken / (taken + at most N more), fprintd's duplicate check counted as one; it never goes
+back, stays below 100 % until the fingerprint is stored, and jumps to 100 % when the TA has enough.
+
+## Enrolling a second finger: the identify session (2026-12-17)
+
+The owner's second fingerprint failed after one touch ("Something went wrong"): fprintd's
+duplicate check (an identify, 11/4, which an empty database skips) answered no match with status
+0, and the begin enrol after it (11/1) answered `0xf11fc064`. That is the TA's `fpc_bio_to_result`
+of FpcBio error 100 (module 28, code -17): `FpcBioEnrolStart` refuses unless the biometry
+instance is idle, and 11/4's status 0 (match or no match) leaves its identify session open
+(`fpc_algo_begin_identify` + `fpc_algo_identify`; status 4 and errors end it in the TA). Only 11/5
+ends it (`FpcBioIdentifyFinish`, the template update when the touch matched, `end_identify`), and
+the HAL's `do_authenticate` runs 11/5 after every identify whose capture and identify status are 0;
+the engine ran it only after a match. Now it runs it after every 11/4 with status 0 (a no-match
+leaves the database as it is; a match may update it, then it is stored), and when that 11/5
+failed, the next identify or enrolment runs it first.
 
 ## Enrolment, the auth token, and the 3/6 finding
 
@@ -456,12 +481,14 @@ it serves only `<state dir>/ta-files` (root's, 0700, no symlinks), not the datab
 ## The front end: libfprint's `fpc_duo2` driver, fprintd, Settings
 
 - **Versions:** OpenDuo's `libfprint-2-2` / `libfprint-2-dev` / `gir1.2-fprint-2.0`
-  `1:1.94.9-1+duo2.6` (trixie's 1:1.94.9-1 plus one quilt patch; `+duo2.1` stored no
+  `1:1.94.9-1+duo2.7` (trixie's 1:1.94.9-1 plus one quilt patch; `+duo2.1` stored no
   database, "Template storage"; `+duo2.2` stored it; `+duo2.3`: the database kept in the TA, the
   early match, the finger status, no device without the TA; `+duo2.4`: one QTEE session per
   process, the database and gatekeeper rules of the first review; `+duo2.5`: a delete that empties
   a refused database says so, `templates.db.reset`; `+duo2.6`: the TA's directory is
-  `/opt/duo2-fingerprint-ta`). `libfprint-2-2` provides `libfprint-2-2-fpc-duo2 (= 6)`, which the fingerprint package depends on: no Debian libfprint
+  `/opt/duo2-fingerprint-ta`; `+duo2.7`: every identify session ended (11/5), the lift between
+  enrol touches proved, "Enrolling a second finger" below). `libfprint-2-2` provides
+  `libfprint-2-2-fpc-duo2 (= 7)`, which the fingerprint package depends on: no Debian libfprint
   has it, so a newer Debian `libfprint-2-2` (without this driver) cannot replace it unnoticed.
   Debian's own `fprintd` 1.94.5, unchanged: fprintd keeps its polkit checks, its per-user
   storage and the `net.reactivated.Fprint` D-Bus API. Its storage is the first of its unit's
@@ -538,9 +565,10 @@ when root refuses it. The page shows the reader, the enrolled fingerprints
 ("Fingerprint 1", ...: like Android the user does not pick a finger; the first free of
 right-thumb, left-index-finger, ... is used; at most five), **Add a fingerprint**, **Touch to
 test** and **Remove** (asked first). Adding: root's `Claim`, `EnrollStart`, a dialog with a drawn
-fingerprint inside a ring that fills per touch taken, "Touch N of up to M" (`num-enroll-stages`:
-the most the TA takes, 24, + fprintd's duplicate check; a refused touch does not count; the TA
-usually ends sooner, and the dialog then says "Fingerprint added"), the instruction for every
+fingerprint inside a ring that fills per touch taken, and the percentage ("45%": of
+`num-enroll-stages`, the most the TA takes, 24, + fprintd's duplicate check; a refused touch does
+not count; never back, below 100 % until stored; the TA usually ends sooner, and the dialog then
+says "Fingerprint added"), the instruction for every
 `EnrollStatus` (the table's Android texts; after a taken touch "Keep touching the sensor. Move
 your finger a little each time.": the TA ends when the touches cover enough of the finger;
 fprintd's one `enroll-retry-scan` stands for "couldn't read / dirty / try again": "Couldn't read
@@ -621,8 +649,8 @@ the 54 ms push before its first touch.
 
 | Package | What | Where from |
 |---|---|---|
-| `openduo-fingerprint-surface-duo2` | `duo2-fingerprintd` (the CLI, diagnostics) and the polkit rule; depends on `fprintd`, `libfprint-2-2 (>= 1:1.94.9-1+duo2.6)` and `libfprint-2-2-fpc-duo2 (>= 6)` (only OpenDuo's libfprint provides it); conflicts with `libpam-fprintd`; its copyright carries libqcomtee's notice | this directory (`install-files.sh`) |
-| `libfprint-2-2`, `gir1.2-fprint-2.0` 1:1.94.9-1+duo2.6 | the driver, fprintd's drop-in | OpenDuo's archive, pinned (o=OpenDuo, 990) over Debian's |
+| `openduo-fingerprint-surface-duo2` | `duo2-fingerprintd` (the CLI, diagnostics) and the polkit rule; depends on `fprintd`, `libfprint-2-2 (>= 1:1.94.9-1+duo2.7)` and `libfprint-2-2-fpc-duo2 (>= 7)` (only OpenDuo's libfprint provides it); conflicts with `libpam-fprintd`; its copyright carries libqcomtee's notice | this directory (`install-files.sh`) |
+| `libfprint-2-2`, `gir1.2-fprint-2.0` 1:1.94.9-1+duo2.7 | the driver, fprintd's drop-in | OpenDuo's archive, pinned (o=OpenDuo, 990) over Debian's |
 | `fprintd` 1.94.5 | the daemon | Debian |
 | `openduo-stock-surface-duo2` | the TA, imported from the ACTIVE slot's modem partition (the first-boot import; on every upgrade `duo2-stock-import --fingerprint --if-changed`: again when the active slot or its modem changed, `stock/README.md`) | the phone |
 | `openduo-duo-shell`, `openduo-duo-settings` | the lock screen and `duo-lock-helper` (adding / removing a fingerprint after the PIN), Settings > Fingerprint | shell/ |

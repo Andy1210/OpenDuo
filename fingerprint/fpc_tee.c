@@ -206,6 +206,7 @@ struct fpc_tee {
     /* The last capture of an identify had a finger on the sensor: the next
      * one waits for it to go up first (a resting finger is not read twice). */
     int need_lift;
+    int identify_open; /* an 11/4 the TA has not finished (11/5 not run yet) */
 };
 
 /* The stable event names (used by the CLI and the README mapping table). */
@@ -697,10 +698,10 @@ static int wait_finger(struct fpc_tee *fp, long deadline) {
  */
 #define FINGER_ON_MS 300
 
-static int wait_finger_up(struct fpc_tee *fp, long deadline) {
+static int wait_finger_up(struct fpc_tee *fp, long deadline, int *told_p) {
     long t0 = now_ms(), until;
     int32_t st;
-    int r, told = 0;
+    int r, told = *told_p;
 
     st = sensor_cmd(fp, 2, NULL, 0);
     if (st) return -EIO;
@@ -710,7 +711,7 @@ static int wait_finger_up(struct fpc_tee *fp, long deadline) {
         if (r == 0 && !told && until < deadline) {
             say("the finger is on the sensor: lift it\n");
             emit(fp, FPC_WAIT_FINGER_UP, 0, 0);
-            told = 1;
+            told = *told_p = 1;
             continue;
         }
         if (r <= 0) {
@@ -729,10 +730,78 @@ static int wait_finger_up(struct fpc_tee *fp, long deadline) {
         }
         if (!told) {
             emit(fp, FPC_WAIT_FINGER_UP, 0, 0);
-            told = 1;
+            told = *told_p = 1;
         }
         st = sensor_cmd(fp, 2, NULL, 0);
         if (st) return -EIO;
+    }
+}
+
+/* A pause that fpc_tee_cancel() ends: 0, or -ECANCELED. */
+static int pause_ms(struct fpc_tee *fp, int ms) {
+    struct pollfd pfd = { .fd = fp->cancel_fd, .events = POLLIN };
+
+    if (cancelled(fp)) return -ECANCELED;
+    if (poll(&pfd, 1, ms) > 0 || cancelled(fp)) return -ECANCELED;
+    return 0;
+}
+
+/*
+ * The lift between two touches, proved twice. The HAL's finger-up wait
+ * (wait_finger_up: 10/2, 10/11, 10/1) alone is not enough on this phone: in
+ * the enrolments of 2026-12-16 it reported the finger up within 30 ms while
+ * the finger stayed on (10/1 status 1: the TA's coverage check found no
+ * finger), the finger-down detection armed right after it (10/3) raised its
+ * interrupt at once (the line already high), and one resting touch became
+ * two or three enrol steps, ~0.35 s apart. So the finger counts as lifted
+ * only when, after that report, the armed finger-down detection stays quiet
+ * for FINGER_REST_MS: no finger can come off and land again that fast. An
+ * interrupt inside that window whose check (10/11) shows a finger is the
+ * same touch: "lift your finger" (once), and the finger-up wait again after
+ * a short pause; one without a finger is a stray wake-up and is let pass.
+ * 1 = lifted, and the sensor is armed for the next touch (finger-down,
+ * quiet); 0 = DEADLINE passed; < 0 = an error or -ECANCELED.
+ */
+#define FINGER_REST_MS 150
+#define FINGER_REST_PAUSE_MS 60
+
+static int wait_lift(struct fpc_tee *fp, long deadline) {
+    long armed;
+    int32_t st;
+    int r, told = 0, again = 0;
+
+    for (;;) {
+        r = wait_finger_up(fp, deadline, &told);
+        if (r <= 0) return r;
+        st = sensor_cmd(fp, 3, NULL, 0);
+        if (st) return -EIO;
+        armed = now_ms();
+        r = irq_wait_high(fp,
+                          armed + FINGER_REST_MS < deadline ? armed + FINGER_REST_MS : deadline);
+        if (r < 0) return r;
+        if (r == 0) {
+            if (now_ms() >= deadline) return 0;
+            if (again) say("the finger is off now (%d same-touch reports before)\n", again);
+            return 1;
+        }
+        st = sensor_cmd(fp, 0xb, NULL, 0); /* read and clear: is it a finger? */
+        if (st < 0) return -EIO;
+        if (st == 0) {
+            say("a wake-up without a finger %ld ms after arming: armed again\n", now_ms() - armed);
+            if (sensor_cmd(fp, 3, NULL, 0)) return -EIO;
+            return 1;
+        }
+        again++;
+        say("finger-up reported, but a finger is on the sensor %ld ms after arming: the same "
+            "touch, waiting for it to lift\n",
+            now_ms() - armed);
+        if (!told) {
+            emit(fp, FPC_WAIT_FINGER_UP, 0, 0);
+            told = 1;
+        }
+        r = pause_ms(fp, FINGER_REST_PAUSE_MS);
+        if (r < 0) return r;
+        if (now_ms() >= deadline) return 0;
     }
 }
 
@@ -745,12 +814,13 @@ static int wait_finger_up(struct fpc_tee *fp, long deadline) {
  * FPC_FINGER_NEEDED once armed, FPC_FINGER_DOWN at the interrupt: the
  * caller's "touch the sensor" and "reading".
  */
-static int finger_down_irq(struct fpc_tee *fp, long deadline) {
-    int32_t st = sensor_cmd(fp, 3, NULL, 0);
+static int finger_down_irq(struct fpc_tee *fp, long deadline, int arm) {
+    int32_t st = arm ? sensor_cmd(fp, 3, NULL, 0) : 0;
     int r;
 
     if (st) return -EIO;
-    say("armed: interrupt line %d; waiting for a touch\n", irq_level(fp));
+    say("%s: interrupt line %d; waiting for a touch\n", arm ? "armed" : "still armed",
+        irq_level(fp));
     emit(fp, FPC_FINGER_NEEDED, 0, 0);
     r = irq_wait_high(fp, deadline);
     if (r > 0) emit(fp, FPC_FINGER_DOWN, 0, 0);
@@ -786,14 +856,15 @@ static const char *capture_status_name(int32_t st) {
 static int capture_image(struct fpc_tee *fp, long deadline, int32_t *status, int lift_first) {
     uint8_t arg[16];
     int32_t st = 1;
-    int quick = 0, tries = 0, r = 1;
+    int quick = 0, tries = 0, r = 1, armed = 0;
     long t0, waited;
 
-    if (lift_first) r = wait_finger_up(fp, deadline);
-    if (lift_first && r > 0) fp->need_lift = 0;
+    if (lift_first) r = wait_lift(fp, deadline); /* leaves the sensor armed */
+    if (lift_first && r > 0) fp->need_lift = 0, armed = 1;
     while (r > 0) {
         t0 = now_ms();
-        r = finger_down_irq(fp, deadline);
+        r = finger_down_irq(fp, deadline, !armed);
+        armed = 0;
         if (r <= 0) {
             say("no touch within %ld ms (%d)\n", now_ms() - t0, r);
             break;
@@ -1407,12 +1478,46 @@ int fpc_tee_clear(struct fpc_tee *fp) { return db_reset(fp) ? -1 : 0; }
  * finger to go up first, so a resting finger is never read twice; a cancel
  * while waiting for a touch (the screen went off) ends that.
  */
+/*
+ * 11/5 ends the TA's identify session: FpcBioIdentifyFinish, the template
+ * update when the touch matched (byte 8 = 1 when the database changed),
+ * end_identify. An 11/4 that answers status 0 leaves the session open, match
+ * or no match (status 4 and errors end it in the TA itself), and while it is
+ * open the TA's begin enrol (11/1) is refused with FpcBio error 100 (the
+ * biometry instance is not idle) = 0xf11fc064 (module 28, code -17). The
+ * HAL's do_authenticate runs 11/5 after every identify with capture and
+ * identify status 0; so does this. 1 = it changed the database, 0 = not,
+ * < 0 = the TA refused it (the session stays marked open and the next
+ * identify or enrolment runs 11/5 again first).
+ */
+static int identify_finish(struct fpc_tee *fp) {
+    uint32_t updated = 0;
+    int32_t st = bio_cmd(fp, 5, &updated, sizeof(updated), "update template / end identify");
+
+    if (st != 0) return -EIO;
+    fp->identify_open = 0;
+    return updated ? 1 : 0;
+}
+
+/* An identify session left open (its 11/5 failed): end it before the next
+ * biometry operation. The TA's copy of the database may have changed. */
+static int identify_close_stale(struct fpc_tee *fp) {
+    int r;
+
+    if (!fp->identify_open) return 0;
+    say("an identify session is still open in the TA: ending it first\n");
+    fp->db_loaded = 0;
+    r = identify_finish(fp);
+    return r < 0 ? r : 0;
+}
+
 int fpc_tee_identify(struct fpc_tee *fp, int seconds, int touches) {
     uint8_t buf[8 + 4 + 24];
-    uint32_t fid = 0, updated = 0;
+    uint32_t fid = 0;
     int32_t st;
     int r;
 
+    identify_close_stale(fp);
     if (db_load(fp)) return -EIO;
     r = capture_rounds(fp, seconds, touches, fp->need_lift); /* acquired / timeout events */
     if (r == 1 || r == -EAGAIN)
@@ -1437,32 +1542,36 @@ int fpc_tee_identify(struct fpc_tee *fp, int seconds, int touches) {
     ((uint32_t *)buf)[0] = TGT_BIO;
     ((uint32_t *)buf)[1] = 4;
     st = ta_cmd(fp, buf, sizeof(buf));
-    fid = ((uint32_t *)buf)[2];
+    fid = st == 0 ? ((uint32_t *)buf)[2] : 0;
     memset(buf, 0, sizeof(buf));
     say("identify (11/4): status 0x%08x (%d)\n", (uint32_t)st, fpc_code(st));
     if (st < 0) {
         emit(fp, FPC_ERROR_HW, 0, 0);
         return -EIO;
     }
-    if (!fid) {
+    /* The answer first: the session's end below does not change it. */
+    if (!fid)
         emit(fp, FPC_NO_MATCH, 0, 0);
-        return 0;
-    }
-    /* The answer first: the template update below does not change it. */
-    emit(fp, FPC_MATCH, 0, fid);
+    else
+        emit(fp, FPC_MATCH, 0, fid);
+    if (st != 0) return 0; /* status 4 (no match): the TA ended the session itself */
     /*
-     * After a match the HAL lets the TA fold the touch into the template
-     * (11/5; byte 8 = 1 when it changed the database) and stores the
-     * database when it did. Stored atomically, the replaced file kept as
-     * .prev; a failure leaves the file as it was, and the next operation
-     * loads it again.
+     * Status 0 leaves the TA's identify session open, match or no match:
+     * 11/5 ends it (identify_finish), as the HAL does after every identify.
+     * After a match the TA may fold the touch into the template; the
+     * database is stored when it did. Stored atomically, the replaced file
+     * kept as .prev; a failure leaves the file as it was, and the next
+     * operation loads it again.
      */
+    fp->identify_open = 1;
     fp->db_loaded = 0;
-    st = bio_cmd(fp, 5, &updated, sizeof(updated), "update template");
-    if (st == 0 && !updated) {
+    r = identify_finish(fp);
+    if (r == 0) {
         fp->db_loaded = 1;
-    } else if (st == 0 && db_store(fp, 1)) {
+    } else if (r > 0 && db_store(fp, 1)) {
         say("the template update was not stored: the file stays as it was\n");
+    } else if (r < 0) {
+        say("the identify session could not be ended: tried again before the next operation\n");
     }
     return 0;
 }
@@ -1538,6 +1647,10 @@ int fpc_tee_enrol(struct fpc_tee *fp, uint32_t *new_id, int seconds) {
     int taken = 0, n0, n1, i, j, r;
 
     if (new_id) *new_id = 0;
+    if (identify_close_stale(fp)) {
+        emit(fp, FPC_ERROR_HW, 0, 0);
+        return -EIO;
+    }
     if (db_load(fp)) return -EIO;
     n0 = bio_get_finger_ids(fp, before, DB_MAX_TEMPLATES);
     if (n0 < 0) {
@@ -1978,7 +2091,9 @@ int fpc_tee_wait_finger(struct fpc_tee *fp, int seconds) {
 }
 
 int fpc_tee_wait_finger_up(struct fpc_tee *fp, int seconds) {
-    return wait_finger_up(fp, now_ms() + seconds * 1000L);
+    int told = 0;
+
+    return wait_finger_up(fp, now_ms() + seconds * 1000L, &told);
 }
 
 int fpc_tee_capture(struct fpc_tee *fp, int seconds, int touches) {
