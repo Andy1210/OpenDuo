@@ -5,7 +5,9 @@
 // a "manager" session only), so Files said "Not authorized". Narrow on
 // purpose: only org.freedesktop.udisks2.filesystem-mount (removable and
 // other non-system devices; NOT filesystem-mount-system, a system device's
-// mount, and NOT filesystem-mount-other-seat), filesystem-unmount-others
+// mount), eject-media and power-off-drive, each also as its -other-seat
+// action (the user's session has no seat, so udisks2 asks the -other-seat
+// action for every stick); filesystem-unmount-others
 // is not granted either (the user unmounts their own mounts), and nothing
 // else of udisks2 (no formatting, no loop devices, no encryption, no
 // modify-device). @USER@ is replaced at install (the GUI user).
@@ -15,7 +17,10 @@ polkit.addRule(function(action, subject) {
     }
     if (action.id == "org.freedesktop.udisks2.filesystem-mount" ||
         action.id == "org.freedesktop.udisks2.eject-media" ||
-        action.id == "org.freedesktop.udisks2.power-off-drive") {
+        action.id == "org.freedesktop.udisks2.power-off-drive" ||
+        action.id == "org.freedesktop.udisks2.filesystem-mount-other-seat" ||
+        action.id == "org.freedesktop.udisks2.eject-media-other-seat" ||
+        action.id == "org.freedesktop.udisks2.power-off-drive-other-seat") {
         return polkit.Result.YES;
     }
     return polkit.Result.NOT_HANDLED;
