@@ -84,7 +84,7 @@ not available.
 | GPU | Works | Adreno 660 with Mesa freedreno (OpenGL 4.6, OpenGL ES 3.2) and turnip (Vulkan) |
 | Hardware video decoding | Partial | H.264 and HEVC in mpv, GStreamer and Pipeline (YouTube). VP9 in hardware crashes the video firmware, so it is decoded in software; the chip has no AV1; browsers decode in software |
 | WiFi | Works | 2.4 and 5 GHz, Wi-Fi 6, the factory MAC address, the regulatory country from the mobile network. Off while asleep; wake-on-WLAN is built but off and not tested |
-| Bluetooth | Partial | The controller works with its factory address; the pen pairs; headphones play music (A2DP), and the sound moves to them when they connect and back to the speakers when they go. Keyboards are not tested |
+| Bluetooth | Works | The controller works with its factory address; the pen, keyboards and mice pair and work; headphones play music (A2DP), the output can be chosen in Settings, and the sound moves to them when they connect and back to the speakers when they go. Calls through a Bluetooth headset are not tested yet |
 | Mobile data | Works | LTE and 5G (NSA); 5G only while a screen is on and WiFi is not connected, to save power |
 | Calls | Works | Incoming and outgoing over VoLTE, or over 2G fallback (CSFB) where the network has no VoLTE; earpiece, speakerphone, mute, DTMF, ringtones, do not disturb; a call wakes the phone |
 | VoLTE | Works | IMS registers over LTE at every start: calls with sound both ways and SMS both ways, also with 2G and 3G switched off. Emergency calls are left to the modem, as on Android (over LTE where the network has no 2G; not dialled in a test). Tested with one operator; another operator's VoLTE depends on the modem's own carrier configuration |
