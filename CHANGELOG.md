@@ -36,6 +36,29 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   temperature handling; Microsoft's "Long Life" charge hold exposed (where it
   stops charging is not measured yet).
 - Boot splash on both panels, shown from the initramfs; a rescue boot entry.
+- Fingerprint reader (fingerprint/README.md): the sensor in the power button
+  works through the phone's own trusted application in TrustZone, which the
+  stock import copies from the active slot's modem partition (never shipped;
+  a phone imported earlier gets it with the update, and again after an
+  Android update changes it). Settings > Fingerprint adds (a progress ring
+  and Android's instructions), tests ("Reading..." the moment the finger
+  lands, the result in about 0.2 s) and removes fingerprints; adding or
+  removing one needs the PIN, checked by the system itself, not only by the
+  page (no app can add a fingerprint). The PIN
+  lock screen unlocks with a touch of the power button ("Touch the power
+  button to unlock"); the PIN works at any time and is required after a
+  restart, after 72 hours without it, and after 20 misses in a row (every 5
+  misses lock the reader for 30 s; with the screen state unknown the lock
+  screen offers no fingerprint). Removing the PIN removes every
+  fingerprint, also when the reader does not work; fingerprints are never in
+  backups or snapshots, so a restore cannot bring one back. sudo and login stay PIN
+  or password only (`libpam-fprintd` cannot be installed beside it). New
+  packages: `openduo-fingerprint-surface-duo2`, OpenDuo's `libfprint-2-2`
+  (pinned; only OpenDuo's satisfies the dependency) with Debian's
+  `fprintd`; the kernel brings the sensor's driver and boots with
+  `efi=qcom_release_listeners` (added to an existing phone's boot entry by
+  the kernel update). Dual boot: OpenDuo's gatekeeper record lives in RPMB
+  under its own user id; Android's records are not touched.
 
 ### Compositor
 - Own dual-screen Wayland compositor (Smithay): windows span or snap across the
