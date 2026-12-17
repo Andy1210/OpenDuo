@@ -1,0 +1,22 @@
+// duo2-os: the phone's GUI user may mount and unmount USB sticks and cards,
+// eject them and power off their drive (Files / Nautilus), without a
+// password. udisks2's own policy allows these to an ACTIVE local session
+// (allow_active), and duo-wc's session has no logind session (the user has
+// a "manager" session only), so Files said "Not authorized". Narrow on
+// purpose: only org.freedesktop.udisks2.filesystem-mount (removable and
+// other non-system devices; NOT filesystem-mount-system, a system device's
+// mount, and NOT filesystem-mount-other-seat), filesystem-unmount-others
+// is not granted either (the user unmounts their own mounts), and nothing
+// else of udisks2 (no formatting, no loop devices, no encryption, no
+// modify-device). @USER@ is replaced at install (the GUI user).
+polkit.addRule(function(action, subject) {
+    if (subject.user != "@USER@") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    if (action.id == "org.freedesktop.udisks2.filesystem-mount" ||
+        action.id == "org.freedesktop.udisks2.eject-media" ||
+        action.id == "org.freedesktop.udisks2.power-off-drive") {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});
