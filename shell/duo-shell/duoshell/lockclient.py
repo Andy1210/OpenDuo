@@ -18,6 +18,12 @@ an emergency keypad on the lock screen: only emergency numbers are dialled
 from it (emergencymodel.py; the list comes from the shell, which checks the
 number again and places the call), the call then shows on the call card.
 
+A PIN lock also unlocks with a fingerprint (fingermodel.py): it runs
+`duo-lock-helper fingerprint` while it is up, which keeps the reader
+claimed, pauses it while the screen is off (duo-wc's event stream says
+when) and shows what the reader does on the line under "Enter PIN". The
+PIN works all the time.
+
 `duo-lock --set-pin` sets a PIN; `duoctl unlock` ends any lock from ssh.
 """
 
@@ -34,7 +40,17 @@ from protocols.viewporter import WpViewporter
 from protocols.wayland import WlCompositor, WlOutput, WlSeat, WlShm
 from pywayland.client import Display
 
-from . import callsmodel, emergencymodel, lockpad, lockstore, svgicon, timefmt, wallpaper, wc
+from . import (
+    callsmodel,
+    emergencymodel,
+    fingermodel,
+    lockpad,
+    lockstore,
+    svgicon,
+    timefmt,
+    wallpaper,
+    wc,
+)
 
 FONT = "Cantarell"
 KEY_CODES = {
@@ -51,6 +67,13 @@ KEY_CODES = {
     14: "back",
     28: "ok",
     96: "ok",
+}
+
+
+FINGER_RGBA = {
+    fingermodel.HINT_TONE: (1, 1, 1, 0.6),
+    fingermodel.BUSY_TONE: (0.62, 0.8, 1, 0.95),
+    fingermodel.BAD_TONE: (1, 0.45, 0.45, 1),
 }
 
 
@@ -106,6 +129,64 @@ def verify_pin(pin):
     return "wrong", 0
 
 
+class FingerHelper:
+    """`sudo -n duo-lock-helper fingerprint` (fingerunlock.py): its lines
+    in, pause / resume out; closing its stdin ends it (the reader is
+    released)."""
+
+    def __init__(self):
+        import subprocess
+
+        self.proc = subprocess.Popen(
+            ["sudo", "-n", lockstore.HELPER, "fingerprint"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            close_fds=True,
+        )
+        os.set_blocking(self.proc.stdout.fileno(), False)
+        self.buf = b""
+
+    def fileno(self):
+        return self.proc.stdout.fileno()
+
+    def lines(self):
+        """The complete lines read now, and whether the helper is gone."""
+        try:
+            data = os.read(self.fileno(), 4096)
+        except (BlockingIOError, InterruptedError):
+            return [], False
+        except OSError:
+            data = b""
+        self.buf += data
+        out = []
+        while b"\n" in self.buf:
+            line, self.buf = self.buf.split(b"\n", 1)
+            out.append(line.decode("utf-8", "replace").strip())
+        if len(self.buf) > 4096:
+            self.buf = b""
+        return out, not data
+
+    def send(self, word):
+        try:
+            self.proc.stdin.write((word + "\n").encode())
+            self.proc.stdin.flush()
+        except OSError:
+            pass  # it has ended: its last lines say why
+
+    def stop(self, wait_s=1.5):
+        import subprocess
+
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.proc.wait(timeout=wait_s)  # it releases the reader, then ends
+        except subprocess.TimeoutExpired:
+            log("the fingerprint helper is still ending")
+        self.proc.stdout.close()
+
+
 class LockClient:
     def __init__(self, has_pin):
         # No PIN: a swipe up unlocks.
@@ -139,6 +220,13 @@ class LockClient:
         self.offer = dict(emergencymodel.DEFAULT_OFFER)
         self.call_sock = call_socket()
         self.call_buf = b""
+        # Fingerprint unlock (fingermodel.py): the helper while a PIN lock is
+        # up, and duo-wc's event stream for the screen on / off.
+        self.finger = None
+        self.view = fingermodel.FingerView()
+        self.events = None
+        self.event_lines = wc.LineBuffer()
+        self.lit = None
         registry = self.display.get_registry()
         registry.dispatcher["global"] = self._global
         self.display.roundtrip()
@@ -198,16 +286,40 @@ class LockClient:
                 self._configure(p, ls, serial, w, h)
             )
         self.display.flush()
+        if not self.swipe:
+            self.start_finger()
+        try:
+            return self.loop()
+        finally:
+            self.stop_finger()
+
+    def loop(self):
         fd = self.display.get_fd()
         while self.done is None:
             self.display.dispatch(block=False)
             self.display.flush()
-            ticking = self.entry.waiting(time.time()) or (self.call or {}).get("kind") == "active"
+            mono = time.monotonic()
+            ticking = (
+                self.entry.waiting(time.time())
+                or (self.call or {}).get("kind") == "active"
+                or self.view.ticking(mono)
+            )
             timeout = 1.0 if ticking else 60 - time.localtime().tm_sec + 0.05
+            if self.view.held_until is not None:
+                timeout = max(0.0, min(timeout, self.view.held_until - mono))
             fds = [fd] + ([self.call_sock] if self.call_sock is not None else [])
+            fds += [x for x in (self.finger, self.events) if x is not None]
             readable, _, _ = select.select(fds, [], [], timeout)
             if self.call_sock is not None and self.call_sock in readable:
                 self.read_call()
+            if self.events is not None and self.events in readable:
+                self.read_events()
+            if self.finger is not None and self.finger in readable:
+                self.read_finger()
+            if self.view.due(time.monotonic()) and self.lit is not False:
+                log("unlocked with a fingerprint")
+                self.unlock()
+                break
             if fd in readable:
                 if self.display.dispatch(block=True) < 0:
                     log("lost the compositor")
@@ -215,6 +327,98 @@ class LockClient:
             elif not readable:
                 self.redraw()
         return self.done
+
+    # -- the fingerprint -------------------------------------------------------------
+
+    def start_finger(self):
+        """The screen state from duo-wc, then the helper that follows it (a
+        lock that starts with the screen off pauses it at once). Without
+        the screen state there is no fingerprint unlock: a touch in a pocket
+        must not unlock a phone whose screen is off; the PIN still does."""
+        if self.events is None:
+            try:
+                s = wc.connect(2.0)
+                s.sendall(b'{"id":1,"request":"subscribe"}\n')
+                s.setblocking(False)
+                self.events = s
+            except OSError as e:
+                log("no screen state from duo-wc (%s): no fingerprint unlock" % e)
+                return
+        try:
+            self.finger = FingerHelper()
+        except OSError as e:
+            log("no fingerprint unlock: %s" % e)
+            self.finger = None
+
+    def stop_finger(self):
+        if self.finger is not None:
+            self.finger.stop()
+            self.finger = None
+        if self.events is not None:
+            self.events.close()
+            self.events = None
+
+    def read_finger(self):
+        lines, gone = self.finger.lines()
+        mono = time.monotonic()
+        for line in lines:
+            action = self.view.feed(line, mono)
+            if action == "unlock":
+                log("unlocked with a fingerprint")
+                self.unlock()
+                return
+        if gone:
+            self.finger.stop(0.5)
+            self.finger = None
+        self.redraw()
+
+    def read_events(self):
+        try:
+            data = self.events.recv(65536)
+        except (BlockingIOError, InterruptedError):
+            return
+        except OSError:
+            data = b""
+        if not data:
+            # the screen state is unknown from now on: no fingerprint
+            # unlock (a held match is dropped), the PIN still unlocks
+            log("duo-wc's event stream closed: no fingerprint unlock")
+            self.events.close()
+            self.events = None
+            if self.finger is not None:
+                self.finger.stop()
+                self.finger = None
+            self.view.screen_off()
+            self.view.feed("unavailable no-screen", time.monotonic())
+            self.redraw()
+            return
+        for message in self.event_lines.feed(data):
+            st = (message.get("ok") or {}).get("state") if "ok" in message else None
+            if message.get("event") == "state":
+                st = message.get("state")
+            if isinstance(st, dict):
+                self.screen(bool(st.get("lit")) and not st.get("ambient"))
+
+    def screen(self, lit):
+        """The screen came on (resume: a finger on the power button is read
+        at once) or went off (pause: no touch in a pocket counts)."""
+        if lit == self.lit:
+            return
+        self.lit = lit
+        if lit and self.finger is None and self.view.retry_worth():
+            # it gave up while something else had the reader: again
+            self.view = fingermodel.FingerView()
+            self.start_finger()
+            return
+        if self.finger is None:
+            return
+        if lit:
+            self.view.resumed(time.monotonic())
+            self.finger.send("resume")
+        else:
+            self.view.screen_off()
+            self.view.paused()
+            self.finger.send("pause")
 
     # -- the call card ---------------------------------------------------------------
 
@@ -392,6 +596,7 @@ class LockClient:
         self.lock.unlock_and_destroy()
         self.display.roundtrip()
         self.done = 0
+        self.stop_finger()  # the reader is released with the lock
 
     # -- input -----------------------------------------------------------------------
 
@@ -694,6 +899,13 @@ class LockClient:
         else:
             ctx.set_source_rgba(1, 1, 1, 0.6)
             centred(ctx, "Enter PIN", w / 2, y, 17)
+        finger = self.view.text(time.monotonic()) if self.call is None else None
+        if finger is not None:
+            # The fingerprint's line, between the prompt and the keypad.
+            text, tone = finger
+            ctx.set_source_rgba(*FINGER_RGBA[tone])
+            ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+            fit(ctx, text, w / 2, y + 24, 14, w * 0.9)
 
         for key, cx, cy, r in panel.keys:
             ctx.arc(cx, cy, r, 0, 2 * math.pi)

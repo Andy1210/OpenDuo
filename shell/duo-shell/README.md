@@ -734,7 +734,8 @@ for `pen_input = all`.
 | `duoshell/pen.py`, `duoshell/penmodel.py` | the pen's top button (duo-wc's `pen_button`: the note app, a screenshot, the quick menu) and its low-battery notice; pen.conf, the actions, which device is a Surface pen, the once-only battery rule (pure, `tests/test_penmodel.py`) |
 | `duoshell/widgets.py`, `duoshell/swipe.py` | swipe-to-dismiss boxes and icons; the swipe rules (pure) |
 | `duoshell/lockclient.py`, `duoshell/lockpad.py`, `duo-lock` | the lock screen client; swipe, PIN, keypad, back-off (pure) |
-| `duoshell/lockstore.py`, `duo-lock-helper` | the PIN and the lock's rules, root's (`/var/lib/duo2-lock`): the policy, the back-off (pure); the one door to them (sudoers: verify, set, clear, status, policy) |
+| `duoshell/fingermodel.py`, `duoshell/fingerunlock.py` | the lock screen's fingerprint unlock: what the line says and when a match unlocks (pure, `tests/test_fingermodel.py`); root's side of `duo-lock-helper fingerprint`, fprintd's client (the helper's rules: `tests/test_lockstore.py`) |
+| `duoshell/lockstore.py`, `duo-lock-helper` | the PIN and the lock's rules, root's (`/var/lib/duo2-lock`): the policy, the back-off (pure); the one door to them (sudoers: verify, set, clear, status, policy, home, fingerprint, fingerprint-enrol, fingerprint-delete) |
 | `duoshell/launchermodel.py` | the app drawer's list view: sections, the A-Z index, grid / list (pure) |
 | `duoshell/mobile.py`, `duoshell/mobilemodel.py`, `duoshell/simpin.py`, `tests/fake_mm.py` | ModemManager (the SIM's lock, signal, operator, the PIN sent); what the bar, the data tile and the PIN dialog show, the PIN / PUK entry (pure); the dialog; a fake ModemManager for trying it |
 | `duoshell/ambient.py`, `duoshell/ambientmodel.py` | the closed phone's peek / glance strips (who calls while a call rings); where and what, the call line's fit (pure) |
@@ -916,6 +917,41 @@ either:
   then 30 s, doubling with each further one up to 15 min), so no app can
   guess through the helper faster. `install.sh` moves an old lock.conf PIN
   over (`migrate`, the installer's only).
+
+**Fingerprint unlock** (2026-12-17, fingerprint/README.md "Unlocking the lock
+screen"): with a PIN and an enrolled fingerprint, the PIN lock also unlocks with
+a touch of the power button. `duo-lock` starts `sudo -n duo-lock-helper
+fingerprint` (the sudoers rule's new command; `fingerunlock.py`, root's side:
+fprintd claimed for the GUI user while the lock is up, `VerifyStart("any")`,
+one line per result) and shows its line under "Enter PIN" (`fingermodel.py`,
+pure): "Touch the power button to unlock", "Reading fingerprint…", "Not
+recognized", the retry texts, the lockout's seconds, "PIN required after
+restart" / "for additional security" / "Too many attempts. Enter your PIN".
+Android's rules are root's (`lockstore.py`: the state in `/run/duo2-lock`,
+CLOCK_BOOTTIME): the PIN after a restart and after 72 h, 30 s after every 5
+misses, the PIN after 20; the PIN resets them. duo-wc's state pauses the reader
+while the screen is off (without that state, no fingerprint unlock: a touch in
+a pocket must not unlock a dark phone); a match within 0.6 s of the arming (the press that
+woke the phone) unlocks at once, a later one after 0.35 s (a power key press in
+that time wins). Without the reader the helper says `unavailable no-reader`
+(fprintd is not started); fprintd ending while locked ends it (`unavailable
+error`, tried again at the next screen-on). `clear` removes every fingerprint
+before the PIN (the GUI user's and any other's; through fprintd, or by hand
+when the reader or the TA does not work, or fprintd leaves any: fprintd's
+records; then the TA's database files in any case), or keeps the PIN; `set`
+does the same before the first PIN.
+
+**Adding and removing a fingerprint** is root's, after the PIN: `duo-lock-helper
+fingerprint-enrol FINGER` / `fingerprint-delete FINGER` (the PIN on stdin,
+checked with the same back-off as `verify`; refused without a PIN) claim
+fprintd for the calling user as root; the enrolment reports fprintd's signals
+line by line (`stages N`, `finger`, `status RESULT done|more`, `error NAME`)
+and stops on `cancel` or the end of its stdin. A delete that finds the reader's
+database refused (the TA no longer reads it) empties it, so every other
+fingerprint goes too (`removed-all`: none is left listed that never matches).
+polkit gives the GUI user only fprintd's verify and says no to enrol
+(`fingerprint/50-duo2-fprintd.rules`), so no app of the user's can enrol a
+finger the lock screen would accept. Settings uses them (shell/duo-settings).
 
 **A call while locked** (2026-11-08, "Incoming calls" above): the lower part
 of the lock screen becomes the call card (the clock and the date stay): the

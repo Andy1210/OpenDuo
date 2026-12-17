@@ -75,6 +75,11 @@ class Page(Adw.NavigationPage):
     title = ""
     subtitle = ""
 
+    @classmethod
+    def available(cls):
+        """Whether this phone has what the page is for (else not listed)."""
+        return True
+
     def __init__(self, window):
         super().__init__(title=self.title, tag=self.__class__.__name__)
         self.window = window
@@ -308,6 +313,66 @@ def inform(window, heading, body):
     return d
 
 
+def pin_dialog(window, heading, fields, on_done, cancelled=None, recovery=False, note=None):
+    """A dialog with PIN fields; on_done(list of texts). With the home
+    encrypted the first field of a change (or `recovery`) takes the
+    recovery key too. `note`: a line above the fields."""
+    from . import system
+
+    encrypted = system.home_state()["state"] != "plain"
+    box = Gtk.ListBox()
+    box.add_css_class("boxed-list")
+    entries = []
+    for title in fields:
+        e = Adw.PasswordEntryRow(title=title)
+        e.set_input_purpose(Gtk.InputPurpose.PIN)
+        box.append(e)
+        entries.append(e)
+    body = _("%d to %d digits") % (system.PIN_MIN, system.PIN_MAX)
+    if recovery or (encrypted and len(fields) == 3):
+        body += _(", or the recovery key's %d digits") % system.RECOVERY_DIGITS
+    if note:
+        body = note + "\n\n" + body
+    d = Adw.AlertDialog.new(heading, body)
+    d.set_extra_child(box)
+    d.add_response("cancel", _("Cancel"))
+    d.add_response("ok", _("OK"))
+    d.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+    d.set_close_response("cancel")
+    d.set_response_enabled("ok", False)
+
+    def recovery_key(text):
+        digits = "".join(c for c in text if c not in " -")
+        return len(digits) == system.RECOVERY_DIGITS and digits.isascii() and digits.isdigit()
+
+    def changed(_e):
+        d.set_response_enabled(
+            "ok",
+            all(
+                system.valid_pin(x.get_text())
+                or (i == 0 and len(fields) == 3 and x.get_text())
+                or (i == 0 and (recovery or encrypted) and recovery_key(x.get_text()))
+                for i, x in enumerate(entries)
+            ),
+        )
+
+    for e in entries:
+        e.connect("changed", changed)
+
+    def response(_d, r):
+        texts = [e.get_text() for e in entries]
+        for e in entries:
+            e.set_text("")
+        if r == "ok":
+            on_done(texts)
+        elif cancelled:
+            cancelled()
+
+    d.connect("response", response)
+    d.present(window)
+    return d
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title=_("Settings"))
@@ -315,7 +380,8 @@ class Window(Adw.ApplicationWindow):
         self.set_size_request(320, 400)
         from . import pages
 
-        self.pages = [cls(self) for cls in pages.PAGES]
+        # A page for hardware this phone lacks is not listed (available()).
+        self.pages = [cls(self) for cls in pages.PAGES if cls.available()]
         self.current = None
 
         self.toasts = Adw.ToastOverlay()

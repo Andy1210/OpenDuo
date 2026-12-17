@@ -47,8 +47,9 @@ rule=$(mktemp)
 {
 echo "$U ALL=(root) NOPASSWD: $L/duo-shell-helper"
 # The lock's PIN store (root's, /var/lib/duo2-lock): its one door, these
-# subcommands only (duoshell/lockstore.py; migrate is the installer's).
-echo "$U ALL=(root) NOPASSWD: $L/duo-lock-helper verify, $L/duo-lock-helper set, $L/duo-lock-helper clear, $L/duo-lock-helper status, $L/duo-lock-helper policy *, $L/duo-lock-helper home *"
+# subcommands only (duoshell/lockstore.py; migrate is the installer's). The
+# fingerprints are added and removed only through it, after the PIN.
+echo "$U ALL=(root) NOPASSWD: $L/duo-lock-helper verify, $L/duo-lock-helper set, $L/duo-lock-helper clear, $L/duo-lock-helper status, $L/duo-lock-helper policy *, $L/duo-lock-helper home *, $L/duo-lock-helper fingerprint, $L/duo-lock-helper fingerprint-enrol *, $L/duo-lock-helper fingerprint-delete *"
 } >"$rule"
 visudo -cqf "$rule"
 install -m 0440 "$rule" /etc/sudoers.d/duo-shell

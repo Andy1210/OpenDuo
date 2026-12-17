@@ -23,6 +23,26 @@
     duo-lock-helper migrate PATH      root only, at install: a user's old lock.conf
                                       (pin, lock_on_blank, lock_on_close) into the
                                       store, the pin line taken out of it
+    duo-lock-helper fingerprint       the lock screen's fingerprint unlock: claims
+                                      the reader (fprintd) for the calling user
+                                      and reports on stdout, one line each:
+                                      ready, paused, finger, retry KIND, no-match,
+                                      lockout SECONDS, match, need-pin WHY
+                                      (restart | timeout | lockout), unavailable
+                                      WHY (exit). stdin: pause, resume; its end
+                                      releases the reader and ends it
+    duo-lock-helper fingerprint-enrol FINGER
+                                      stdin: the PIN (exit codes as verify; 4: no
+                                      PIN, none may be added), then `cancel`
+                                      or its end stops it. Root enrols FINGER for
+                                      the calling user through fprintd and
+                                      reports, one line each: stages N, finger,
+                                      status RESULT done|more, error NAME
+    duo-lock-helper fingerprint-delete FINGER
+                                      stdin: the PIN; removes that print (6 and
+                                      `error NAME` when fprintd could not;
+                                      `removed-all` when the reader's database
+                                      was refused, so every print went)
 
 Run as `sudo -n duo-lock-helper ...` (duo-lock, Duo Settings, `duo-lock
 --set-pin`); install.sh puts a sudoers rule for exactly this file. Any app
@@ -37,6 +57,17 @@ recovery key works wherever the current PIN is asked for (it is typed like
 one). The right PIN on a locked home also starts the first unlock's step.
 The PIN cannot be removed while the home is encrypted: decrypt it first
 (exit 5).
+
+Fingerprints (fingerprint/README.md) unlock only with a PIN set and follow
+Android's rules (lockstore.py: the PIN after a restart and after 72 h, a
+30 s lockout after every 5 failures, the PIN after 20). The right PIN
+(verify, set) resets them. Only root adds or removes one, after the PIN
+(fingerprint-enrol, fingerprint-delete: polkit lets the user only verify).
+Removing the PIN removes every fingerprint first, the GUI user's and any
+other's, by hand when fprintd cannot (fingerunlock.delete_all): none may
+wait for a later PIN to unlock again, and the PIN can always be removed.
+Setting the first PIN does the same with whatever prints exist without one
+(an older version's clear, a rollback).
 """
 
 import fcntl
@@ -47,7 +78,7 @@ import time
 here = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, here)
 
-from duoshell import lockpad  # noqa: E402
+from duoshell import fingerunlock, lockpad  # noqa: E402
 from duoshell import lockstore as ls  # noqa: E402
 
 for _p in ("/usr/local/lib/duo2-homecrypt", os.path.join(here, "..", "..", "homecrypt")):
@@ -133,6 +164,109 @@ class Tries:
 
 def home_encrypted():
     return lockside is not None and lockside.encrypted()
+
+
+# -- fingerprint unlock (the state in /run/duo2-lock, the reader through fprintd) -------
+
+
+def boottime():
+    """Seconds since the phone started, suspend included."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+class FpState:
+    """The fingerprint's rules state, under a lock (the lock screen's
+    helper and a PIN check at once)."""
+
+    def __enter__(self):
+        os.makedirs(ls.FP_DIR, mode=0o755, exist_ok=True)
+        self.fd = os.open(ls.FP_STATE_FILE, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        os.lseek(self.fd, 0, 0)
+        self.state = ls.fp_parse_state(os.read(self.fd, 4096).decode(errors="replace"))
+        return self
+
+    def save(self):
+        os.lseek(self.fd, 0, 0)
+        os.ftruncate(self.fd, 0)
+        os.write(self.fd, ls.fp_format_state(self.state).encode())
+
+    def __exit__(self, *_exc):
+        fcntl.flock(self.fd, fcntl.LOCK_UN)
+        os.close(self.fd)
+
+
+def fp_strong_auth():
+    """The right PIN was entered: fingerprints unlock again."""
+    try:
+        with FpState() as fs:
+            fs.state = ls.fp_strong(fs.state, boottime())
+            fs.save()
+    except OSError as e:
+        print("fingerprint state: %s" % e, file=sys.stderr)
+
+
+def fingerprint_unlock():
+    """`duo-lock-helper fingerprint`: an exit code (lines on stdout)."""
+    who = caller_user()
+    if not stored_pin():
+        return fingerunlock.say("unavailable", "no-pin")
+    if who is None:
+        return fingerunlock.say("unavailable", "no-user")
+    with FpState() as fs:
+        why = ls.fp_need_pin(fs.state, boottime())
+    if why:
+        return fingerunlock.say("need-pin", why)
+    if not fingerunlock.reader_present():
+        return fingerunlock.say("unavailable", "no-reader")  # fprintd not started for it
+    return fingerunlock.Session(who[0], FpState, boottime, lambda: bool(stored_pin())).run()
+
+
+def first_line():
+    """The first line of stdin, read byte by byte: what follows it stays for
+    the GLib loop (fingerprint-enrol's `cancel`)."""
+    try:
+        fd = sys.stdin.fileno()
+    except (AttributeError, OSError, ValueError):  # not a file (the tests)
+        return sys.stdin.readline().strip()
+    data = b""
+    while len(data) < 256:
+        c = os.read(fd, 1)
+        if not c or c == b"\n":
+            break
+        data += c
+    return data.decode("utf-8", "replace").strip()
+
+
+def remove_fingerprints():
+    """Every fingerprint, the GUI user's and the caller's among them
+    (fingerunlock.delete_all): True when none is left."""
+    who = caller_user()
+    return fingerunlock.delete_all([fingerunlock.gui_user(), who[0] if who else None])
+
+
+def fingerprint_change(argv):
+    """fingerprint-enrol|fingerprint-delete FINGER: the PIN first, always."""
+    pin = first_line() if argv[0] == "fingerprint-enrol" else stdin_lines(1)[0]
+    code = check(pin)
+    if code == ls.NO_PIN:
+        print("set a PIN first")
+    if code != ls.OK:
+        return code
+    who = caller_user()
+    if who is None:
+        print("error no-user")
+        return REFUSED
+    if argv[0] == "fingerprint-enrol":
+        return fingerunlock.Enrolment(who[0], argv[1]).run()
+    why = fingerunlock.delete_finger(who[0], argv[1])
+    if why == "all":
+        # the reader's database was refused: every fingerprint went with it
+        print("removed-all")
+    elif why:
+        print("error %s" % why)
+        return REFUSED
+    return ls.OK
 
 
 def matches(pin, stored):
@@ -313,6 +447,8 @@ def main(argv):
         (pin,) = stdin_lines(1)
         opened = []
         code = check(pin, opened)
+        if code == ls.OK:
+            fp_strong_auth()
         if code == ls.OK and opened:
             # The right PIN on a home that waits for its key: the first
             # unlock's step takes it from here (duo2-home-settle).
@@ -324,6 +460,7 @@ def main(argv):
             print("a PIN is %d to %d digits" % (lockpad.MIN_LEN, lockpad.MAX_LEN))
             return ls.INVALID
         opened = []
+        first = not stored_pin()
         code = current_ok(current, opened)
         if code != ls.OK:
             return code
@@ -333,10 +470,16 @@ def main(argv):
             lockside.rewrap(opened[0], new)
         elif home_encrypted():
             return ls.WRONG
+        if first and not remove_fingerprints():
+            # Prints that exist without a PIN (an older version's clear, a
+            # rollback) must not unlock with this one.
+            print("the fingerprints from before could not be removed: no PIN set")
+            return REFUSED
         replace_pin_file(pin_text(new))
         p = policy()
         p["pin"] = "yes"
         save_policy(p)
+        fp_strong_auth()
         return ls.OK
     if argv == ["clear"]:
         if home_encrypted() and hs.state()["state"] != "plain":
@@ -346,6 +489,12 @@ def main(argv):
         code = current_ok(current)
         if code not in (ls.OK, ls.NO_PIN):
             return code
+        # Every print goes, the GUI user's first of all (also when the
+        # administrator runs this over ssh): one left without a PIN would
+        # unlock again with the next PIN, whoever sets it.
+        if not remove_fingerprints():
+            print("the fingerprints could not be removed: the PIN stays")
+            return REFUSED
         if home_encrypted():
             lockside.forget()  # a failed try's key file: it checked this PIN
         try:
@@ -382,6 +531,14 @@ def main(argv):
         return ls.OK
     if argv[:1] == ["home"]:
         return home_command(argv[1:])
+    if argv == ["fingerprint"]:
+        return fingerprint_unlock()
+    if (
+        len(argv) == 2
+        and argv[0] in ("fingerprint-enrol", "fingerprint-delete")
+        and argv[1] in fingerunlock.FINGERS
+    ):
+        return fingerprint_change(argv)
     if len(argv) == 2 and argv[0] == "migrate" and migratable(argv[1]):
         old = lockpad.parse_conf(read(argv[1]) or "")
         p = policy()
