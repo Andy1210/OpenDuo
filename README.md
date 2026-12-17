@@ -99,7 +99,7 @@ not available.
 | Charging and battery | Works | USB-C charging, battery level and health, a clean shutdown at 3 % |
 | Charge limit | In progress | Microsoft's "Long Life" charge hold is exposed; where the firmware stops charging is not measured yet |
 | Sleep | Works | Sleeps by itself when both panels are dark; wakes on the power key, opening the phone, a call, an SMS, an alarm or the charger. Measured standby on battery with LTE: about 2.3 % per hour |
-| USB | Works (device mode) | Charging, and device mode to a computer: networking, USB tethering and the serial console, also after the cable is unplugged and plugged in again. No host mode (OTG) and no USB 3 |
+| USB | Works | Charging, and device mode to a computer: networking, USB tethering and the serial console, also after the cable is unplugged and plugged in again. Host mode (OTG): a USB stick is seen and opens in Files. Another phone on a USB-C cable can be charged from the Duo (a USB Power Delivery role swap; no switch in Settings yet). No USB 3 |
 | External display | No | The compositor side (a desktop mode or mirroring, chosen on connect) is built; DisplayPort over USB-C is not enabled in the kernel yet |
 | Hotspot | Works | The WiFi hotspot works next to the phone's own WiFi connection (a phone connected and browsed); Settings lists the connected devices. USB tethering works too |
 | Fingerprint | Works | The power button's sensor, driven through the phone's own trusted application in TrustZone, imported from its modem partition (fingerprint/README.md): enrol and test in Settings > Fingerprint (a PIN is required), unlock the lock screen with Android's rules (the PIN after a restart, after 72 h, and after repeated misses). sudo and login stay PIN or password only |
