@@ -97,7 +97,7 @@ not available.
 | Flashlight | Works | The rear LED, from the quick menu |
 | Vibration | Works | Keys, notifications, calls |
 | Charging and battery | Works | USB-C charging, battery level and health, a clean shutdown at 3 % |
-| Charge limit | In progress | Microsoft's "Long Life" charge hold is exposed; where the firmware stops charging is not measured yet |
+| Charge limit | Works | Microsoft's "Long Life" charge hold: the firmware stops charging at 90 % and holds the battery there (measured overnight on a charger). Switched on with `sudo duo2-charge-hold on` for now; no switch in Settings yet |
 | Sleep | Works | Sleeps by itself when both panels are dark; wakes on the power key, opening the phone, a call, an SMS, an alarm or the charger. Measured standby on battery with LTE: about 2.3 % per hour |
 | USB | Works | Charging, and device mode to a computer: networking, USB tethering and the serial console, also after the cable is unplugged and plugged in again. Host mode (OTG): a USB stick is seen and opens in Files. Another phone on a USB-C cable can be charged from the Duo (a USB Power Delivery role swap; no switch in Settings yet). No USB 3 |
 | External display | No | The compositor side (a desktop mode or mirroring, chosen on connect) is built; DisplayPort over USB-C is not enabled in the kernel yet |
