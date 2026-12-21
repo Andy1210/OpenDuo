@@ -586,9 +586,12 @@ class PenCharger(unittest.TestCase):
         self.write(self.setting, "on")
         self.assertIsNone(penpage.charger(self.setting, self.output))
 
-    def test_off_by_default(self):
+    def test_on_by_default(self):
+        # no setting file: on, as duo2-pen-charger reads it (power/tests)
+        self.write(os.path.join(self.output, "state"), "enabled")
+        self.assertEqual(penpage.charger(self.setting, self.output), (True, True))
         self.write(os.path.join(self.output, "state"), "disabled")
-        self.assertEqual(penpage.charger(self.setting, self.output), (False, False))
+        self.assertEqual(penpage.charger(self.setting, self.output), (True, False))
 
     def test_on_and_the_transmitter(self):
         self.write(self.setting, "on")

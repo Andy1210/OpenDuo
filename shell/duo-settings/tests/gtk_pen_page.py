@@ -107,8 +107,9 @@ def main():
     charge_setting = os.path.join(home, "pen-charger")
     charge_out = os.path.join(home, "pen-charger-output")
     os.makedirs(charge_out)
+    # no setting file: on by default, the transmitter on (the stock rule allows it)
     with open(os.path.join(charge_out, "state"), "w") as f:
-        f.write("disabled\n")
+        f.write("enabled\n")
     penpage.charger = lambda: pen.charger(charge_setting, charge_out)
     state = {
         "pen": {
@@ -337,9 +338,9 @@ def main():
         )
     if ran:
         failures.append("showing the page ran the helper: %r" % ran)
-    if not page.charge_group.get_visible() or page.charge.get_active():
+    if not page.charge_group.get_visible() or not page.charge.get_active():
         failures.append(
-            "the charger row: visible %s, on %s (want visible, off by default)"
+            "the charger row: visible %s, on %s (want visible, on by default)"
             % (page.charge_group.get_visible(), page.charge.get_active())
         )
     # Changes: exactly the helper's commands.
@@ -349,7 +350,7 @@ def main():
     spin(100)
     page.dot.set_active(True)
     spin(200)
-    page.charge.set_active(True)
+    page.charge.set_active(False)
     spin(200)
     page.feel.set_selected(1)
     spin(100)
@@ -374,7 +375,7 @@ def main():
         ["sudo", "-n", system.HELPER, "pen", "palm", "off"],
         ["sudo", "-n", system.HELPER, "wc-conf", "pen_button", "right_click"],
         ["sudo", "-n", system.HELPER, "wc-conf", "pen_dot", "on"],
-        ["sudo", "-n", system.HELPER, "pen", "charge", "on"],
+        ["sudo", "-n", system.HELPER, "pen", "charge", "off"],
         ["sudo", "-n", system.HELPER, "pen", "feel", "ink"],
         ["sudo", "-n", system.HELPER, "pen", "strength", "80"],
         ["sudo", "-n", system.HELPER, "pen", "click", "on"],
@@ -398,7 +399,13 @@ def main():
             "pen input after the changes: %d %r %s"
             % (page.input.get_selected(), page.apps.get_text(), page.apps.get_sensitive())
         )
+    if page.charge.get_active():
+        failures.append("the charger row stayed on after switching it off")
     # switched on, the transmitter off (the rule): the row says it is paused
+    with open(charge_setting, "w") as f:
+        f.write("on\n")
+    with open(os.path.join(charge_out, "state"), "w") as f:
+        f.write("disabled\n")
     page.refresh_charge()
     if not page.charge.get_active() or not page.charge.get_subtitle().startswith("Paused"):
         failures.append(

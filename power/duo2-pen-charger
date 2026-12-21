@@ -12,8 +12,10 @@ When it may be on is the stock rule, Microsoft's vendor daemon batteryd
 (docs/hardware/touch.md):
 
   - only while the setting is on: /etc/duo2/pen-charger, `on` or `off`. No
-    file means off: stock leaves the line as the boot loader left it (off)
-    until the setting is first switched;
+    file (or anything but `off`) means on, OpenDuo's default: the pen
+    charges in the cover unless the owner switched it off (stock left the
+    line as the boot loader left it, off, until the setting was first
+    switched). Switched off, the daemon turns the transmitter off and ends;
   - and the battery at MIN_CAPACITY (20) % or more, or external power
     connected; below that on battery it is off;
   - looked at again every POLL_S (30) seconds and on every USB-C or
@@ -68,9 +70,10 @@ def read_text(path):
 
 
 def setting_on(path=SETTING):
-    """The setting: True only for a file that says `on`. Pure but for the read."""
+    """The setting: on unless the file says `off` (no file: on, the
+    default). Pure but for the read."""
     text = read_text(path)
-    return bool(text) and text.split()[0] == "on"
+    return not text or text.split()[0].lower() != "off"
 
 
 def supported(output=OUTPUT):

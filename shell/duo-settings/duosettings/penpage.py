@@ -13,7 +13,7 @@ hand and the side button do, and opens a test canvas.
   live (`set_pen`); read back from duo-wc's state (`pen`), with what the pen is
   doing now.
 - Charging the pen from the phone (the Surface Duo 2 Pen Cover) is
-  power/duo2-pen-charger's: `duo-settings-helper pen charge on|off`; off by
+  power/duo2-pen-charger's: `duo-settings-helper pen charge on|off`; on by
   default, the row only where the kernel has the pen charger.
 - The pen over Bluetooth: BlueZ, through the window's one bluetooth.Bluez (the
   Bluetooth page's too, and its agent's dialogs). "Pair" walks the owner
