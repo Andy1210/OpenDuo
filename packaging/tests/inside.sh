@@ -80,7 +80,7 @@ kernel_entry() { # REL: its entry is on the stand-in ESP with the known-good ent
     # duo2.conf's options, the option the kernel needs (its REQUIRED_OPTIONS),
     # the entry's own name
     check "kernel $rel: options from duo2.conf + REQUIRED_OPTIONS + openduo.entry" \
-        "grep -qx 'options duo2.boot=root rw quiet panic=30 efi=qcom_release_listeners openduo.entry=openduo-$rel' '$e'"
+        "grep -qx 'options duo2.boot=root rw quiet panic=30 efi=qcom_release_listeners hung_task.panic_delay=40 openduo.entry=openduo-$rel' '$e'"
     check "kernel $rel: initrd from duo2.conf" "grep -qx 'initrd  /duo2/initrd-boot.img' '$e'"
     check "kernel $rel: the DTB duo2.conf names" "grep -qx 'devicetree /openduo/$rel/sm8350-microsoft-surface-duo2-bringup-j.dtb' '$e'"
     check "kernel $rel: modules indexed" "[ -s /usr/lib/modules/$rel/modules.dep ]"

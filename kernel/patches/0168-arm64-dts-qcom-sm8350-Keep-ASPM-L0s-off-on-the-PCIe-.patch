@@ -1,0 +1,49 @@
+From 5d700b169e01be767dc34d2f73982d1c5dffdf6b Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 18 Dec 2026 08:30:20 +0100
+Subject: [PATCH 168/179] arm64: dts: qcom: sm8350: Keep ASPM L0s off on the
+ PCIe root ports
+
+The vendor kernel sets qcom,no-l0s-supported on both SM8350 PCIe root
+complexes, so their links never enter L0s. Mainline enables L0s on
+devicetree platforms by default, and on a Surface Duo 2 the link to its
+WCN6855 (pcie0) then reports correctable Data Link Layer replay timer
+timeouts every few hours, on the root port and on the endpoint:
+
+  pcieport 0000:00:00.0: PCIe Bus Error: severity=Correctable
+  pcieport 0000:00:00.0:   device [17cb:010c] error status/mask=00001000/0000c000
+  pcieport 0000:00:00.0:   [12] Timeout           | Transmitter | Data Link Layer
+
+Tell the ASPM core the same with aspm-no-l0s on both root ports, as the
+driver does for SC8280XP and X1E80100 (no_l0s); L1 and its substates
+stay as before.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ arch/arm64/boot/dts/qcom/sm8350.dtsi | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8350.dtsi b/arch/arm64/boot/dts/qcom/sm8350.dtsi
+index 3679c2e69fa8..1c510ef38fb9 100644
+--- a/arch/arm64/boot/dts/qcom/sm8350.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8350.dtsi
+@@ -1628,6 +1628,9 @@ pcie@0 {
+ 				reg = <0x0 0x0 0x0 0x0 0x0>;
+ 				bus-range = <0x01 0xff>;
+ 
++				/* the vendor kernel keeps ASPM L0s off on this port */
++				aspm-no-l0s;
++
+ 				#address-cells = <3>;
+ 				#size-cells = <2>;
+ 				ranges;
+@@ -1737,6 +1740,9 @@ pcie@0 {
+ 				reg = <0x0 0x0 0x0 0x0 0x0>;
+ 				bus-range = <0x01 0xff>;
+ 
++				/* the vendor kernel keeps ASPM L0s off on this port */
++				aspm-no-l0s;
++
+ 				#address-cells = <3>;
+ 				#size-cells = <2>;
+ 				ranges;

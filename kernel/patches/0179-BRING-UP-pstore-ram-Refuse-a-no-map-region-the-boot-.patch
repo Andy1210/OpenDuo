@@ -1,0 +1,52 @@
+From 017eb5e4004dd186f4e41c4aba381965ff4ef238 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Mon, 21 Dec 2026 08:51:08 +0100
+Subject: [PATCH 179/179] BRING-UP: pstore/ram: Refuse a no-map region the boot
+ did not reserve
+
+When the reserved-memory code cannot reserve a no-map region because
+something reserved it first, it only logs "failed to reserve memory for
+node", and the ramoops device is still created: ramoops maps the range
+and writes its records there without asking whether it was reserved.
+
+On the Surface Duo 2 the region (0xa9000000, 2 MiB, ramoops in the stock
+kernel's place) lies in the UEFI's conventional memory. The kernel is
+built with RANDOMIZE_BASE and the EFI RNG works, so the EFI stub places
+the image at a random spot of that memory, and now and then on top of the
+region: the kernel's own reservation comes first, the no-map one fails,
+and ramoops would write the console and the pmsg heartbeat over the
+kernel's text and data.
+
+A no-map region that was reserved is out of the linear map, a "reserved"
+resource, not System RAM. If the range of a no-map node still intersects
+System RAM, log it and fail the probe: that boot runs without pstore.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ fs/pstore/ram.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/fs/pstore/ram.c b/fs/pstore/ram.c
+index 2eb0d4fa2186..c493a660b46c 100644
+--- a/fs/pstore/ram.c
++++ b/fs/pstore/ram.c
+@@ -663,6 +663,19 @@ static int ramoops_parse_dt(struct platform_device *pdev,
+ 
+ 	pdata->mem_size = resource_size(res);
+ 	pdata->mem_address = res->start;
++
++	/*
++	 * BRING-UP: a no-map region the boot could not reserve (something
++	 * reserved it first: with KASLR the EFI stub may place the kernel
++	 * image there) is still System RAM in use. Writing the records
++	 * there would overwrite it: run without them on this boot.
++	 */
++	if (of_property_read_bool(of_node, "no-map") &&
++	    region_intersects(res->start, resource_size(res), IORESOURCE_SYSTEM_RAM,
++			      IORES_DESC_NONE) != REGION_DISJOINT) {
++		dev_err(&pdev->dev, "%pR was not reserved, it is System RAM: not using it\n", res);
++		return -EBUSY;
++	}
+ 	/*
+ 	 * Setting "unbuffered" is deprecated and will be ignored if
+ 	 * "mem_type" is also specified.

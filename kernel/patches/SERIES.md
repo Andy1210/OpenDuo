@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 164 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 179 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -65,12 +65,79 @@ The NFC branch also
 numbers patches from `0150`: the two series are renumbered when they are
 merged.
 
+`0165` (2026-12-17, branch `duo2-pen-fp` from `duo2-fp`) is the pen
+charger: TLMM GPIO 39 as a regulator the user space switches
+(power/duo2-pen-charger, on by default by the stock rule).
+
+`0166`-`0168` (2026-12-18, branch `duo2-wifi-stab` from `duo2-fp`) are the
+WLAN stability fixes after a reset on 2026-12-18: the WCN6855's firmware
+crashed again while ath11k was restarting it, the restart failed, and its
+error path freed the mac80211 hw that was still registered
+(`ieee80211_free_hw()`), so mac80211's restart work oopsed on the freed
+station table (`sta_info_hash_lookup`) holding the RTNL and the wiphy lock,
+and the hung task detector reset the phone. `0166` keeps the registered hw,
+`0167` keeps the SRNG memory the next recovery reuses and stops sending to
+the firmware until it is back, `0168` keeps ASPM L0s off as the vendor DT
+does (the correctable replay timer timeouts about twice an hour, and bursts
+of them right before firmware crashes; with `0168` an 8.7 h run with WiFi
+traffic had none and no firmware crash). Two more recovery fixes written
+with them are not proven and wait in kernel/drafts/wifi-recovery/ (they
+were `0169` and `0170` until 2026-12-19).
+
+`0169`-`0172` (2026-12-19) are diagnostics for the resets that leave no
+trace (docs/TODO.md "Stability"): `0169` and `0170` (branch
+`duo2-reset-diag`) print the PMK8350's power-on and reset history (its PBS
+log in SDAM 5) once at every boot, so the journal of the next boot says what
+reset the last one (PS_HOLD, the power key, the PMIC watchdog, UVLO,
+overtemperature; warm or hard); `0171` lets the hung task detector wait
+(`hung_task.panic_delay=`, 40 s in the kernel package's options) between
+its report and the panic, so the report reaches the disk before the cold
+reset loses it; `0172` puts ramoops in the stock kernel's region, so a warm
+reset by the secure side can leave the kernel's last lines and a user space
+heartbeat (power/duo2-crashguard) in pstore.
+
+`0173`, `0174` (2026-12-20) give the WLAN link a T_POWER_ON: both ends
+advertise 0 us, so ASPM programmed 0 into both (the stock kernel leaves the
+register at its reset value, 10 us), and the link logged bursts of receiver
+errors and bad TLPs, and completion timeouts, before WLAN firmware crashes.
+Mainline reads a Root Port's `t-power-on-us` only with the per-port binding;
+`0173` reads it with the legacy one (SM8350) as well, `0174` sets 40 us.
+
+`0175` (2026-12-20) logs the PCIe controller's AUX_CLK_FREQ and
+AMBA_ERROR_RESPONSE_DEFAULT when the host is initialized (reads only; a
+debug message since the review): the L1 substate timers already count in
+the vendor's 20 MHz.
+
+`0176`, `0177` (2026-12-20) let the PCIe host bridges vote their
+interconnect paths. Mainline SM8350 names none, so nothing votes the path an
+endpoint's DMA takes to DDR (BCMs SN5 / SN14 at zero in every RPMh set, the
+sleep set included); the vendor kernel votes it whenever the controller is
+on. `0177` names "pcie-mem" and "cpu-pcie" as SM8450 does; `0176` adds the
+gem_noc to config_noc PCIe link the SM8350 interconnect driver lacks: without
+it the "cpu-pcie" path is never found and pcie0 defers its probe for good (no
+WiFi device: `7.3.4-duo2-gae718ef52`, `0177` alone, 2026-12-20, marked bad).
+
+`0178`, `0179` (2026-12-21) come from the stability candidate's first
+review: `0178` skips ath11k's system suspend while the firmware is down
+(after a failed recovery the next suspend reaped rings the recovery had
+freed and hung the phone, user space frozen); `0179` refuses `0172`'s
+region on a boot that could not reserve it (with KASLR the EFI stub may put
+the kernel image there: ramoops would then write over the kernel). The
+same review gave `0166` the matching error path of
+ath11k_core_pdev_create(), `0167` its flag where the start fails, `0171` an
+upper bound (120 s), and `0175` a debug message.
+
+`0165`-`0179` are the stability candidate, kernel branch `duo2-stab-cand`
+(`duo2-fp` + the three branches above + `0172`-`0179`), not promoted;
+built as `7.3.4-duo2-g017eb5e40` (before the review: `7.3.4-duo2-g687c1e3a6`,
+its branch kept as `duo2-stab-cand-r0`).
+
 ## Classes
 
 | Class | Meaning | Patches |
 | --- | --- | --- |
-| 1 | Upstreamable driver, binding or DT change (as it is, or after the work in the notes) | 93 |
-| 2 | `BRING-UP:` device-local workaround, diagnostic or vendor code; not for upstream as it is (every such subject starts with `BRING-UP:`) | 45 |
+| 1 | Upstreamable driver, binding or DT change (as it is, or after the work in the notes) | 101 |
+| 2 | `BRING-UP:` device-local workaround, diagnostic or vendor code; not for upstream as it is (every such subject starts with `BRING-UP:`) | 56 |
 | 3 | Backport or cherry-pick of someone else's posted or out-of-tree work | 22 |
 
 The **Upstream** column says what to do with it:
@@ -138,7 +205,7 @@ charger). The video drafts `0006` and `0009` are applied now, as `0138` and
   (Documentation/process/coding-assistants.rst).
 - **Fixes: tags** for `0007`, `0036` and `0130` (and wherever a fix names a
   regression): this tree's history starts at v7.3, so the original commits
-  have to be looked up in mainline.
+  have to be looked up in mainline. `0166`, `0167` and `0176` carry theirs.
 - **Bindings** missing for compatibles the series uses:
   `microsoft,elgin-panel`, `sony,imx481`, `sony,imx563`,
   `qcom,smp2p-sleepstate`, `qcom,sm8350-camss`, `qcom,sm8350-camcc`,
@@ -146,7 +213,8 @@ charger). The video drafts `0006` and `0009` are applied now, as `0138` and
   `qcom,sm8350-lpass-va-macro`, `qcom,sm8350-lpassaudiocc`,
   `qcom,pm8350b-haptics` (on top of the haptics series), the q6voice ones
   (`qcom,q6mvm`, `qcom,q6cvs`, `qcom,q6cvp`, `qcom,q6voice-dais`), the
-  vendor `hid-over-spi` and `fpc,fpc1020` (and the `fpc` vendor prefix). Binding changes made inside DT patches (`0060`,
+  vendor `hid-over-spi`, `fpc,fpc1020` (and the `fpc` vendor prefix) and
+  `qcom,pmic-pon-log`. Binding changes made inside DT patches (`0060`,
   `0062`, `0068`, ...) go into patches of their own.
 - **MAINTAINERS** entries for the new drivers (elgin panel, imx48x,
   camcc-sm8350, smp2p-sleepstate).
@@ -351,3 +419,18 @@ What is left, and why:
 | 0162 | 2 | misc: fpc1020_tee | Keep a stuck RPMB listener apart from the device | no | after 0156: the listener (and its buffer) is allocated on its own; if TrustZone refuses to unregister it, it and the module stay, and its handler fails once the device is gone instead of using freed memory |
 | 0163 | 2 | misc: fpc1020_tee | Send keymaster64 nothing while the RPMB listener is taken | no | after 0162: one send path for the auth-token key and gatekeeper that registers the RPMB listener (0x2000) first and sends nothing when it is taken (a boot without `efi=qcom_release_listeners`) or stuck |
 | 0164 | 2 | misc: fpc1020_tee | Refuse RPMB reads without a reliable write count | no | after 0159: a region that reports no reliable write count (0) refuses the read instead of dividing by it |
+| 0165 | 2 | arm64: dts: qcom: sm8350-microsoft-surface-duo2 | Add the pen charger | no | TLMM GPIO 39 (active low) as a regulator-fixed, a regulator-output consumer at /sys/devices/platform/pen-charger/state; off at boot (power/duo2-pen-charger switches it, on by default); CONFIG_REGULATOR_USERSPACE_CONSUMER; proven: the docked pen's LED lights |
+| 0166 | 1 | wifi: ath11k | keep the registered hw when the core fails to start in a recovery | first | the error paths of ath11k_core_start() / ath11k_core_qmi_firmware_ready() freed the hw mac80211 still had registered; mac80211's restart work then oopsed on it (2026-12-18 reset); ath11k_core_pdev_create()'s error path no longer unregisters a hw the recovery kept registered (a double unregister on removal, reachable where spectral / CFR init can fail). Fixes: 0366f42640a4. Tried: a failed restart (injected) leaves WARNs and the interfaces down, no oops |
+| 0167 | 1 | wifi: ath11k | keep the SRNG memory when a crash recovery fails | first | the reconfigure error path freed the ring configuration and pointer memory that the next recovery reuses (ath11k_hal_srng_clear()); also sets ATH11K_FLAG_CRASH_FLUSH again, where the start fails (before the error path stops the copy engines), so WMI and frames fail at once. Fixes: 32be3ca4cf78. Tried with 0166: the phone stayed up with WiFi down until the try watchdog rebooted it |
+| 0168 | 1 | arm64: dts: qcom: sm8350 | Keep ASPM L0s off on the PCIe root ports | series | `aspm-no-l0s` on both root ports, as the vendor DT's qcom,no-l0s-supported; L1 and L1.1 / L1.2 stay. Tried: the link at 5 GT/s with ASPM L1 only, WiFi 54 MB/s; the error rate over hours not measured yet |
+| 0169 | 2 | soc: qcom | Add a PMIC power-on and reset history logger | no | `qcom-pmic-pon-log`: reads the PBS log FIFO of a gen3 PON PMIC through its SDAM nvmem (read only) and prints it at probe, oldest first; event codes from the vendor kernel's pmic-pon-log. Needs a binding before upstream. Tried (with 0170, 2026-12-19): the 29 entries at boot, matching `scripts/duo2-pon-log` |
+| 0170 | 2 | arm64: dts: qcom: sm8350-microsoft-surface-duo2 | Log the PMIC PON history | no | after 0169: `pmic-pon-log` on `pmk8350_sdam_5` (0x7400), as the vendor DT |
+| 0171 | 2 | hung_task | Optionally wait before the panic a report calls for | no | `hung_task.panic_delay=<s>` (default 0; the kernel package's options set 40): khungtaskd sleeps between the report and the panic (at most 120 s), so the journal writes the report out before the cold reset. Diagnostic only. Tried: the parameter is set from the command line; the delayed panic itself not exercised |
+| 0172 | 2 | arm64: dts: qcom: sm8350-microsoft-surface-duo2 | Add a ramoops region | no | the stock kernel's 2 MiB at 0xa9000000 (conventional memory in the WOA UEFI's map), no-map: 1 MiB pmsg, 256 KiB console, three 256 KiB dump records, ECC. Linux's own reboots and panics are cold resets and lose it (the ECC check failed after one, 2026-12-18); for the secure side's warm resets: two of them kept it, ECC clean (2026-12-20, docs/TODO.md "Stability"). 0179 refuses it on a boot that could not reserve it |
+| 0173 | 1 | PCI: qcom | Read the Root Port's T_POWER_ON with the legacy binding too | first | qcom_pcie_parse_legacy_binding() ignored `t-power-on-us`, so a legacy-binding Host Bridge (SM8350 and older) kept advertising its hardware's 0 us; read it from the first Root Port child node |
+| 0174 | 1 | arm64: dts: qcom: sm8350-microsoft-surface-duo2 | Give the WLAN link a T_POWER_ON | series | after 0173: `t-power-on-us = <40>` on the Root Port; with 0 us (both ends' advertised value) the link logged receiver errors, bad TLPs and completion timeouts before firmware crashes |
+| 0175 | 2 | PCI: qcom | Log the L1 substate timing base the vendor driver sets | no | diagnostic, reads only, a debug message (a resume may initialize the host again): AUX_CLK_FREQ (DBI 0xb40) read 0x14 = 20 MHz, as the vendor writes it, with the aux clock at 19.2 MHz; AMBA_ERROR_RESPONSE_DEFAULT (0x8d0) 0x9c00 |
+| 0176 | 1 | interconnect: qcom: sm8350 | Link the gem_noc PCIe port to config_noc | first | qns_pcie (SLAVE_MEM_NOC_PCIE_SNOC) had no link to qnm_gemnoc_pcie, so no path reached xs_pcie_0 / xs_pcie_1: a host bridge naming its "cpu-pcie" path deferred its probe for good (of_icc_get: -EPROBE_DEFER). As SM8450. Fixes: d26a56674497 |
+| 0177 | 1 | arm64: dts: qcom: sm8350 | Add the PCIe interconnect paths | series | after 0176: "pcie-mem" (MASTER_PCIE_n to EBI1) and "cpu-pcie" on both host bridges, as SM8450; pcie-qcom then votes the link's bandwidth (500 MB/s peak at Gen2 x1) in every RPMh set. Tried: probe, WiFi, the votes in interconnect_summary |
+| 0178 | 1 | wifi: ath11k | don't suspend a device whose firmware is down | series | after 0166, 0167: a failed recovery keeps pdev->ar and leaves the radio OFF, so the next system suspend ran ath11k_core_suspend() and reaped the monitor status rings the recovery had freed (a NULL hal_srng in a PCI async suspend worker, user space frozen: a hang until the power key; found in review, not seen). Tried (2026-12-21, `7.3.4-duo2-g017eb5e40` with a test-only ath11k that fails the recovery's core start): "firmware is down, not suspending the device", the s2idle suspend and resume went through (qrtr-mhi's resume_early returned -5, nothing else), no oops. Skipped while ATH11K_FLAG_CRASH_FLUSH is set, and so are suspend_late / resume_early / resume for that suspend (ATH11K_FLAG_SUSPEND_SKIPPED); CRASH_FLUSH alone could not gate the resume side: a normal suspend's power-down sets it (the QMI server exit) |
+| 0179 | 2 | pstore/ram | Refuse a no-map region the boot did not reserve | no | for 0172: a no-map node whose range is still System RAM (its reservation failed: with KASLR the EFI stub may place the kernel image there, about 0.7 % of boots) fails the probe, so ramoops never writes over the kernel; that boot runs without pstore. Tried: the region reserved and used as before on two boots; the refusal itself not exercised (it needs the image on the region). Upstream would rather have the reserved-memory core not create the device |

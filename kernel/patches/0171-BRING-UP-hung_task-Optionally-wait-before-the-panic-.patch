@@ -1,0 +1,67 @@
+From 003fa082945507d48f596b9cc518fc220e4cd833 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 19 Dec 2026 09:05:41 +0100
+Subject: [PATCH 171/179] BRING-UP: hung_task: Optionally wait before the panic
+ a report calls for
+
+With hung_task_panic set, the detector prints its report and panics in
+the same pass. On a board whose reset loses the kernel log (no persistent
+RAM across the cold reset that follows the panic), the report then never
+reaches the disk, and the reset leaves no trace.
+
+hung_task.panic_delay=<seconds> (default 0: panic at once) waits that long
+between the report and the panic, so the journal can write it out first.
+The wait runs in khungtaskd after the task scan, with no lock held, and
+lasts at most 120 s: a longer one would hold the panic back for no gain.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ kernel/hung_task.c | 20 +++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/hung_task.c b/kernel/hung_task.c
+index 6fcc94ce4ca9..f647a3ee10ba 100644
+--- a/kernel/hung_task.c
++++ b/kernel/hung_task.c
+@@ -14,6 +14,7 @@
+ #include <linux/freezer.h>
+ #include <linux/kthread.h>
+ #include <linux/lockdep.h>
++#include <linux/moduleparam.h>
+ #include <linux/export.h>
+ #include <linux/panic_notifier.h>
+ #include <linux/sysctl.h>
+@@ -62,6 +63,16 @@ static int __read_mostly sysctl_hung_task_warnings = 10;
+ static int __read_mostly did_panic;
+ static bool hung_task_call_panic;
+ 
++/*
++ * Seconds between a report that calls for a panic (hung_task_panic) and the
++ * panic: time for the report to reach the disk on a board whose reset loses
++ * the kernel log (hung_task.panic_delay=, default 0: panic at once). At most
++ * HUNG_TASK_PANIC_DELAY_MAX: a longer wait only holds the panic back.
++ */
++#define HUNG_TASK_PANIC_DELAY_MAX	120U
++static unsigned int hung_task_panic_delay;
++module_param_named(panic_delay, hung_task_panic_delay, uint, 0644);
++
+ static struct task_struct *watchdog_task;
+ 
+ /*
+@@ -352,8 +363,15 @@ static void check_hung_uninterruptible_tasks(unsigned long timeout)
+ 
+ 	sys_info(si_mask);
+ 
+-	if (hung_task_call_panic)
++	if (hung_task_call_panic) {
++		unsigned int delay = min(hung_task_panic_delay, HUNG_TASK_PANIC_DELAY_MAX);
++
++		if (delay) {
++			pr_emerg("hung_task: panic in %u s\n", delay);
++			ssleep(delay);
++		}
+ 		panic("hung_task: blocked tasks");
++	}
+ }
+ 
+ static long hung_timeout_jiffies(unsigned long last_checked,

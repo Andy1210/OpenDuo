@@ -1,0 +1,34 @@
+From 3d95bda68eb5151e9230ea16979f2934f13100df Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 20 Dec 2026 13:50:56 +0100
+Subject: [PATCH 176/179] interconnect: qcom: sm8350: Link the gem_noc PCIe
+ port to config_noc
+
+qns_pcie, gem_noc's port towards the PCIe slaves (SLAVE_MEM_NOC_PCIE_SNOC),
+has no link, so nothing reaches config_noc's qnm_gemnoc_pcie
+(MASTER_GEM_NOC_PCIE_SNOC) and through it xs_pcie_0 / xs_pcie_1. A path
+from MASTER_APPSS_PROC to SLAVE_PCIE_0, the "cpu-pcie" path pcie-qcom
+asks for, is never found: of_icc_get() returns -EPROBE_DEFER, and a PCIe
+host bridge that names its interconnects defers its probe for good.
+
+Link qns_pcie to qnm_gemnoc_pcie, as SM8450 does.
+
+Fixes: d26a56674497 ("interconnect: qcom: Add SM8350 interconnect provider driver")
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/interconnect/qcom/sm8350.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/interconnect/qcom/sm8350.c b/drivers/interconnect/qcom/sm8350.c
+index d92c26bee595..857e51620075 100644
+--- a/drivers/interconnect/qcom/sm8350.c
++++ b/drivers/interconnect/qcom/sm8350.c
+@@ -1131,6 +1131,8 @@ static struct qcom_icc_node qns_pcie = {
+ 	.name = "qns_pcie",
+ 	.channels = 1,
+ 	.buswidth = 8,
++	.num_links = 1,
++	.link_nodes = { &qnm_gemnoc_pcie },
+ };
+ 
+ static struct qcom_icc_node srvc_even_gemnoc = {
