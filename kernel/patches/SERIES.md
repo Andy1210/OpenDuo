@@ -269,6 +269,11 @@ tree at the series' head):
 | `duo2` (before) | 263 | 364 | 146 |
 | `duo2-clean` | 120 | 97 | 56 |
 
+CI runs it on the patches a change adds or edits (`scripts/check-patches
+--base REF`) and fails on a new finding. Run on a patch inside this repository,
+`checkpatch.pl` takes the tracked file for source code and reports only false
+trailing whitespace; the script checks copies outside it.
+
 What is left, and why:
 
 - 114 errors are the missing Signed-off-by lines (above), on purpose.
