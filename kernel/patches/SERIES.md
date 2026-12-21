@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 179 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 181 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -132,12 +132,19 @@ upper bound (120 s), and `0175` a debug message.
 built as `7.3.4-duo2-g017eb5e40` (before the review: `7.3.4-duo2-g687c1e3a6`,
 its branch kept as `duo2-stab-cand-r0`).
 
+`0180`, `0181` (2026-12-21) are an outside contribution (Bryson Faggart, pull
+request #10) to Microsoft's HID-over-SPI driver: `0180` drops `IRQF_ONESHOT`
+from its interrupt, whose handler has no thread (the flag only tripped a
+warning in `__setup_irq()` at every boot), and `0181` drops the all-zero
+input header read once after every resume (the interrupt latched in
+suspend fires), at debug level instead of as two errors and a bus error.
+
 ## Classes
 
 | Class | Meaning | Patches |
 | --- | --- | --- |
 | 1 | Upstreamable driver, binding or DT change (as it is, or after the work in the notes) | 101 |
-| 2 | `BRING-UP:` device-local workaround, diagnostic or vendor code; not for upstream as it is (every such subject starts with `BRING-UP:`) | 56 |
+| 2 | `BRING-UP:` device-local workaround, diagnostic or vendor code; not for upstream as it is (every such subject starts with `BRING-UP:`) | 58 |
 | 3 | Backport or cherry-pick of someone else's posted or out-of-tree work | 22 |
 
 The **Upstream** column says what to do with it:
@@ -434,3 +441,5 @@ What is left, and why:
 | 0177 | 1 | arm64: dts: qcom: sm8350 | Add the PCIe interconnect paths | series | after 0176: "pcie-mem" (MASTER_PCIE_n to EBI1) and "cpu-pcie" on both host bridges, as SM8450; pcie-qcom then votes the link's bandwidth (500 MB/s peak at Gen2 x1) in every RPMh set. Tried: probe, WiFi, the votes in interconnect_summary |
 | 0178 | 1 | wifi: ath11k | don't suspend a device whose firmware is down | series | after 0166, 0167: a failed recovery keeps pdev->ar and leaves the radio OFF, so the next system suspend ran ath11k_core_suspend() and reaped the monitor status rings the recovery had freed (a NULL hal_srng in a PCI async suspend worker, user space frozen: a hang until the power key; found in review, not seen). Tried (2026-12-21, `7.3.4-duo2-g017eb5e40` with a test-only ath11k that fails the recovery's core start): "firmware is down, not suspending the device", the s2idle suspend and resume went through (qrtr-mhi's resume_early returned -5, nothing else), no oops. Skipped while ATH11K_FLAG_CRASH_FLUSH is set, and so are suspend_late / resume_early / resume for that suspend (ATH11K_FLAG_SUSPEND_SKIPPED); CRASH_FLUSH alone could not gate the resume side: a normal suspend's power-down sets it (the QMI server exit) |
 | 0179 | 2 | pstore/ram | Refuse a no-map region the boot did not reserve | no | for 0172: a no-map node whose range is still System RAM (its reservation failed: with KASLR the EFI stub may place the kernel image there, about 0.7 % of boots) fails the probe, so ramoops never writes over the kernel; that boot runs without pstore. Tried: the region reserved and used as before on two boots; the refusal itself not exercised (it needs the image on the region). Upstream would rather have the reserved-memory core not create the device |
+| 0180 | 2 | HID: spi-hid | Drop IRQF_ONESHOT from the hard-irq-only request | no | Microsoft's vendor HID-over-SPI driver: spi_hid_dev_irq() has no thread_fn, so the flag only tripped __setup_irq()'s WARN_ON_ONCE at every boot. Contributed (pull request #10) |
+| 0181 | 2 | HID: spi-hid | Drop an all-zero input header quietly | no | Microsoft's vendor HID-over-SPI driver: after every resume the interrupt latched in suspend read an all-zero header, logged as two errors and a bus error; now a debug line. A valid header is never all zero (its sync byte is 0x5a). Contributed (pull request #10) |

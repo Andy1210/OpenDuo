@@ -1,0 +1,42 @@
+From a1ed57d4aada82b0bc882f9884fecc0f83777285 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 20:20:00 -0500
+Subject: [PATCH 181/181] BRING-UP: HID: spi-hid: drop an all-zero input header
+ quietly
+
+After every system resume the IRQ that was latched while suspended fires
+once when it is enabled again; the header read then is all zeros (the line
+was idle), and the driver logged "Invalid input report sync constant (0x0)"
+and "failed to validate header: -22" and counted a bus error. An all-zero
+header is no report: drop it at debug level, still clearing
+input_transfer_pending. Tested on Surface Duo 2: 5 suspend/resume cycles,
+no message, touch works.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/hid/spi-hid/spi-hid-core.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/hid/spi-hid/spi-hid-core.c b/drivers/hid/spi-hid/spi-hid-core.c
+index 5ed92c261d46..95b5e172c971 100644
+--- a/drivers/hid/spi-hid/spi-hid-core.c
++++ b/drivers/hid/spi-hid/spi-hid-core.c
+@@ -953,6 +953,17 @@ static void spi_hid_input_header_complete(void *_shid)
+ 		goto out;
+ 	}
+ 
++	/*
++	 * An all-zero header is no report at all: the line was idle when it was
++	 * read. Seen once after every system resume (an interrupt latched while
++	 * suspended fires when the IRQ is enabled again). Drop it quietly.
++	 */
++	if (!memchr_inv(shid->input.header, 0, sizeof(shid->input.header))) {
++		dev_dbg(dev, "empty input header (spurious interrupt), ignored\n");
++		ret = -ENODATA;	/* not an error: lets the exit path clear input_transfer_pending */
++		goto out;
++	}
++
+ 	spi_hid_populate_input_header(shid->input.header, &header);
+ 
+ 	dev_dbg(dev,
