@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 181 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 182 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -139,11 +139,17 @@ warning in `__setup_irq()` at every boot), and `0181` drops the all-zero
 input header read once after every resume (the interrupt latched in
 suspend fires), at debug level instead of as two errors and a bus error.
 
+`0182` (2026-12-21, Bryson Faggart, pull request #11) registers each SDAM's
+nvmem device up to the end of its memory: its offsets are the peripheral's
+(the memory starts at 0x40), so the device file could not reach the upper
+64 bytes of a 128-byte SDAM. The offsets do not change: `0169` reads, and
+the reboot-mode cell writes, the same bytes as before.
+
 ## Classes
 
 | Class | Meaning | Patches |
 | --- | --- | --- |
-| 1 | Upstreamable driver, binding or DT change (as it is, or after the work in the notes) | 101 |
+| 1 | Upstreamable driver, binding or DT change (as it is, or after the work in the notes) | 102 |
 | 2 | `BRING-UP:` device-local workaround, diagnostic or vendor code; not for upstream as it is (every such subject starts with `BRING-UP:`) | 58 |
 | 3 | Backport or cherry-pick of someone else's posted or out-of-tree work | 22 |
 
@@ -443,3 +449,4 @@ What is left, and why:
 | 0179 | 2 | pstore/ram | Refuse a no-map region the boot did not reserve | no | for 0172: a no-map node whose range is still System RAM (its reservation failed: with KASLR the EFI stub may place the kernel image there, about 0.7 % of boots) fails the probe, so ramoops never writes over the kernel; that boot runs without pstore. Tried: the region reserved and used as before on two boots; the refusal itself not exercised (it needs the image on the region). Upstream would rather have the reserved-memory core not create the device |
 | 0180 | 2 | HID: spi-hid | Drop IRQF_ONESHOT from the hard-irq-only request | no | Microsoft's vendor HID-over-SPI driver: spi_hid_dev_irq() has no thread_fn, so the flag only tripped __setup_irq()'s WARN_ON_ONCE at every boot. Contributed (pull request #10) |
 | 0181 | 2 | HID: spi-hid | Drop an all-zero input header quietly | no | Microsoft's vendor HID-over-SPI driver: after every resume the interrupt latched in suspend read an all-zero header, logged as two errors and a bus error; now a debug line. A valid header is never all zero (its sync byte is 0x5a). Contributed (pull request #10) |
+| 0182 | 1 | nvmem: qcom-spmi-sdam | Make the whole memory reachable | first | the device took offsets within the peripheral (memory from 0x40) but was registered with the memory size only, so 0x80-0xbf of a 128-byte SDAM could not be read or written through the device file; the offsets stay the same, and in-kernel users (0169's nvmem_device_read(), the reboot-mode cell), which the size never limited, use the same bytes. Contributed (pull request #11) |

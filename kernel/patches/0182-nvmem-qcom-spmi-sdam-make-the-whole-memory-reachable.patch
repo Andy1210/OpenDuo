@@ -1,0 +1,38 @@
+From 2ca81ab2a3b607cac43d79a53316e8fca51479ad Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 10:56:29 -0500
+Subject: [PATCH 182/182] nvmem: qcom-spmi-sdam: make the whole memory
+ reachable
+
+The driver takes register offsets within the peripheral (the memory starts
+at SDAM_MEM_START, 0x40) but registers the nvmem device with only the
+memory size. The nvmem core then refuses every access past that size, so on
+a 128 byte SDAM offsets 0x80..0xbf, half of the memory, cannot be read or
+written through the device file; cells are not affected.
+
+Register the device up to the end of the memory instead.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/nvmem/qcom-spmi-sdam.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/nvmem/qcom-spmi-sdam.c b/drivers/nvmem/qcom-spmi-sdam.c
+index 4f1cca6eab71..39564f2e9fed 100644
+--- a/drivers/nvmem/qcom-spmi-sdam.c
++++ b/drivers/nvmem/qcom-spmi-sdam.c
+@@ -144,7 +144,12 @@ static int sdam_probe(struct platform_device *pdev)
+ 	sdam->sdam_config.owner = THIS_MODULE;
+ 	sdam->sdam_config.add_legacy_fixed_of_cells = true;
+ 	sdam->sdam_config.stride = 1;
+-	sdam->sdam_config.size = sdam->size;
++	/*
++	 * Offsets are register offsets in the peripheral: the memory starts at
++	 * SDAM_MEM_START, so the device must span up to the end of the memory or
++	 * the upper part cannot be reached through the nvmem device file.
++	 */
++	sdam->sdam_config.size = SDAM_MEM_START + sdam->size;
+ 	sdam->sdam_config.word_size = 1;
+ 	sdam->sdam_config.reg_read = sdam_read;
+ 	sdam->sdam_config.reg_write = sdam_write;
