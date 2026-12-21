@@ -8,7 +8,7 @@ import gi
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Adw, Gio, GLib, Gtk, PangoCairo  # noqa: E402
 
-from . import battery, sleep  # noqa: E402
+from . import battery, charging, sleep  # noqa: E402
 from .main import Page, _, ask, set_quietly, switch_row  # noqa: E402
 from .system import HELPER  # noqa: E402
 
@@ -135,6 +135,20 @@ class BatteryPage(Page):
         self.status_row.add_suffix(self.level_label)
         g.add(self.status_row)
 
+        g = self.group(_("Charging"))
+        self.hold_switch = switch_row(
+            _("Limit charging to 90 %"),
+            _("The battery stops at about 90 % to last longer"),
+            on_toggle=self.set_hold,
+        )
+        g.add(self.hold_switch)
+        self.role_switch = switch_row(
+            _("Charge the connected device"),
+            _("Charges the phone on the USB-C cable. It stops when you unplug the cable"),
+            on_toggle=self.set_role,
+        )
+        g.add(self.role_switch)
+
         g = self.group(_("Sleep"))
         self.awake_switch = switch_row(
             _("Stay awake while charging"),
@@ -205,6 +219,8 @@ class BatteryPage(Page):
         elif self.report is None:
             self.show_missing(_("Loading..."))
         self.every(60, self.refresh)
+        # the charging switches follow the cable within seconds (sysfs reads only)
+        self.every(3, self.show_charging)
 
     def refresh(self):
         self.show_sleep()
@@ -230,7 +246,48 @@ class BatteryPage(Page):
 
         run_async(["sudo", "-n", HELPER, "battery", "refresh"], done)
 
+    def show_charging(self):
+        hold = charging.hold_state()
+        self.hold_switch.set_visible(hold is not None)
+        if hold is not None:
+            set_quietly(self.hold_switch, hold == "on")
+        partner = charging.pd_partner()
+        role = charging.power_role()
+        self.role_switch.set_visible(partner and role is not None)
+        if partner and role is not None:
+            set_quietly(self.role_switch, role == "source")
+            self.role_switch.set_subtitle(
+                _("The phone is charging the connected device. It stops when you unplug the cable")
+                if role == "source"
+                else _(
+                    "The phone is being charged. Switch on to charge the connected device "
+                    "instead; it stops when you unplug the cable"
+                )
+            )
+
+    def set_hold(self, on):
+        from .main import run_async
+
+        def done(ok, _out):
+            if not ok:
+                self.toast(_("Could not change the setting"))
+            self.show_charging()
+
+        run_async(charging.hold_argv(on), done)
+
+    def set_role(self, on):
+        from .main import run_async
+
+        def done(ok, _out):
+            if not ok:
+                self.toast(_("Could not change the setting"))
+            # the swap takes a moment to show in sysfs
+            GLib.timeout_add(1500, lambda: self.show_charging() or False)
+
+        run_async(charging.role_argv(on), done)
+
     def show_sleep(self):
+        self.show_charging()
         set_quietly(self.awake_switch, sleep.stay_awake_charging())
         what, end = sleep.held()
         if what == "off":

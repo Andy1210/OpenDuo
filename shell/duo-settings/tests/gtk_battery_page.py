@@ -364,14 +364,70 @@ def main():
 
     with tempfile.NamedTemporaryFile("w", delete=False) as f:
         f.write("%d\n" % (time.time() + 7200))
+    old_hold = sleep.HOLD_UNTIL
     sleep.HOLD_UNTIL = f.name
-    page.show_sleep()
-    spin(300)
-    os.unlink(f.name)
+    try:
+        page.show_sleep()
+        spin(300)
+    finally:
+        sleep.HOLD_UNTIL = old_hold
+        os.unlink(f.name)
     if not page.sleep_note.get_visible() or "remote work until" not in (
         page.sleep_note.get_subtitle() or ""
     ):
         failures.append("timed hold note: %r" % page.sleep_note.get_subtitle())
+    # Charging: the 90 % limit (a made-up charge_types) and the reverse charging
+    # switch (only with a USB PD partner, followed while the page is open; its command)
+    import tempfile as _tf
+
+    from duosettings import charging
+
+    old_paths = charging.CHARGE_TYPES, charging.PORT, charging.PARTNER
+    with _tf.TemporaryDirectory() as d:
+        try:
+            types = os.path.join(d, "charge_types")
+            with open(types, "w") as f:
+                f.write("Standard [Long_Life]\n")
+            port, partner = os.path.join(d, "port0"), os.path.join(d, "port0-partner")
+            os.makedirs(port)
+            with open(os.path.join(port, "power_role"), "w") as f:
+                f.write("source [sink]\n")
+            charging.CHARGE_TYPES, charging.PORT, charging.PARTNER = types, port, partner
+            page.show_charging()
+            if not page.hold_switch.get_visible() or not page.hold_switch.get_active():
+                failures.append("charge limit switch not on / visible")
+            if page.role_switch.get_visible():
+                failures.append("reverse charging shown without a partner")
+            os.makedirs(partner)
+            pd = os.path.join(partner, "supports_usb_power_delivery")
+            with open(pd, "w") as f:
+                f.write("no\n")
+            page.show_charging()
+            if page.role_switch.get_visible():
+                failures.append("reverse charging shown for a partner without USB PD")
+            with open(pd, "w") as f:
+                f.write("yes\n")
+            page.show_charging()
+            if not page.role_switch.get_visible() or page.role_switch.get_active():
+                failures.append(
+                    "reverse charging switch: visible %r" % page.role_switch.get_visible()
+                )
+            del ran[:]
+            page.role_switch.set_active(True)
+            page.hold_switch.set_active(False)
+            spin(300)
+            if not any(a[-2:] == ["usb-power-role", "source"] for a in ran):
+                failures.append("role switch ran %r" % ran)
+            if not any(a[-1] == "off" and a[2].endswith("duo2-charge-hold") for a in ran):
+                failures.append("hold switch ran %r" % ran)
+            # the cable pulled while the page is open: the switch goes within seconds
+            os.unlink(pd)
+            os.rmdir(partner)
+            spin(3500)
+            if page.role_switch.get_visible():
+                failures.append("reverse charging switch still shown 3.5 s after the unplug")
+        finally:
+            charging.CHARGE_TYPES, charging.PORT, charging.PARTNER = old_paths
     render(win, os.path.join(OUT, "battery-page-sleep.png"))
     for f in failures:
         print("FAIL", f)

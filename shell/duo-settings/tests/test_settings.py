@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 
 from duosettings import (
     battery,
+    charging,
     conf,
     region,
     sim,
@@ -1064,6 +1065,74 @@ class Appearance(unittest.TestCase):
                 self.assertEqual(tool.main(["android"]), 3)
             finally:
                 ap.config_path = real
+
+
+class ChargingSwitches(unittest.TestCase):
+    """Settings > Battery > Charging: the 90 % limit and USB-C reverse charging."""
+
+    def write(self, d, name, text):
+        p = os.path.join(d, name)
+        with open(p, "w") as f:
+            f.write(text + "\n")
+        return p
+
+    def test_hold_state(self):
+        with tempfile.TemporaryDirectory() as d:
+            for text, want in (
+                ("[Standard] Long_Life", "off"),
+                ("Standard [Long_Life]", "on"),
+                ("Standard [Long Life]", "on"),
+                ("[Fast]", None),
+            ):
+                self.assertEqual(charging.hold_state(self.write(d, "t", text)), want, text)
+            self.assertIsNone(charging.hold_state(os.path.join(d, "none")))
+
+    def test_hold_argv(self):
+        self.assertEqual(
+            charging.hold_argv(True), ["sudo", "-n", "/usr/local/sbin/duo2-charge-hold", "on"]
+        )
+        self.assertEqual(charging.hold_argv(False)[-1], "off")
+
+    def test_power_role_and_partner(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(charging.power_role(d))
+            self.write(d, "power_role", "source [sink]")
+            self.assertEqual(charging.power_role(d), "sink")
+            self.write(d, "power_role", "[source] sink")
+            self.assertEqual(charging.power_role(d), "source")
+            partner = os.path.join(d, "port0-partner")
+            self.assertFalse(charging.pd_partner(partner))
+            os.mkdir(partner)
+            self.assertFalse(charging.pd_partner(partner))  # a partner, nothing about PD
+            self.write(partner, "supports_usb_power_delivery", "no")
+            self.write(partner, "usb_power_delivery_revision", "0.0")
+            self.assertFalse(charging.pd_partner(partner))  # USB without PD (a stick)
+            self.write(partner, "supports_usb_power_delivery", "yes")
+            self.assertTrue(charging.pd_partner(partner))  # what UCSI says (revision 0.0)
+            self.write(partner, "supports_usb_power_delivery", "no")
+            self.write(partner, "usb_power_delivery_revision", "3.0")
+            self.assertTrue(charging.pd_partner(partner))
+
+    def test_role_argv(self):
+        self.assertEqual(charging.role_argv(True)[-2:], ["usb-power-role", "source"])
+        self.assertEqual(charging.role_argv(False)[-1], "sink")
+
+    def test_helper_writes_only_power_role(self):
+        with tempfile.TemporaryDirectory() as d:
+            port, partner = os.path.join(d, "port0"), os.path.join(d, "port0-partner")
+            os.makedirs(port)
+            self.write(port, "power_role", "source [sink]")
+            self.assertFalse(helper.usb_power_role("source", port, partner))  # no partner
+            os.makedirs(partner)
+            self.write(partner, "supports_usb_power_delivery", "no")
+            self.assertFalse(helper.usb_power_role("source", port, partner))  # no PD
+            self.write(partner, "supports_usb_power_delivery", "yes")
+            self.assertFalse(helper.usb_power_role("both", port, partner))
+            self.assertFalse(helper.usb_power_role("source", os.path.join(d, "x"), partner))
+            self.assertTrue(helper.usb_power_role("source", port, partner))
+            with open(os.path.join(port, "power_role")) as f:
+                self.assertEqual(f.read(), "source")
+            self.assertEqual(sorted(os.listdir(port)), ["power_role"])
 
 
 class StayAwakeCharging(unittest.TestCase):

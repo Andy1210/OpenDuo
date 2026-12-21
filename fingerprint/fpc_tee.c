@@ -1517,7 +1517,10 @@ int fpc_tee_identify(struct fpc_tee *fp, int seconds, int touches) {
     int32_t st;
     int r;
 
-    identify_close_stale(fp);
+    if (identify_close_stale(fp) < 0) {
+        emit(fp, FPC_ERROR_HW, 0, 0);
+        return -EIO;
+    }
     if (db_load(fp)) return -EIO;
     r = capture_rounds(fp, seconds, touches, fp->need_lift); /* acquired / timeout events */
     if (r == 1 || r == -EAGAIN)

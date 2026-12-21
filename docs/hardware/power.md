@@ -85,9 +85,10 @@ disappears. The test tools are `power/tools/wol.py` and `iw phy0 wowlan`.
 - `power/duo2-charge-hold` switches the Surface firmware's charge hold
   (Microsoft's optimized-charging hold): on, the firmware keeps the battery
   short of full, for a phone that lives on its charger. The kernel offers it
-  as the battery's `charge_types` ("Standard" or "Long Life"; where it holds
-  is the firmware's choice). The firmware forgets it on every boot, so udev
-  applies the remembered setting when the battery appears. The phone stays
+  as the battery's `charge_types` ("Standard" or `Long_Life`, with an underscore; measured: the firmware
+  holds at 90 %). The firmware forgets it on every boot, so
+  `duo2-charge-hold.service` applies the remembered setting at boot (it waits
+  for the battery up to 60 s). The phone stays
   awake while charging (`stay_awake_charging`).
 - `power/duo2-pen-charger` drives the Slim Pen 2 charging transmitter in
   the left half's back cover (Pen Cover); see [touch.md](touch.md).

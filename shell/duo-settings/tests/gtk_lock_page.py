@@ -37,10 +37,13 @@ def type_pin(pad, digits):
 def check_pad(win, pad, failures, shot):
     """The pad covers the whole window, has no text field (no on-screen
     keyboard) and shows dots, never the digits."""
-    spin(400)
     content = win.get_content()
-    ok, b = pad.compute_bounds(content)
-    got = (round(b.get_x()), round(b.get_y()), round(b.get_width()), round(b.get_height()))
+    for _ in range(20):  # the first allocation can come late: wait for it
+        spin(300)
+        ok, b = pad.compute_bounds(content)
+        got = (round(b.get_x()), round(b.get_y()), round(b.get_width()), round(b.get_height()))
+        if ok and got == (0, 0, content.get_width(), content.get_height()):
+            break
     if not ok or got != (0, 0, content.get_width(), content.get_height()):
         failures.append(
             "the pad does not cover the window: %r of %dx%d"
@@ -255,9 +258,17 @@ def main():
         failures.append("no pad for a less safe rule")
     else:
         win.set_default_size(900, 500)
-        spin(600)
+        # the resize and the pad's idle re-orientation race: wait for it, not a fixed time
+        # (broadway sometimes drops a resize: ask again until the window is wide)
+        for _ in range(20):
+            if win.get_width() != 900:
+                win.set_default_size(900, 500)
+            spin(300)
+            if win.get_width() == 900 and pad.inner.get_orientation() == Gtk.Orientation.HORIZONTAL:
+                spin(300)
+                break
         if pad.inner.get_orientation() != Gtk.Orientation.HORIZONTAL:
-            failures.append("the pad is not side by side on a wide window")
+            failures.append("the pad is not side by side on a wide window %dx%d wide=%s" % (win.get_width(), win.get_height(), pad.wide))
         check_pad(win, pad, failures, "lock-pin-wide.png")
         pad.cancel()
         spin(200)

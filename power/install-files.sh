@@ -94,7 +94,7 @@ install -m 0755 duo2-charge-hold /usr/local/sbin/duo2-charge-hold
 install -m 0644 duo2-charge-hold.service /etc/systemd/system/duo2-charge-hold.service
 enable_unit duo2-charge-hold.service
 rule=$(mktemp)
-echo "$U ALL=(root) NOPASSWD: /usr/local/sbin/duo2-charge-hold on, /usr/local/sbin/duo2-charge-hold off" >"$rule"
+echo "$U ALL=(root) NOPASSWD: /usr/local/sbin/duo2-charge-hold on, /usr/local/sbin/duo2-charge-hold off, /usr/local/sbin/duo2-charge-hold status" >"$rule"
 visudo -cqf "$rule"
 install -m 0440 "$rule" /etc/sudoers.d/duo2-charge-hold
 rm -f "$rule"
