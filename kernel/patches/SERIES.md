@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 183 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 184 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -154,11 +154,29 @@ tainted the kernel.
 `0180`-`0183` are kernel branch `duo2-contrib` (`duo2-stab-cand` + these
 four), built as `7.3.4-duo2-g79c0ab88a`.
 
+`0184` (2026-12-21) lets SMP pair with LE legacy pairing and a Temporary Key
+given out of band, the way the Surface Slim Pen 2 pairs with the Surface Duo
+2 ("AutoBond", touch/README.md): user space gives the TK as the P-192
+randomizer of Add Remote OOB Data (extended form) with a zero P-192 hash for
+an LE address; SMP then leaves Secure Connections out, sets its OOB flag,
+and when the peer's flag is set too uses the TK, MITM protected, without
+asking user space. The TK is used for one pairing. Not in Secure
+Connections Only mode (no legacy pairing there); removed OOB entries are
+freed with `kfree_sensitive()`. Branch `duo2-pen-oob` (`duo2-contrib` + it),
+built as `7.3.4-duo2-g256d4385f` (review round 1: the SC Only refusal and
+`kfree_sensitive()`; the first version, `7.3.4-duo2-g49a48d4a2`, is
+`duo2-pen-oob-r0`; the new one booted on the phone on 2026-12-21 with the
+health check passed, IMS and WiFi up and the pen's AutoBond bond kept, no
+pairing made with it yet). Tried on the phone with the first version: the pen
+paired in about a second (an authenticated legacy key) every time; before
+it, with the TK in the wrong byte order, the pen answered "Confirm Value
+Failed", so both sides really used the out-of-band key.
+
 ## Classes
 
 | Class | Meaning | Patches |
 | --- | --- | --- |
-| 1 | Upstreamable driver, binding or DT change (as it is, or after the work in the notes) | 103 |
+| 1 | Upstreamable driver, binding or DT change (as it is, or after the work in the notes) | 104 |
 | 2 | `BRING-UP:` device-local workaround, diagnostic or vendor code; not for upstream as it is (every such subject starts with `BRING-UP:`) | 58 |
 | 3 | Backport or cherry-pick of someone else's posted or out-of-tree work | 22 |
 
@@ -460,3 +478,4 @@ What is left, and why:
 | 0181 | 2 | HID: spi-hid | Drop an all-zero input header quietly | no | Microsoft's vendor HID-over-SPI driver: after every resume the interrupt latched in suspend read an all-zero header, logged as two errors and a bus error; now a debug line. A valid header is never all zero (its sync byte is 0x5a). Contributed (pull request #10) |
 | 0182 | 1 | nvmem: qcom-spmi-sdam | Make the whole memory reachable | first | the device took offsets within the peripheral (memory from 0x40) but was registered with the memory size only, so 0x80-0xbf of a 128-byte SDAM could not be read or written through the device file; the offsets stay the same, and in-kernel users (0169's nvmem_device_read(), the reboot-mode cell), which the size never limited, use the same bytes. Contributed (pull request #11) |
 | 0183 | 1 | clk | Do not disable a parent that could not be enabled for a parent switch | first | CLK_OPS_PARENT_ENABLE: a failed enable of the old or new parent was ignored and the parent disabled afterwards; at every boot "dsi0_phy_pll_out_dsiclk already disabled / unprepared" (twice per DSI PHY) and a tainted kernel. A failed clk_core_prepare_enable() holds nothing, so skipping its disable keeps the counts balanced. Contributed (pull request #12) |
+| 0184 | 1 | Bluetooth: SMP | Support LE legacy pairing with an out-of-band TK | first | Add Remote OOB Data takes a TK for an LE address (the P-192 randomizer, the P-192 hash zero); build_pairing_cmd() sets the OOB flag and leaves SC out for it, tk_request() uses it when both flags are set (MITM, no user confirmation), the TK is consumed by one pairing; a P-256 entry is used for SC only; never in SC Only mode; removed entries freed with kfree_sensitive(). Tried: AutoBond pairing of the Slim Pen 2, authenticated legacy LTK. Upstream: with a BlueZ mgmt-api.txt note |
