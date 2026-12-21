@@ -1,0 +1,291 @@
+From 256d4385f8937cf977a2c5a8229a6078e6f42c52 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Mon, 21 Dec 2026 13:02:00 +0100
+Subject: [PATCH 184/184] Bluetooth: SMP: Support LE legacy pairing with an
+ out-of-band TK
+
+LE legacy pairing can take its Temporary Key out of band (Core Vol 3,
+Part H, 2.3.5.4): when both sides set their OOB flag, the TK is the
+128-bit value exchanged out of band, and the pairing is authenticated.
+Linux had no way to give SMP such a key: Add Remote OOB Data refused
+any P-192 value for an LE address, and SMP looked up OOB data only for
+Secure Connections.
+
+The Surface Slim Pen 2 pairs this way with the Surface Duo 2 ("AutoBond"):
+the host makes a random TK, hands it to the pen through the touch
+digitizer, and pairs with the pen's per-host static address using it.
+
+Let user space give the TK as the P-192 randomizer of Add Remote OOB
+Data (extended form) for an LE address, with the P-192 hash zero: LE
+legacy OOB has no confirmation value. When SMP builds a pairing request
+or response for a peer that has such a TK and no P-256 data, it leaves
+Secure Connections out and sets its OOB flag; if the peer's flag is set
+too, tk_request() takes the TK, marks it valid and the pairing MITM
+protected, and asks user space nothing. A P-256 entry is used for
+Secure Connections only (its P-192 half is now possible for LE too).
+The TK is used for one pairing: build_pairing_cmd() moves it into the
+SMP context and clears it in the list (user space removes the entry).
+In Secure Connections Only mode no such TK is used: there is no legacy
+pairing there (a peer setting SC in its response would pass the SC Only
+check, yet SC needs both sides). Remote OOB entries are now freed with
+kfree_sensitive(), as one may hold a TK that was never used.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ net/bluetooth/hci_core.c |  4 +-
+ net/bluetooth/mgmt.c     | 17 ++++---
+ net/bluetooth/smp.c      | 96 +++++++++++++++++++++++++++++++---------
+ 3 files changed, 89 insertions(+), 28 deletions(-)
+
+diff --git a/net/bluetooth/hci_core.c b/net/bluetooth/hci_core.c
+index 74d9865e08c2..69c559afcb4e 100644
+--- a/net/bluetooth/hci_core.c
++++ b/net/bluetooth/hci_core.c
+@@ -1491,7 +1491,7 @@ int hci_remove_remote_oob_data(struct hci_dev *hdev, bdaddr_t *bdaddr,
+ 
+ 	mutex_lock(&hdev->remote_oob_lock);
+ 	list_del(&data->list);
+-	kfree(data);
++	kfree_sensitive(data);
+ 	mutex_unlock(&hdev->remote_oob_lock);
+ 
+ 	return 0;
+@@ -1504,7 +1504,7 @@ void hci_remote_oob_data_clear(struct hci_dev *hdev)
+ 	mutex_lock(&hdev->remote_oob_lock);
+ 	list_for_each_entry_safe(data, n, &hdev->remote_oob_data, list) {
+ 		list_del(&data->list);
+-		kfree(data);
++		kfree_sensitive(data);
+ 	}
+ 	mutex_unlock(&hdev->remote_oob_lock);
+ }
+diff --git a/net/bluetooth/mgmt.c b/net/bluetooth/mgmt.c
+index 251a896babd5..9e182ab53368 100644
+--- a/net/bluetooth/mgmt.c
++++ b/net/bluetooth/mgmt.c
+@@ -5933,11 +5933,11 @@ static int add_remote_oob_data(struct sock *sk, struct hci_dev *hdev,
+ 		u8 status;
+ 
+ 		if (bdaddr_type_is_le(cp->addr.type)) {
+-			/* Enforce zero-valued 192-bit parameters as
+-			 * long as legacy SMP OOB isn't implemented.
++			/* LE legacy pairing has no confirmation value: its
++			 * out-of-band data is the Temporary Key alone, given
++			 * as the P-192 randomizer with a zero P-192 hash.
+ 			 */
+-			if (memcmp(cp->rand192, ZERO_KEY, 16) ||
+-			    memcmp(cp->hash192, ZERO_KEY, 16)) {
++			if (memcmp(cp->hash192, ZERO_KEY, 16)) {
+ 				err = mgmt_cmd_complete(sk, hdev->id,
+ 							MGMT_OP_ADD_REMOTE_OOB_DATA,
+ 							MGMT_STATUS_INVALID_PARAMS,
+@@ -5945,8 +5945,13 @@ static int add_remote_oob_data(struct sock *sk, struct hci_dev *hdev,
+ 				goto unlock;
+ 			}
+ 
+-			rand192 = NULL;
+-			hash192 = NULL;
++			if (memcmp(cp->rand192, ZERO_KEY, 16)) {
++				rand192 = cp->rand192;
++				hash192 = cp->hash192;
++			} else {
++				rand192 = NULL;
++				hash192 = NULL;
++			}
+ 		} else {
+ 			/* In case one of the P-192 values is set to zero,
+ 			 * then just disable OOB data for P-192.
+diff --git a/net/bluetooth/smp.c b/net/bluetooth/smp.c
+index 81d255525fe0..dc7523bef1b5 100644
+--- a/net/bluetooth/smp.c
++++ b/net/bluetooth/smp.c
+@@ -77,6 +77,7 @@ enum {
+ 	SMP_FLAG_REMOTE_OOB,
+ 	SMP_FLAG_LOCAL_OOB,
+ 	SMP_FLAG_CT2,
++	SMP_FLAG_LEGACY_OOB,
+ };
+ 
+ struct smp_dev {
+@@ -102,6 +103,7 @@ struct smp_chan {
+ 	u8		tk[16]; /* SMP Temporary Key */
+ 	u8		rr[16]; /* Remote OOB ra/rb value */
+ 	u8		lr[16]; /* Local OOB ra/rb value */
++	u8		oob_tk[16]; /* LE legacy OOB Temporary Key */
+ 	u8		enc_key_size;
+ 	u8		remote_key_dist;
+ 	bdaddr_t	id_addr;
+@@ -632,6 +634,15 @@ static void build_pairing_cmd(struct l2cap_conn *conn,
+ 	struct hci_conn *hcon = conn->hcon;
+ 	struct hci_dev *hdev = hcon->hdev;
+ 	u8 local_dist = 0, remote_dist = 0, oob_flag = SMP_OOB_NOT_PRESENT;
++	struct oob_data *oob_data;
++	bool legacy_oob_only = false;
++	bool legacy_ok;
++	u8 bdaddr_type;
++
++	if (hcon->dst_type == ADDR_LE_DEV_PUBLIC)
++		bdaddr_type = BDADDR_LE_PUBLIC;
++	else
++		bdaddr_type = BDADDR_LE_RANDOM;
+ 
+ 	if (hci_dev_test_flag(hdev, HCI_BONDABLE)) {
+ 		local_dist = SMP_DIST_ENC_KEY | SMP_DIST_SIGN;
+@@ -647,25 +658,31 @@ static void build_pairing_cmd(struct l2cap_conn *conn,
+ 	if (hci_dev_test_flag(hdev, HCI_PRIVACY))
+ 		local_dist |= SMP_DIST_ID_KEY;
+ 
+-	if (hci_dev_test_flag(hdev, HCI_SC_ENABLED) &&
+-	    (authreq & SMP_AUTH_SC)) {
+-		struct oob_data *oob_data;
+-		u8 bdaddr_type;
++	/* Secure Connections Only mode has no legacy pairing: an out-of-band
++	 * Temporary Key is not used there (a peer that sets SC in its
++	 * response would pass the SC Only check, yet the pairing would be
++	 * legacy, as SC needs both sides).
++	 */
++	legacy_ok = !hci_dev_test_flag(hdev, HCI_SC_ONLY);
++
++	mutex_lock(&hdev->remote_oob_lock);
++	oob_data = hci_find_remote_oob_data(hdev, &hcon->dst, bdaddr_type);
++
++	/* A Temporary Key for LE legacy pairing (the P-192 slot) and no
++	 * Secure Connections data: the peer was given the TK out of band,
++	 * so ask for legacy pairing with our OOB flag set.
++	 */
++	if (legacy_ok && oob_data && oob_data->present == 0x01)
++		legacy_oob_only = true;
+ 
++	if (hci_dev_test_flag(hdev, HCI_SC_ENABLED) &&
++	    (authreq & SMP_AUTH_SC) && !legacy_oob_only) {
+ 		if (hci_dev_test_flag(hdev, HCI_SSP_ENABLED)) {
+ 			local_dist |= SMP_DIST_LINK_KEY;
+ 			remote_dist |= SMP_DIST_LINK_KEY;
+ 		}
+ 
+-		if (hcon->dst_type == ADDR_LE_DEV_PUBLIC)
+-			bdaddr_type = BDADDR_LE_PUBLIC;
+-		else
+-			bdaddr_type = BDADDR_LE_RANDOM;
+-
+-		mutex_lock(&hdev->remote_oob_lock);
+-		oob_data = hci_find_remote_oob_data(hdev, &hcon->dst,
+-						    bdaddr_type);
+-		if (oob_data && oob_data->present) {
++		if (oob_data && (oob_data->present & 0x02)) {
+ 			set_bit(SMP_FLAG_REMOTE_OOB, &smp->flags);
+ 			oob_flag = SMP_OOB_PRESENT;
+ 			memcpy(smp->rr, oob_data->rand256, 16);
+@@ -673,12 +690,22 @@ static void build_pairing_cmd(struct l2cap_conn *conn,
+ 			SMP_DBG("OOB Remote Confirmation: %16phN", smp->pcnf);
+ 			SMP_DBG("OOB Remote Random: %16phN", smp->rr);
+ 		}
+-		mutex_unlock(&hdev->remote_oob_lock);
+-
+ 	} else {
+ 		authreq &= ~SMP_AUTH_SC;
++
++		if (legacy_ok && oob_data && (oob_data->present & 0x01)) {
++			set_bit(SMP_FLAG_LEGACY_OOB, &smp->flags);
++			oob_flag = SMP_OOB_PRESENT;
++			memcpy(smp->oob_tk, oob_data->rand192, 16);
++			/* A TK is good for one pairing: it lives in smp now. */
++			memzero_explicit(oob_data->rand192,
++					 sizeof(oob_data->rand192));
++			oob_data->present &= ~0x01;
++		}
+ 	}
+ 
++	mutex_unlock(&hdev->remote_oob_lock);
++
+ 	if (rsp == NULL) {
+ 		req->io_capability = conn->hcon->io_capability;
+ 		req->oob_flag = oob_flag;
+@@ -827,6 +854,16 @@ static u8 get_auth_method(struct smp_chan *smp, u8 local_io, u8 remote_io)
+ 	return gen_method[remote_io][local_io];
+ }
+ 
++/* Both sides set their OOB flag in a legacy pairing for which user space
++ * gave us the peer's Temporary Key (build_pairing_cmd()).
++ */
++static bool smp_legacy_oob(struct smp_chan *smp, u8 remote_oob)
++{
++	return remote_oob == SMP_OOB_PRESENT &&
++	       test_bit(SMP_FLAG_LEGACY_OOB, &smp->flags) &&
++	       !test_bit(SMP_FLAG_SC, &smp->flags);
++}
++
+ static int tk_request(struct l2cap_conn *conn, u8 remote_oob, u8 auth,
+ 						u8 local_io, u8 remote_io)
+ {
+@@ -843,6 +880,20 @@ static int tk_request(struct l2cap_conn *conn, u8 remote_oob, u8 auth,
+ 	bt_dev_dbg(hcon->hdev, "auth:%u lcl:%u rem:%u", auth, local_io,
+ 		   remote_io);
+ 
++	/* LE legacy pairing where both sides have out-of-band data: the
++	 * TK is the one exchanged out of band, which authenticates the
++	 * pairing (MITM protection); nothing to ask user space.
++	 */
++	if (smp_legacy_oob(smp, remote_oob)) {
++		memcpy(smp->tk, smp->oob_tk, sizeof(smp->tk));
++		smp->method = REQ_OOB;
++		set_bit(SMP_FLAG_TK_VALID, &smp->flags);
++		set_bit(SMP_FLAG_MITM_AUTH, &smp->flags);
++		if (hcon->pending_sec_level < BT_SECURITY_HIGH)
++			hcon->pending_sec_level = BT_SECURITY_HIGH;
++		return 0;
++	}
++
+ 	/* If neither side wants MITM, either "just" confirm an incoming
+ 	 * request or use just-works for outgoing ones. The JUST_CFM
+ 	 * will be converted to JUST_WORKS if necessary later in this
+@@ -1795,7 +1846,8 @@ static u8 smp_cmd_pairing_req(struct l2cap_conn *conn, struct sk_buff *skb)
+ 		conn->hcon->pending_sec_level = sec_level;
+ 
+ 	/* If we need MITM check that it can be achieved. */
+-	if (conn->hcon->pending_sec_level >= BT_SECURITY_HIGH) {
++	if (conn->hcon->pending_sec_level >= BT_SECURITY_HIGH &&
++	    !smp_legacy_oob(smp, req->oob_flag)) {
+ 		u8 method;
+ 
+ 		method = get_auth_method(smp, conn->hcon->io_capability,
+@@ -1837,7 +1889,8 @@ static u8 smp_cmd_pairing_req(struct l2cap_conn *conn, struct sk_buff *skb)
+ 	}
+ 
+ 	/* Request setup of TK */
+-	ret = tk_request(conn, 0, auth, rsp.io_capability, req->io_capability);
++	ret = tk_request(conn, req->oob_flag, auth, rsp.io_capability,
++			 req->io_capability);
+ 	if (ret)
+ 		return SMP_UNSPECIFIED;
+ 
+@@ -1959,7 +2012,8 @@ static u8 smp_cmd_pairing_rsp(struct l2cap_conn *conn, struct sk_buff *skb)
+ 		conn->hcon->pending_sec_level = BT_SECURITY_HIGH;
+ 
+ 	/* If we need MITM check that it can be achieved */
+-	if (conn->hcon->pending_sec_level >= BT_SECURITY_HIGH) {
++	if (conn->hcon->pending_sec_level >= BT_SECURITY_HIGH &&
++	    !smp_legacy_oob(smp, rsp->oob_flag)) {
+ 		u8 method;
+ 
+ 		method = get_auth_method(smp, req->io_capability,
+@@ -1984,7 +2038,8 @@ static u8 smp_cmd_pairing_rsp(struct l2cap_conn *conn, struct sk_buff *skb)
+ 
+ 	auth |= req->auth_req;
+ 
+-	ret = tk_request(conn, 0, auth, req->io_capability, rsp->io_capability);
++	ret = tk_request(conn, rsp->oob_flag, auth, req->io_capability,
++			 rsp->io_capability);
+ 	if (ret)
+ 		return SMP_UNSPECIFIED;
+ 
+@@ -2046,7 +2101,8 @@ static int fixup_sc_false_positive(struct smp_chan *smp)
+ 
+ 	auth = req->auth_req & AUTH_REQ_MASK(hdev);
+ 
+-	if (tk_request(conn, 0, auth, rsp->io_capability, req->io_capability)) {
++	if (tk_request(conn, req->oob_flag, auth, rsp->io_capability,
++		       req->io_capability)) {
+ 		bt_dev_err(hdev, "failed to fall back to legacy SMP");
+ 		return SMP_UNSPECIFIED;
+ 	}
