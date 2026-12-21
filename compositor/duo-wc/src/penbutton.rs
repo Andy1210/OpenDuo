@@ -45,6 +45,9 @@ pub const BUS_BLUETOOTH: u32 = 0x05;
 /// Microsoft's USB vendor id, and its Bluetooth SIG company id (a PnP ID may
 /// name either).
 pub const VENDORS_MICROSOFT: [u32; 2] = [0x045e, 0x0006];
+/// The Surface pens' product ids in their PnP ID, as the stock
+/// TouchPenService knows them: the Slim Pen 2 (0x0C0F) and two older pens.
+pub const PRODUCTS_SURFACE_PEN: [u32; 3] = [0x0c0f, 0x0953, 0x0921];
 
 /// The evdev codes of the presses (linux/input-event-codes.h).
 pub const KEY_F18: u32 = 188;
@@ -91,17 +94,25 @@ pub fn press_of(evdev_code: u32) -> Option<Press> {
 }
 
 /// Whether a libinput device is one of a Surface pen's Bluetooth HID
-/// devices: on the Bluetooth bus, with "pen" in its name (BlueZ names the
-/// uhid device after the pen: "Surface Slim Pen 2"; hid-input may add a
-/// collection's word), Microsoft's by either id or named "Surface". The
-/// pen's digitizer devices (duo2-touchd's "Surface Duo 2 Pen Left / Right",
-/// the kernel's "spi 045E:0C1D Stylus") are not on the Bluetooth bus.
-pub fn is_pen_bluetooth(name: &str, vendor: u32, bustype: Option<u32>) -> bool {
+/// devices: on the Bluetooth bus, and a Surface pen by its HID id
+/// (Microsoft's, [`PRODUCTS_SURFACE_PEN`]) or by its name: "pen" in it
+/// (BlueZ names the uhid device after the pen, "Surface Slim Pen 2";
+/// hid-input may add a collection's word), Microsoft's by either id or named
+/// "Surface". The id is what counts when BlueZ made the device before it
+/// knew the pen's name: then it is "bluez-hog-device Keyboard", until
+/// bluetoothd restarts (seen after an AutoBond pairing). The pen's digitizer
+/// devices (duo2-touchd's "Surface Duo 2 Pen Left / Right", the kernel's
+/// "spi 045E:0C1D Stylus") are not on the Bluetooth bus.
+pub fn is_pen_bluetooth(name: &str, vendor: u32, product: u32, bustype: Option<u32>) -> bool {
     if bustype != Some(BUS_BLUETOOTH) {
         return false;
     }
+    let microsoft = VENDORS_MICROSOFT.contains(&vendor);
+    if microsoft && PRODUCTS_SURFACE_PEN.contains(&product) {
+        return true;
+    }
     let name = name.to_ascii_lowercase();
-    name.contains("pen") && (VENDORS_MICROSOFT.contains(&vendor) || name.contains("surface"))
+    name.contains("pen") && (microsoft || name.contains("surface"))
 }
 
 /// A sysfs id attribute ("0005\n", hex) as a number.
@@ -157,7 +168,7 @@ thread_local! {
 pub fn device_added(device: &mut libinput::Device) -> bool {
     let sysname = device.sysname().to_owned();
     let name = device.name().into_owned();
-    if !is_pen_bluetooth(&name, device.id_vendor(), bustype(&sysname)) {
+    if !is_pen_bluetooth(&name, device.id_vendor(), device.id_product(), bustype(&sysname)) {
         return false;
     }
     let vendor = format!("{:04x}", device.id_vendor());
@@ -256,18 +267,25 @@ mod tests {
     #[test]
     fn only_a_pens_bluetooth_devices() {
         let bt = Some(BUS_BLUETOOTH);
-        assert!(is_pen_bluetooth("Surface Slim Pen 2", 0x045e, bt));
-        assert!(is_pen_bluetooth("Surface Slim Pen 2 Keyboard", 0x0006, bt));
-        assert!(is_pen_bluetooth("Surface Slim Pen 2 Mouse", 0x045e, bt));
-        assert!(is_pen_bluetooth("Surface Pen", 0x1234, bt));
+        assert!(is_pen_bluetooth("Surface Slim Pen 2", 0x045e, 0x0c0f, bt));
+        assert!(is_pen_bluetooth("Surface Slim Pen 2 Keyboard", 0x0006, 0x0c0f, bt));
+        assert!(is_pen_bluetooth("Surface Slim Pen 2 Mouse", 0x045e, 0x0c0f, bt));
+        assert!(is_pen_bluetooth("Surface Pen", 0x1234, 0x0001, bt));
+        // BlueZ's stand-in name (the device made before the pen's name was
+        // known): the Surface pen's HID id counts.
+        assert!(is_pen_bluetooth("bluez-hog-device Keyboard", 0x045e, 0x0c0f, bt));
+        assert!(is_pen_bluetooth("bluez-hog-device", 0x0006, 0x0c0f, bt));
+        assert!(is_pen_bluetooth("bluez-hog-device Keyboard", 0x045e, 0x0953, bt));
+        assert!(!is_pen_bluetooth("bluez-hog-device Keyboard", 0x045e, 0x0800, bt));
+        assert!(!is_pen_bluetooth("bluez-hog-device Keyboard", 0x1234, 0x0c0f, bt));
         // Not Bluetooth, not a pen, not Microsoft's.
-        assert!(!is_pen_bluetooth("Surface Slim Pen 2", 0x045e, Some(0x03)));
-        assert!(!is_pen_bluetooth("Surface Slim Pen 2", 0x045e, None));
-        assert!(!is_pen_bluetooth("Microsoft Bluetooth Keyboard", 0x045e, bt));
-        assert!(!is_pen_bluetooth("Some Pen Mouse", 0x1234, bt));
+        assert!(!is_pen_bluetooth("Surface Slim Pen 2", 0x045e, 0x0c0f, Some(0x03)));
+        assert!(!is_pen_bluetooth("Surface Slim Pen 2", 0x045e, 0x0c0f, None));
+        assert!(!is_pen_bluetooth("Microsoft Bluetooth Keyboard", 0x045e, 0x0800, bt));
+        assert!(!is_pen_bluetooth("Some Pen Mouse", 0x1234, 0x0001, bt));
         // The digitizer's devices.
-        assert!(!is_pen_bluetooth("Surface Duo 2 Pen Left", 0, Some(0x06)));
-        assert!(!is_pen_bluetooth("spi 045E:0C1D Stylus", 0x045e, Some(0x1c)));
+        assert!(!is_pen_bluetooth("Surface Duo 2 Pen Left", 0, 0, Some(0x06)));
+        assert!(!is_pen_bluetooth("spi 045E:0C1D Stylus", 0x045e, 0x0c1d, Some(0x1c)));
     }
 
     #[test]

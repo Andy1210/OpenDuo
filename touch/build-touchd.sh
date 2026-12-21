@@ -15,7 +15,7 @@ OUT=${TOUCHD_OUT:-$R/out/touchd}
 SRC=${TOUCHD_SRC:-$R/touch}
 [ -x "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang" ] ||
     { echo "no Android NDK at $NDK (NDK=...)" >&2; exit 1; }
-for f in duo2-touchd.cpp digitizer_power.h pen_rules.h autobond.h devgate.h liblog-stderr.c; do
+for f in duo2-touchd.cpp digitizer_power.h pen_rules.h autobond.h penlink.h devgate.h liblog-stderr.c; do
     [ -f "$SRC/$f" ] || { echo "missing $SRC/$f" >&2; exit 1; }
 done
 mkdir -p "$OUT"

@@ -63,7 +63,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -74,6 +76,7 @@
 #include "devgate.h"
 #include "digitizer_power.h"
 #include "pen_rules.h"
+#include "penlink.h"
 
 namespace {
 
@@ -1384,8 +1387,10 @@ void autobond_poll() {
     autobond::State s = autobond::parse(text);
     if (s != g_ab_want)
         logf("AutoBond state from %s: host %s, Bluetooth %s, pen link %s", g_ab_file,
-             s.have_host ? "known" : "none", s.adapter_on ? "on" : "off",
-             s.link_up ? "up" : "down");
+             !s.have_host          ? "none"
+             : autobond::is_off(s) ? "off (dark or locked)"
+                                   : "known",
+             s.adapter_on ? "on" : "off", s.link_up ? "up" : "down");
     g_ab_want = s;
 }
 
@@ -1420,11 +1425,86 @@ void autobond_apply() {
     }
     if (!ok) return;   // again at the next pass (the file poll: once a second)
     logf("AutoBond: told the digitizer%s%s (Bluetooth %s, pen link %s)",
-         p.host ? " AutoBond on, the host" : "",
+         !p.host        ? ""
+         : p.capability ? " AutoBond on, the host"
+                        : " AutoBond off (no host)",
          p.link ? (p.host ? " and the link" : " the link") : "",
          g_ab_want.adapter_on ? "on" : "off", g_ab_want.link_up ? "up" : "down");
     g_ab_sent = g_ab_want;
     g_ab_configured = true;
+}
+
+// AutoBond's pairing (penlink.h): duo2-pend's socket. Each 0x6e goes there
+// while AutoBond is on with a host (autobond::on_with_host);
+// from there comes, during a pairing, the one output report 0x6f (the
+// Temporary Key for the pen), written only while the digitizer is on, in the
+// stitched mode, and AutoBond on with a host (autobond_apply). Connected
+// again every 2 s while duo2-pend is not there; a 0x6e then is not kept.
+const char *g_penlink_path = "/run/duo2-pen/touchd";
+int g_penlink = -1;
+uint64_t g_penlink_next = 0;
+
+void penlink_close(const char *why) {
+    if (g_penlink < 0) return;
+    close(g_penlink);
+    g_penlink = -1;
+    g_penlink_next = now_ms() + 2000;
+    logf("AutoBond: duo2-pend's socket closed (%s)", why);
+}
+
+void penlink_poll() {
+    if (g_penlink >= 0 || now_ms() < g_penlink_next) return;
+    g_penlink_next = now_ms() + 2000;
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return;
+    struct sockaddr_un a = {};
+    a.sun_family = AF_UNIX;
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", g_penlink_path);
+    if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) {
+        close(fd);
+        return;
+    }
+    g_penlink = fd;
+    logf("AutoBond: connected to duo2-pend (%s)", g_penlink_path);
+}
+
+void penlink_in_range(const uint8_t *buf, ssize_t n) {
+    // only about the host the digitizer has now (autobond::on_with_host)
+    if (g_penlink < 0 || !autobond::on_with_host(g_ab_sent, g_ab_configured)) return;
+    uint8_t msg[1 + penlink::kInRangeSize];
+    size_t len = penlink::in_range_message(buf, n, msg);
+    if (!len) return;
+    if (send(g_penlink, msg, len, MSG_NOSIGNAL | MSG_DONTWAIT) != (ssize_t)len && errno != EAGAIN)
+        penlink_close(strerror(errno));
+}
+
+void penlink_read() {
+    uint8_t msg[penlink::kMaxMessage];
+    ssize_t n = recv(g_penlink, msg, sizeof msg, MSG_DONTWAIT | MSG_TRUNC);
+    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+    if (n <= 0) {
+        penlink_close(n < 0 ? strerror(errno) : "duo2-pend went away");
+        return;
+    }
+    if (!penlink::tk_message(msg, n)) {
+        unsigned kind = msg[0];
+        penlink::wipe(msg, sizeof msg);
+        logf("AutoBond: a message from duo2-pend not understood (%zd bytes, kind %#04x): ignored",
+             n, kind);
+        return;
+    }
+    int err = 0;
+    if (g_mode != kModeStitched || g_hidraw < 0 || g_power.state() != DigitizerPower::kOn ||
+        !autobond::on_with_host(g_ab_sent, g_ab_configured))
+        err = EAGAIN;   // not now: AutoBond is not on with a host on a powered digitizer
+    else if (write(g_hidraw, msg + 1, penlink::kTkSize) != (ssize_t)penlink::kTkSize)
+        err = errno ? errno : EIO;
+    penlink::wipe(msg, sizeof msg);
+    uint8_t ack[2];
+    penlink::ack_message(err, ack);
+    send(g_penlink, ack, sizeof ack, MSG_NOSIGNAL | MSG_DONTWAIT);
+    logf("AutoBond: the pairing key to the digitizer (output 0x6f): %s",
+         err == 0 ? "written" : strerror(err));
 }
 
 // Reports the library is not given that only a pen makes, said in the
@@ -1432,8 +1512,8 @@ void autobond_apply() {
 // statistics as well): the firmware's own pen report (0x01, the standard Pen
 // collection, which the stock system does not use), the pen's id (0x22), the
 // pen tail (0x58) and AutoBond's "a pen is in range" (0x6e: the pen's id and
-// Bluetooth address, which the stock HAL hands to Android for the pairing of
-// the top button; logged without them). If the heat processor makes no pen
+// Bluetooth address, which duo2-pend takes for the pairing of the top
+// button, as the stock HAL hands it to Android; logged without them). If the heat processor makes no pen
 // reports but these come, the firmware sees the pen (docs/hardware/touch.md).
 void pen_raw_report(const uint8_t *buf, ssize_t n) {
     static unsigned logged[256];
@@ -2270,6 +2350,7 @@ int main(int argc, char **argv) {
         touch_log_poll();
         autobond_poll();
         autobond_apply();
+        penlink_poll();
         // Requests that reach the firmware wait while the digitizer is off.
         if (on && g_hinge_request >= 0) {
             set_hinge(g_hinge_request);
@@ -2286,22 +2367,25 @@ int main(int argc, char **argv) {
         pen_check_timeout();
         pen_keepalive();
         // hidraw only while on; "ready" while on or opening.
-        struct pollfd p[4] = { { on ? g_hidraw : -1, POLLIN, 0 },
+        struct pollfd p[5] = { { on ? g_hidraw : -1, POLLIN, 0 },
                                { g_power.state() != DigitizerPower::kOff ? ready_fd : -1,
                                  POLLPRI | POLLERR, 0 },
                                { g_control, POLLIN, 0 },
-                               { g_signal_pipe[0], POLLIN, 0 } };
+                               { g_signal_pipe[0], POLLIN, 0 },
+                               { g_penlink, POLLIN, 0 } };
         // In range: awake for the next keep-alive frame (and the timeout).
         int wait_ms = pen::keepalive_wait_ms(g_pen.panel >= 0, g_pen.last_frame_ms, now_ms(), 1000);
         long power_ms = g_power.timeout_ms(power_clock());
         if (power_ms >= 0 && power_ms < wait_ms) wait_ms = (int)power_ms;
         if (g_power.state() == DigitizerPower::kOpening && wait_ms > 100) wait_ms = 100;
-        if (poll(p, 4, wait_ms) <= 0) continue;
+        if (g_penlink < 0 && wait_ms > 2000) wait_ms = 2000;   // connect again
+        if (poll(p, 5, wait_ms) <= 0) continue;
         if (p[3].revents & POLLIN) {
             char drain[16];
             while (read(g_signal_pipe[0], drain, sizeof drain) > 0) {}
         }
         if (g_control >= 0 && (p[2].revents & POLLIN)) control_read();
+        if (g_penlink >= 0 && (p[4].revents & (POLLIN | POLLHUP | POLLERR))) penlink_read();
         if (!on) continue; // off, or opening ("ready" is looked at the top of the loop)
         if (ready_fd >= 0 && (p[1].revents & (POLLPRI | POLLERR))) {
             bool now = read_ready();
@@ -2397,6 +2481,7 @@ int main(int argc, char **argv) {
                 // logs); the pen's said the first times (pen_raw_report).
                 ++other_reports[buf[0]];
                 pen_raw_report(buf, n);
+                penlink_in_range(buf, n);
             }
             continue;
         }
