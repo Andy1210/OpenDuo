@@ -14,6 +14,11 @@ try:
     from duosettings import pinpad
 except (ImportError, ValueError):  # no GTK 4 here: tests/run-gtk.sh has it
     pinpad = None
+try:
+    gi.require_version("Adw", "1")
+    from duosettings import main as dmain
+except (ImportError, ValueError, NameError):  # no libadwaita: tests/run-gtk.sh has it
+    dmain = None
 
 
 def pin(text):
@@ -72,6 +77,33 @@ class Steps(unittest.TestCase):
         self.assertEqual(s.dots(), "36 of 36 digits")  # counted, not dotted
         s.press("ok")  # not a PIN
         self.assertEqual(s.index, 0)
+
+
+@unittest.skipIf(dmain is None, "no GTK 4 / libadwaita")
+class Dialog(unittest.TestCase):
+    """pin_dialog's questions (main.pin_steps): the caps and the hints agree."""
+
+    def test_a_change(self):
+        from duosettings import system
+
+        for encrypted in (False, True):
+            steps = dmain.pin_steps(["current", "new", "again"], encrypted)
+            self.assertEqual([s.max_len for s in steps], [36, system.PIN_MAX, system.PIN_MAX])
+            self.assertIn("36 digits", steps[0].hint, encrypted)  # what the pad takes
+            for s in steps[1:]:
+                self.assertNotIn("36", s.hint)
+                self.assertFalse(s.valid("1" * 13))  # a new PIN keeps the policy
+            self.assertTrue(steps[0].valid("1" * 20))  # an older, longer PIN
+
+    def test_one_question(self):
+        from duosettings import system
+
+        (step,) = dmain.pin_steps(["pin"], encrypted=True)
+        self.assertEqual(step.max_len, system.PIN_MAX)
+        self.assertNotIn("36", step.hint)
+        (step,) = dmain.pin_steps(["pin"], encrypted=False, recovery=True)
+        self.assertEqual(step.max_len, 36)
+        self.assertIn("36 digits", step.hint)
 
 
 if __name__ == "__main__":

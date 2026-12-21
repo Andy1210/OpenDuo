@@ -42,6 +42,14 @@
                                                 duo2-pen-charger on|off, which keeps it
                                                 in /etc/duo2/pen-charger and runs the
                                                 stock rule
+    duo-settings-helper usb-power-role source|sink
+                                                USB-C reverse charging: a USB PD power
+                                                role swap (UCSI) so the phone charges
+                                                the connected device (source) or is
+                                                charged again (sink); only while a USB
+                                                PD partner is connected, it ends when the
+                                                cable is pulled. Writes only the port's
+                                                power_role file
     duo-settings-helper pose dual|span|single DSI-1|single DSI-2
                                                 duo-wc's pose, live
     duo-settings-helper laptop on|off|toggle    laptop mode (one panel a desk, the other
@@ -137,6 +145,8 @@ PEN_FW_SETS = "/var/lib/duo2-pen-fw"  # root only: the firmware sets (one folder
 PEN_FW_STATUS = "/run/duo2-pen-fw/status.json"
 PEN_FW_UNIT = "duo2-pen-fw-update"
 PEN_CHARGER = "/usr/local/sbin/duo2-pen-charger"
+TYPEC_PORT = "/sys/class/typec/port0"
+TYPEC_PARTNER = "/sys/class/typec/port0-partner"
 LOCALE_CONF = "/etc/locale.conf"
 REGION_CONF = "/etc/duo-settings/region.conf"
 LOCALE_SRC = "/usr/share/i18n/locales"
@@ -222,6 +232,38 @@ def set_conf_key(text, key, value):
     if not done:
         out.append("%s = %s" % (key, value))
     return "\n".join(out) + "\n"
+
+
+def pd_partner(partner=TYPEC_PARTNER):
+    """A USB PD partner on the cable (duosettings/charging.py's rule): its
+    supports_usb_power_delivery says "yes", or it has a USB PD revision."""
+
+    def read(name):
+        try:
+            with open(os.path.join(partner, name)) as f:
+                return f.read().strip()
+        except OSError:
+            return None
+
+    if not os.path.isdir(partner):
+        return False
+    if read("supports_usb_power_delivery") in ("yes", "1"):
+        return True
+    return read("usb_power_delivery_revision") not in (None, "", "0.0")
+
+
+def usb_power_role(role, port=TYPEC_PORT, partner=TYPEC_PARTNER):
+    """Swap the USB-C power role (source: charge the connected device; sink:
+    be charged). Only with a USB PD partner connected; only power_role is
+    written."""
+    if role not in ("source", "sink") or not pd_partner(partner):
+        return False
+    try:
+        with open(os.path.join(port, "power_role"), "w") as f:
+            f.write(role)
+    except OSError:
+        return False
+    return True
 
 
 def edit_conf(path, key, value, mode=0o644):
@@ -863,6 +905,8 @@ def main(argv):
         return 0
     if n == 3 and argv[:2] == ["pen", "charge"] and argv[2] in ("on", "off"):
         return subprocess.run([PEN_CHARGER, argv[2]], stdout=subprocess.DEVNULL).returncode
+    if n == 2 and argv[0] == "usb-power-role":
+        return 0 if usb_power_role(argv[1]) else 1
     if argv[:1] == ["laptop"] and laptop_request(argv[1:]) is not None:
         return 0 if wc_admin("set_laptop", **laptop_request(argv[1:])) else 1
     if argv[:1] == ["display"] and display_request(argv[1:]) is not None:

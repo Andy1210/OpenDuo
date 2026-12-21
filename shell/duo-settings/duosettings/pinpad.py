@@ -146,6 +146,10 @@ class PinPad(Gtk.Box):
         ctrl = Gtk.EventControllerKey()
         ctrl.connect("key-pressed", self._key)
         self.add_controller(ctrl)
+        # A tap on the pad takes the focus back (a hardware keyboard keeps working).
+        click = Gtk.GestureClick()
+        click.connect("pressed", lambda *_a: self.grab_focus())
+        self.add_controller(click)
         # A tap anywhere on the pad stays on it (nothing under it is reached).
         self.set_can_target(True)
         self.wide = False

@@ -4,22 +4,23 @@
 # The battery's charge hold (Microsoft's optimized-charging hold of the
 # Surface Duo 2 firmware, "DOC"): on, the firmware keeps the battery short of
 # full, for a phone that lives on its charger. The kernel offers it as the
-# battery's charge_types: "Standard" or "Long Life" (patch "qcom_battmgr:
-# Microsoft's charge hold"). Where it holds is the firmware's choice.
+# battery's charge_types: "Standard" or "Long_Life" (older text: "Long Life";
+# both are read and written; patch "qcom_battmgr: Microsoft's charge hold").
+# Measured: the firmware holds the battery at 90 %.
 #
 #   status   on | off | unsupported (anyone; reads sysfs)
 #   on, off  set it and remember it in /etc/duo2/charge-hold (root; the GUI
 #            user through sudo, for Duo Settings)
-#   apply    set what /etc/duo2/charge-hold says (udev, when the battery
-#            appears; the firmware forgets it on every boot)
+#   apply    set what /etc/duo2/charge-hold says (duo2-charge-hold.service,
+#            at boot; the firmware forgets it on every boot)
 set -eu
-T=/sys/class/power_supply/qcom-battmgr-bat/charge_types
-F=/etc/duo2/charge-hold
+T=${DUO2_CHARGE_TYPES:-/sys/class/power_supply/qcom-battmgr-bat/charge_types}
+F=${DUO2_CHARGE_HOLD_FILE:-/etc/duo2/charge-hold}
 
 status() {
 	[ -r "$T" ] || { echo unsupported; return; }
 	case $(cat "$T" 2>/dev/null) in
-	*"[Long Life]"*) echo on ;;
+	*"[Long_Life]"* | *"[Long Life]"*) echo on ;;
 	*"[Standard]"*) echo off ;;
 	*) echo unsupported ;;
 	esac
@@ -27,15 +28,19 @@ status() {
 
 set_hold() { # on|off
 	[ -w "$T" ] || { echo "no charge hold on this kernel ($T)" >&2; exit 1; }
-	if [ "$1" = on ]; then v="Long Life"; else v=Standard; fi
-	printf '%s\n' "$v" > "$T"
+	if [ "$1" = off ]; then
+		printf '%s\n' Standard > "$T"
+		return
+	fi
+	# the kernel's name for it, then the older spelling
+	printf '%s\n' Long_Life > "$T" 2>/dev/null || printf '%s\n' "Long Life" > "$T"
 }
 
 case ${1:-status} in
 status) status ;;
 on|off)
 	set_hold "$1"
-	mkdir -p /etc/duo2
+	mkdir -p "$(dirname "$F")"
 	echo "$1" > "$F.tmp" && mv "$F.tmp" "$F"
 	status
 	;;

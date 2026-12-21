@@ -322,6 +322,14 @@ def pin_dialog(window, heading, prompts, on_done, cancelled=None, recovery=False
     from . import system
 
     encrypted = system.home_state()["state"] != "plain"
+    steps = pin_steps(prompts, encrypted, recovery)
+    return pinpad.show(window, heading, steps, on_done, cancelled, note)
+
+
+def pin_steps(prompts, encrypted, recovery=False):
+    """The pad's questions for pin_dialog (pure but for gettext; tests/test_pinpad.py)."""
+    from . import system
+
     change = len(prompts) == 3
 
     def recovery_key(text):
@@ -330,9 +338,14 @@ def pin_dialog(window, heading, prompts, on_done, cancelled=None, recovery=False
     steps = []
     for i, prompt in enumerate(prompts):
         takes_key = i == 0 and (recovery or (encrypted and change))
+        # the current PIN of a change takes up to the legacy maximum, so an
+        # older, longer PIN can be typed even without the recovery key
+        legacy = i == 0 and change
         hint = _("%d to %d digits") % (system.PIN_MIN, system.PIN_MAX)
         if takes_key:
             hint += _(", or the recovery key's %d digits") % system.RECOVERY_DIGITS
+        elif legacy:
+            hint = _("Up to %d digits") % system.RECOVERY_DIGITS
 
         def valid(text, i=i, takes_key=takes_key):
             # The current PIN of a change is taken as it is (an older rule's
@@ -343,9 +356,9 @@ def pin_dialog(window, heading, prompts, on_done, cancelled=None, recovery=False
                 or (takes_key and recovery_key(text))
             )
 
-        max_len = system.RECOVERY_DIGITS if takes_key else system.PIN_MAX
+        max_len = system.RECOVERY_DIGITS if takes_key or legacy else system.PIN_MAX
         steps.append(pinpad.Step(prompt, hint, valid, max_len))
-    return pinpad.show(window, heading, steps, on_done, cancelled, note)
+    return steps
 
 
 class Window(Adw.ApplicationWindow):
