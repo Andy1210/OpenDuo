@@ -5,26 +5,26 @@ Origin: OpenDuo
 Label: OpenDuo
 Suite: stable
 Codename: stable
-Date: Mon, 21 Dec 2026 11:02:49 UTC
+Date: Mon, 21 Dec 2026 22:52:17 UTC
 Architectures: arm64
 Components: main
 Description: OpenDuo for the Surface Duo 2 (stable)
 MD5Sum:
- 362ad5bd4ac0a0eb4ab6e6c1f5088303 83737 main/binary-arm64/Packages
- 9312544841095382e0e8cc443dc1d84a 23414 main/binary-arm64/Packages.gz
+ 81829d32e361657d36f9ced7392d163c 86488 main/binary-arm64/Packages
+ 88e192d72aeaaaa2ddcd0023e71f35d2 24281 main/binary-arm64/Packages.gz
  2cf914ae5e8c4b55d4982d9a9f50a272 135 main/binary-arm64/Release
 SHA1:
- 9228a8258f78aa0c628f24e260925a079903ff97 83737 main/binary-arm64/Packages
- 410187ae17ca8d986e85e2ea4fec6b99dc65939e 23414 main/binary-arm64/Packages.gz
+ ae23a314d52e3631cebd6b87614645cf92a2fcce 86488 main/binary-arm64/Packages
+ b10e60ed691070dfdd0c67e0023b9eec1bff6527 24281 main/binary-arm64/Packages.gz
  3c7a72bacd9f9638d8b59c53b6ec20e54e2f8b6d 135 main/binary-arm64/Release
 SHA256:
- ef4e96e36bba303cbf98025d2b13d137e3e52e1f1944e236dac4d7e1c9a680b6 83737 main/binary-arm64/Packages
- bc7666f531f9532222525c3491d481d47644658b409380aa4059ba52775a4021 23414 main/binary-arm64/Packages.gz
+ aa727a21631ee04b44aab9b7cc85f8c322fa9cbdbfabd271a2326c37814094e0 86488 main/binary-arm64/Packages
+ 24ae3ab0bc3ce5dd8a7b2944bdcf36ccd1b1ee8b8358981cc5838a90045609c4 24281 main/binary-arm64/Packages.gz
  38a39a539f868199f374d7212e6b34f39b42c8f56174c577f76935da5e8fb806 135 main/binary-arm64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYKAB0WIQSeNjl2q6Hv5/RBOM4TAroR/TGPIwUCaykHWQAKCRATAroR/TGP
-I1+SAP9aPsncYzId9Yud8BM0rsoIdnJRIsdnthn5P+/EVg8OxwEAkXEFB1F/i6jp
-zYOpVFRtqq2eAJceQrzHgQWSjCG7wg0=
-=hqTg
+iHUEARYKAB0WIQSeNjl2q6Hv5/RBOM4TAroR/TGPIwUCaymtoQAKCRATAroR/TGP
+Iwb9AP4+i0j4UFxGxCVRZ8h2oxLK5ODeT6/QGe/55eq22Al84AD/SKDv24onSzLn
+v1NAXZGV7zBkknLmjQk6WEbZw9EFVgY=
+=6SPx
 -----END PGP SIGNATURE-----
