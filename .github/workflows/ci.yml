@@ -5,8 +5,8 @@
 #
 # Every job runs only when its component changed (the "changes" job), or for
 # everything on a manual run, on a push without a usable base, and when this
-# file changes. Jobs marked "advisory" (netns, checkpatch) report findings
-# without failing the run; everything else is blocking.
+# file changes. The job marked "advisory" (netns) reports findings without
+# failing the run; everything else is blocking.
 #
 # Tool versions are pinned to what the code was cleaned with.
 name: CI
@@ -363,21 +363,26 @@ jobs:
           git -C /tmp/linux log --oneline "$KERNEL_TAG"..HEAD | wc -l
 
   checkpatch:
-    # checkpatch.pl --strict on the patches a change adds or changes.
-    # Advisory: the existing series has documented findings
-    # (kernel/patches/SERIES.md, "checkpatch"), and a re-export changes every file.
+    # checkpatch.pl --strict on the patches a change adds or edits
+    # (scripts/check-patches: a re-export of the series is no change). A manual
+    # run has no base: it lists the whole series' findings and passes; the
+    # known ones are in kernel/patches/SERIES.md, "checkpatch".
     needs: changes
     if: needs.changes.outputs.patches != '[]'
     runs-on: ubuntu-24.04
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: checkpatch.pl from Linux ${{ env.KERNEL_TAG }}
         run: |
           scripts/fetch-linux.sh --scripts "$KERNEL_TAG" /tmp/cp
-      - name: checkpatch --strict
+      - name: scripts/check-patches
         env:
-          PATCHES: ${{ needs.changes.outputs.patches }}
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
-          echo "$PATCHES" | jq -r '.[]' > /tmp/patches.txt
-          xargs -a /tmp/patches.txt perl /tmp/cp/checkpatch.pl --strict --no-tree --terse --show-types
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+              scripts/check-patches --checkpatch /tmp/cp/checkpatch.pl --base "$BASE"
+          else
+              scripts/check-patches --checkpatch /tmp/cp/checkpatch.pl kernel/patches/*.patch || [ $? = 1 ]
+          fi

@@ -69,7 +69,7 @@ scripts/check-personal-data                 # staged changes; --all for the whol
 
 # Kernel (needs src/linux and the duo2-build image, see CONTRIBUTING.md)
 scripts/build-kernel.sh [config|dtbs|all]
-<kernel tree>/scripts/checkpatch.pl --strict <patch>
+scripts/check-patches --base origin/main     # checkpatch on the patches you changed
 
 # The image (heavy: an hour or more, partly arm64 under QEMU)
 scripts/build-images.sh

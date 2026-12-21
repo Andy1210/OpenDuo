@@ -131,8 +131,8 @@ blocking).
 - Work in `src/linux` on the `duo2` branch; export the whole series with
   `git -C src/linux format-patch -q --no-signature -o kernel/patches v7.3.4..duo2`
   (delete the old files first), and update [kernel/patches/SERIES.md](kernel/patches/SERIES.md).
-- `scripts/checkpatch.pl --strict` clean, apart from the documented
-  exceptions in SERIES.md.
+- `scripts/check-patches --base origin/main` clean: `checkpatch.pl --strict`
+  on the patches you added or edited, as CI runs it.
 - Subjects as upstream writes them (`drm/msm/dpu: Keep ...`,
   `arm64: dts: qcom: sm8350-microsoft-surface-duo2: Enable ...`). A
   device-local workaround or diagnostic that should never go upstream starts
