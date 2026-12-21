@@ -268,7 +268,10 @@ def main():
                 spin(300)
                 break
         if pad.inner.get_orientation() != Gtk.Orientation.HORIZONTAL:
-            failures.append("the pad is not side by side on a wide window %dx%d wide=%s" % (win.get_width(), win.get_height(), pad.wide))
+            failures.append(
+                "the pad is not side by side on a wide window %dx%d wide=%s"
+                % (win.get_width(), win.get_height(), pad.wide)
+            )
         check_pad(win, pad, failures, "lock-pin-wide.png")
         pad.cancel()
         spin(200)
