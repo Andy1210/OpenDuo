@@ -152,6 +152,10 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - Bug reports with personal identifiers masked.
 
 ### Fixed
+- Two touch-driver messages that looked like faults are gone: a kernel
+  warning at every boot (an interrupt flag the touch driver does not need)
+  and two errors after every wake from sleep (an empty first read, which is
+  not a fault and is now ignored). Touch worked before and works the same.
 - The phone no longer stays up without WiFi, or wedged, after a WLAN failure
   (duo2-crashguard, power/): after a kernel oops it restarts once the oops is
   in the journal; after a failed WLAN firmware restart it restarts two

@@ -1,0 +1,29 @@
+From d37190b791a8d59ba6a585243d4bdad7d9bd4a7a Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 13:11:44 -0500
+Subject: [PATCH 180/181] BRING-UP: HID: spi-hid: Drop IRQF_ONESHOT from the
+ hard-irq-only request
+
+spi_hid_dev_irq() is a primary handler with no thread_fn, so IRQF_ONESHOT
+has no effect and trips the WARN_ON_ONCE in __setup_irq() at every boot:
+  WARNING: kernel/irq/manage.c:1510 at __setup_irq ... spi_hid_probe
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/hid/spi-hid/spi-hid-core.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/hid/spi-hid/spi-hid-core.c b/drivers/hid/spi-hid/spi-hid-core.c
+index 502f1d56c50a..5ed92c261d46 100644
+--- a/drivers/hid/spi-hid/spi-hid-core.c
++++ b/drivers/hid/spi-hid/spi-hid-core.c
+@@ -1723,7 +1723,7 @@ static int spi_hid_probe(struct spi_device *spi)
+ 		gpiod_put(gpiod);
+ 	}
+ 
+-	irqflags = irq_get_trigger_type(shid->irq) | IRQF_ONESHOT;
++	irqflags = irq_get_trigger_type(shid->irq);
+ 	ret = request_irq(shid->irq, spi_hid_dev_irq, irqflags,
+ 			  dev_name(&spi->dev), shid);
+ 	if (ret)
