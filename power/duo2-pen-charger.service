@@ -1,8 +1,8 @@
 [Unit]
 Description=duo2-os: the pen charger (the Pen Cover's wireless power), as set in Duo Settings
 Documentation=file:/usr/local/sbin/duo2-pen-charger
-# no setting yet: the transmitter stays as the kernel left it at boot (off)
-ConditionPathExists=/etc/duo2/pen-charger
+# runs at every boot: no setting file means on (the default); switched off
+# (/etc/duo2/pen-charger says off) it turns the transmitter off and ends
 After=sysinit.target
 
 [Service]

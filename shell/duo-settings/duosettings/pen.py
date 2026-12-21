@@ -48,12 +48,16 @@ def _read(path):
 def charger(setting=CHARGER_SETTING, output=CHARGER_OUTPUT):
     """The pen charger as the page shows it: None when this kernel has none
     (the row stays hidden), else (switched on?, transmitter on? or None).
-    Both files are readable by anyone."""
+    Switched on unless the setting says `off` (no file: on, the default),
+    as duo2-pen-charger reads it. Both files are readable by anyone."""
     if not os.path.exists(os.path.join(output, "state")):
         return None
-    text = _read(setting) or ""
+    words = (_read(setting) or "").split()
     state = _read(os.path.join(output, "state"))
-    return (text.split()[:1] == ["on"], {"enabled": True, "disabled": False}.get(state))
+    return (
+        not words or words[0].lower() != "off",
+        {"enabled": True, "disabled": False}.get(state),
+    )
 
 
 def charger_subtitle(on, transmitting):

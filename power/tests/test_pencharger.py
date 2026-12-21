@@ -84,13 +84,18 @@ class TestReadings(unittest.TestCase):
         self.t.close()
 
     def test_setting(self):
+        # on unless switched off: no file (the default) or anything but off
         self.assertTrue(pc.setting_on(self.t.setting))
-        for text in ("off", "", "yes", "1", "On"):
+        for text in ("off", "Off", "off # by the owner"):
             with open(self.t.setting, "w") as f:
                 f.write(text + "\n")
             self.assertFalse(pc.setting_on(self.t.setting), text)
+        for text in ("on", "", "yes", "1", "On"):
+            with open(self.t.setting, "w") as f:
+                f.write(text + "\n")
+            self.assertTrue(pc.setting_on(self.t.setting), text)
         os.remove(self.t.setting)
-        self.assertFalse(pc.setting_on(self.t.setting))  # no file: off
+        self.assertTrue(pc.setting_on(self.t.setting))  # no file: on
 
     def test_battery_and_external(self):
         found = pc.supplies(self.t.root)
@@ -147,11 +152,20 @@ class TestLook(unittest.TestCase):
         finally:
             t.close()
 
-    def test_no_setting_is_off(self):
+    def test_no_setting_is_on(self):
+        # the default: the pen charges in the cover, by the stock rule
         t = Tree(capacity=80, setting=None)
         try:
-            self.assertFalse(t.daemon().look())
-            self.assertEqual(t.state(), "disabled")
+            t.write_state("disabled")
+            self.assertTrue(t.daemon().look())
+            self.assertEqual(t.state(), "enabled")
+        finally:
+            t.close()
+        t = Tree(capacity=15, setting=None)
+        try:
+            t.write_state("enabled")
+            self.assertTrue(t.daemon().look())
+            self.assertEqual(t.state(), "disabled")  # below 20 % on battery
         finally:
             t.close()
 
