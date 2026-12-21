@@ -8,8 +8,13 @@
 #
 #   packaging/build-packages.sh [--no-kernel] [--only PKG...]
 #
-# The built parts are taken as they are (scripts/lib/stage-components.sh says
-# which and how to build them). From the environment or local.env:
+# The built parts are taken only when they were built from this tree's sources
+# (scripts/lib/built-from.sh; scripts/lib/stage-components.sh says which and how
+# to build them). A release (OPENDUO_RELEASE=1, scripts/build-release.sh) takes
+# every package and the kernel: no --no-kernel or --only, no ALLOW_STALE, and a
+# kernel build at KOUT whose release names its tree's commit (KSRC's HEAD,
+# not -dirty). Outside a release a missing or mismatched kernel is a warning.
+# From the environment or local.env:
 #   OPENDUO_APT_URL     the repository's URL, for the keyring package's sources
 #                       (without it the keyring package is not built)
 #   OPENDUO_KEYRING     the public key for it (default packaging/keyring/; the
@@ -22,6 +27,8 @@
 #                       out/packages; the package test passes its own directory,
 #                       so a test build never takes the place of a real one)
 #   ALLOW_DIRTY=1       build from uncommitted changes (the version says .dirty)
+#   ALLOW_STALE=1       a test build: built parts that do not match their sources
+#                       are taken with a warning (never in a release)
 set -euo pipefail
 R=$(cd "$(dirname "$0")/.." && pwd)
 # OPENDUO_RELEASE=1 (scripts/build-release.sh): only the environment counts
@@ -45,6 +52,42 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
+
+release=
+if [ "${OPENDUO_RELEASE:-}" = 1 ]; then
+    release=1
+    [ -n "$kernel" ] || { echo "a release build takes the kernel (no --no-kernel)" >&2; exit 2; }
+    [ ${#only[@]} -eq 0 ] || { echo "a release build takes every package (no --only)" >&2; exit 2; }
+    [ "${ALLOW_STALE:-}" != 1 ] || { echo "a release build takes no stale built part (ALLOW_STALE)" >&2; exit 2; }
+fi
+fail_or_warn() { # a release fails, a test build goes on without it
+    if [ -n "$release" ]; then
+        echo "build-packages: $*" >&2
+        exit 1
+    fi
+    echo "build-packages: WARNING: $*" >&2
+}
+
+# The kernel first (a release fails before anything is built): its build, and
+# that the build is its tree's commit.
+krel=""
+if [ -n "$kernel" ] && [ ${#only[@]} -eq 0 ]; then
+    if [ -f "$KROOT/$KOUT/include/config/kernel.release" ]; then
+        krel=$(cat "$KROOT/$KOUT/include/config/kernel.release")
+        khash=$("$R/packaging/pkgtool" kernel-hash "$krel")
+        ktip=$(git -C "$KROOT/$KSRC" rev-parse --short=9 HEAD 2>/dev/null || echo none)
+        echo "== kernel build $krel; its tree $KSRC at $ktip"
+        case $krel in
+        *-dirty) fail_or_warn "the kernel $krel was built from uncommitted changes" ;;
+        esac
+        if [ "$(git -C "$KROOT/$KSRC" rev-parse -q --verify "$khash^{commit}" 2>/dev/null || true)" != \
+            "$(git -C "$KROOT/$KSRC" rev-parse -q --verify HEAD 2>/dev/null || echo none)" ]; then
+            fail_or_warn "the kernel build ($krel) is not its tree's HEAD ($KSRC at $ktip): rebuild it or set KSRC"
+        fi
+    else
+        fail_or_warn "no kernel build at $KROOT/$KOUT (KOUT, KROOT): no kernel package"
+    fi
+fi
 
 g="git -C $R"
 hash=$($g rev-parse --short=7 HEAD)
@@ -92,10 +135,8 @@ if [ ${#only[@]} -eq 0 ]; then
     fi
 fi
 
-krel="" kver=""
-if [ -n "$kernel" ] && [ ${#only[@]} -eq 0 ] && [ -f "$KROOT/$KOUT/include/config/kernel.release" ]; then
-    krel=$(cat "$KROOT/$KOUT/include/config/kernel.release")
-    khash=$("$P" kernel-hash "$krel")
+kver=""
+if [ -n "$krel" ]; then
     kepoch=$(git -C "$KROOT/$KSRC" log -1 --format=%ct "$khash" 2>/dev/null || echo "$epoch")
     kver=$("$P" kernel-version "$krel" "$kepoch")
     echo "== kernel $krel ($kver)"

@@ -29,8 +29,11 @@ run() {
 
 case "${1:-build}" in
 build)
+    # what it is built from (scripts/lib/built-from.sh): packages take only a match
+    rec=$("$here/../../scripts/lib/built-from.sh" sources duo-wc)
     run cargo build --release --locked -j "$jobs" --target aarch64-unknown-linux-gnu
     cp "$here/target/aarch64-unknown-linux-gnu/release/duo-wc" "$here/out/duo-wc"
+    "$here/../../scripts/lib/built-from.sh" write duo-wc "$rec"
     ls -l "$here/out/duo-wc"
     ;;
 test)

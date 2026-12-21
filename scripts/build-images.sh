@@ -88,6 +88,10 @@ echo "== rootfs (arm64 under qemu)"
 CTX=$O/rootfs-ctx
 rm -rf "$CTX"; mkdir -p "$CTX"
 cp -a "$R/rootfs/Dockerfile" "$R/rootfs/overlay" "$CTX/"
+# never the files kept in the development repository (scripts/lib/withheld.list)
+# shellcheck source=scripts/lib/withheld.sh
+. "$R/scripts/lib/withheld.sh"
+drop_withheld rootfs/overlay "$CTX/overlay"
 # The SSH keys that may log in (once Developer mode switches ssh on): a build
 # input, never committed; none is fine (Settings > Developer adds keys).
 AUTHORIZED_KEYS=${AUTHORIZED_KEYS:-$HOME/.ssh/id_ed25519.pub}
