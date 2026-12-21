@@ -10,6 +10,24 @@ and git short hash, for example `20261116.71fc19a`.
 
 Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 
+### Added
+- Settings > Battery: "Limit charging to 90 %" (the firmware's charge hold) and
+  "Charge the connected device" (USB-C reverse charging, shown while a USB PD
+  partner is connected; it ends when the cable is pulled).
+
+### Fixed
+- Packages and images take a built part (duo-wc, duo2-touchd,
+  duo2-fingerprintd, Nibfair, the sensor stack, lpac, 81voltd) only when it
+  was built from the sources of the commit they are built from; a release
+  build also needs the kernel build of its tree's commit. Files kept out of
+  the public source (experiments, research tools) are kept out of the
+  packages and images too.
+- `duo2-charge-hold` read the kernel's `Long_Life` charge type as unsupported;
+  status, on, off and the boot-time apply work again.
+- The fingerprint identify path reports a hardware error when a stale session
+  cannot be closed; Settings' PIN change takes an older, longer current PIN
+  and the pad takes the focus back on a tap (hardware keyboard).
+
 ### Hardware
 - Mainline Linux 7.3 on the Surface Duo 2 (SM8350) with Debian 13 (trixie).
 - Both panels at 90 Hz, GPU acceleration (Mesa freedreno/turnip), touch on both
@@ -95,6 +113,17 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - The pen's writing feel comes from timing rather than a fixed beat: an
   irregular grain that follows speed and pressure, a firmer tick at the touch
   and on sharp turns.
+- The pen's top button pairs by itself (AutoBond, as on Android): bring the
+  pen near the unlocked screen and it is paired in about a second, no
+  Settings visit; the key it needs comes from the phone's own stock image
+  at the next update. Needs the new kernel (LE legacy pairing with an
+  out-of-band key). Known limit: after the pen has slept, bring it near the
+  screen once before pressing the button (it is paired anew then); this also
+  brings it back after Android used it. The top button now also works when
+  Bluetooth has not read the pen's name yet. A pen paired this way for the
+  first time (or again after it was removed in Settings) shows a "Pen paired"
+  notification; nothing is paired, re-paired or dropped while the screen is
+  dark or locked or Bluetooth is off.
 
 ### Apps
 - Android apps through Waydroid, with clipboard, notifications and names.

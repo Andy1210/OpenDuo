@@ -39,9 +39,9 @@ mode the phone is turned, with the desk panel above the keyboard.
 
 ## What it is made of
 
-- **Kernel:** Linux 7.3.4 (stable) and 183 patches: the board's device tree,
+- **Kernel:** Linux 7.3.4 (stable) and 184 patches: the board's device tree,
   a driver for the two panels, WiFi, audio, voice calls, cameras, haptics,
-  power management and sleep, the inline crypto engine. 103 of them are
+  power management and sleep, the inline crypto engine. 104 of them are
   written to go upstream; the others are marked `BRING-UP:` or are other
   people's posted work ([kernel/patches/SERIES.md](kernel/patches/SERIES.md)).
 - **Compositor:** [duo-wc](compositor/duo-wc/README.md), written for this
@@ -77,7 +77,7 @@ not available.
 |---|---|---|
 | Both displays | Works | 1344x1892 AMOLED each, 90 Hz (60 Hz selectable), brightness, each panel on and off on its own; own panel driver |
 | Touch | Works | Multi-touch on both panels, one surface across the hinge; uses Microsoft's heat-map library from your phone's image. The digitizer is powered off in sleep and is back about 0.5 s after a wake |
-| Pen | Partial | Tested with a Surface Slim Pen 2: pressure, tilt, eraser, palm rejection, the top button over Bluetooth, pen firmware update from Settings. The pen charges in the Pen Cover, on by default (paused below 20 % battery unless the phone is charging; Settings > Pen switches it off). Open: the pen's Bluetooth link can drop when the pen comes near the screen, and hover has gaps |
+| Pen | Partial | Tested with a Surface Slim Pen 2: pressure, tilt, eraser, palm rejection, the top button over Bluetooth (it pairs by itself when the pen comes near the unlocked screen, AutoBond, as on Android; after the pen slept, bring it near the screen once before pressing the button), pen firmware update from Settings. The pen charges in the Pen Cover, on by default (paused below 20 % battery unless the phone is charging; Settings > Pen switches it off). Open: the pen's Bluetooth link can drop when the pen comes near the screen, and hover has gaps |
 | Hinge and postures | Works | Hinge angle and posture from the sensor DSP (book, tent, folded back, closed); opening the phone wakes it |
 | Rotation | Works | Per panel, automatic from the accelerometers |
 | Other sensors | Works | Accelerometers, gyroscopes, magnetometers, ambient light (automatic brightness) and proximity (the screen goes off at the ear during a call) |
@@ -97,9 +97,9 @@ not available.
 | Flashlight | Works | The rear LED, from the quick menu |
 | Vibration | Works | Keys, notifications, calls |
 | Charging and battery | Works | USB-C charging, battery level and health, a clean shutdown at 3 % |
-| Charge limit | Works | Microsoft's "Long Life" charge hold: the firmware stops charging at 90 % and holds the battery there (measured overnight on a charger). Switched on with `sudo duo2-charge-hold on` for now; no switch in Settings yet |
+| Charge limit | Works | Microsoft's "Long Life" charge hold: the firmware stops charging at 90 % and holds the battery there (measured overnight on a charger). The switch is in Settings > Battery ("Limit charging to 90 %") |
 | Sleep | Works | Sleeps by itself when both panels are dark; wakes on the power key, opening the phone, a call, an SMS, an alarm or the charger. Measured standby on battery with LTE: about 2.3 % per hour |
-| USB | Works | Charging, and device mode to a computer: networking, USB tethering and the serial console, also after the cable is unplugged and plugged in again. Host mode (OTG): a USB stick is seen and opens in Files. Another phone on a USB-C cable can be charged from the Duo (a USB Power Delivery role swap; no switch in Settings yet). No USB 3 |
+| USB | Works | Charging, and device mode to a computer: networking, USB tethering and the serial console, also after the cable is unplugged and plugged in again. Host mode (OTG): a USB stick is seen and opens in Files. Another phone on a USB-C cable can be charged from the Duo (a USB Power Delivery role swap; the switch "Charge the connected device" in Settings > Battery shows while a partner is connected and resets when the cable is pulled). No USB 3 |
 | External display | No | The compositor side (a desktop mode or mirroring, chosen on connect) is built; DisplayPort over USB-C is not enabled in the kernel yet |
 | Hotspot | Works | The WiFi hotspot works next to the phone's own WiFi connection (a phone connected and browsed); Settings lists the connected devices. USB tethering works too |
 | Fingerprint | Works | The power button's sensor, driven through the phone's own trusted application in TrustZone, imported from its modem partition (fingerprint/README.md): enrol and test in Settings > Fingerprint (a PIN is required), unlock the lock screen with Android's rules (the PIN after a restart, after 72 h, and after repeated misses). sudo and login stay PIN or password only |
