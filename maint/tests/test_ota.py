@@ -209,6 +209,47 @@ class Health(unittest.TestCase):
         self.assertEqual(health.evaluate(f, 60)[0], "wait")
         self.assertEqual(health.evaluate(f, health.RADIO_GRACE)[0], "fail-hard")
 
+    def test_lost_wifi_device_is_hard_even_with_the_modem(self):
+        f = dict(
+            self.OK,
+            wifi_device=False,
+            wifi_connected=False,
+            wifi_configured=True,
+            modem_present=True,
+            modem_registered=True,
+        )
+        self.assertEqual(health.evaluate(f, 60)[0], "wait")
+        v, reasons = health.evaluate(f, health.RADIO_GRACE)
+        self.assertEqual(v, "fail-hard")
+        self.assertIn("no WiFi device although a WiFi network is saved", reasons)
+        # no saved network: the modem alone is fine
+        f["wifi_configured"] = False
+        self.assertEqual(health.evaluate(f, health.RADIO_GRACE)[0], "pass")
+
+    def test_the_grace_counts_from_the_checks_start(self):
+        # a slow boot: the check's first look comes after RADIO_GRACE s
+        f = dict(
+            self.OK,
+            wifi_device=False,
+            wifi_connected=False,
+            wifi_configured=True,
+            modem_present=True,
+            modem_registered=True,
+        )
+        self.assertEqual(health.evaluate(f, 130, watched=0)[0], "wait")
+        self.assertEqual(health.evaluate(f, 249, watched=119)[0], "wait")
+        self.assertEqual(health.evaluate(f, 250, watched=health.RADIO_GRACE)[0], "fail-hard")
+        g = dict(self.OK, wifi_device=False, wifi_connected=False)
+        self.assertEqual(health.evaluate(g, 130, watched=0)[0], "wait")
+        self.assertEqual(health.evaluate(g, 250, watched=health.RADIO_GRACE)[0], "fail-hard")
+
+    def test_an_oops_fails_the_trial(self):
+        # whatever else works: the kernel is tainted D
+        v, reasons = health.evaluate(dict(self.OK, kernel_oops=True), 30)
+        self.assertEqual(v, "fail-hard")
+        self.assertIn("the kernel oopsed (tainted D)", reasons)
+        self.assertEqual(health.evaluate(dict(self.OK, kernel_oops=False), 30)[0], "pass")
+
     def test_unit_state(self):
         self.assertEqual(health.unit_state("active"), "active")
         self.assertEqual(health.unit_state("inactive", "no"), "skipped")

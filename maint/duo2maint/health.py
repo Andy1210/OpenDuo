@@ -9,13 +9,25 @@ within the time allowed (awake time, not counting a suspend):
     has no touch runtime yet (a post-install step, not the kernel's fault);
   - the phone can reach a network: WiFi is connected or the modem is
     registered, or there is nothing it could connect to (the radios switched
-    off by the user, no WiFi network saved and no usable SIM).
+    off by the user, no WiFi network saved and no usable SIM);
+  - the WiFi device exists when a WiFi network is saved (a registered modem
+    does not make up for a kernel that lost it);
+  - the kernel has not oopsed (no taint D): an oops during the trial may
+    have left locks taken that show only later. An oops after the pass is
+    not seen here (duo2-crashguard restarts after it).
+
+A missing device (the WiFi device, any radio) fails only once the check
+itself has looked for RADIO_GRACE s: a slow boot that starts the check late
+still gives the drivers their time.
 
 The verdicts:
   pass       bless the entry (the kernel becomes the known-good one);
   wait       look again later;
-  fail-hard  the phone is not usable (no picture, no touch, no radio at all):
-             mark the entry bad and restart into the previous kernel;
+  fail-hard  the phone is not usable (no picture, no touch, no radio at all,
+             the WiFi device lost) or the kernel oopsed: mark the entry bad
+             and restart into the previous kernel (after an oops
+             duo2-crashguard restarts: SysRq, a call holds it back for
+             at most an hour);
   fail-soft  no network although one is expected: do not bless, leave the
              counter (the next start tries this kernel again; once its tries
              are used up systemd-boot boots the previous one by itself).
@@ -80,13 +92,19 @@ def network_ok(f):
     return False, "no network yet"
 
 
-def evaluate(facts, elapsed, timeout=DEFAULT_TIMEOUT):
+def evaluate(facts, elapsed, timeout=DEFAULT_TIMEOUT, watched=None):
     """(verdict, [reasons]). `facts`: {"compositor": unit_state,
     "touch": unit_state, "wifi_device", "wifi_connected", "wifi_blocked",
-    "wifi_configured", "modem_present", "modem_registered", "modem_unusable":
-    bools}; `elapsed`: awake seconds since the boot."""
+    "wifi_configured", "modem_present", "modem_registered", "modem_unusable",
+    "kernel_oops": bools}; `elapsed`: awake seconds since the boot;
+    `watched`: awake seconds this check has been looking (default:
+    elapsed)."""
     hard, waiting, reasons = [], [], []
     late = elapsed >= timeout
+    grace_over = (elapsed if watched is None else watched) >= RADIO_GRACE
+
+    if facts.get("kernel_oops"):
+        hard.append("the kernel oopsed (tainted D)")
 
     comp = facts.get("compositor", "missing")
     if comp in UP:
@@ -108,9 +126,17 @@ def evaluate(facts, elapsed, timeout=DEFAULT_TIMEOUT):
 
     ok, why = network_ok(facts)
     radios = facts.get("wifi_device") or facts.get("modem_present")
+    if facts.get("wifi_configured") and not facts.get("wifi_device"):
+        # a kernel that loses the WiFi device is broken even when the modem
+        # gives the phone a network (2026-12-20: a PCIe host bridge that never
+        # probed passed on "the modem is registered" and was blessed)
+        if grace_over:
+            hard.append("no WiFi device although a WiFi network is saved")
+        else:
+            waiting.append("no WiFi device yet")
     if ok:
         reasons.append(why)
-    elif not radios and elapsed >= RADIO_GRACE:
+    elif not radios and grace_over:
         hard.append("no WiFi device and no modem")
     elif late:
         reasons.append("no network after %d s although one is expected" % int(elapsed))

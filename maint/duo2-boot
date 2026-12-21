@@ -500,8 +500,20 @@ def modem_facts():
     return out
 
 
+def kernel_oopsed():
+    """The kernel is tainted D (TAINT_DIE: an oops or a BUG since the boot)."""
+    try:
+        return bool(int(read("/proc/sys/kernel/tainted").strip() or 0) & (1 << 7))
+    except ValueError:
+        return False
+
+
 def facts():
-    f = {"compositor": show("duo-wc.service"), "touch": show("duo2-touchd.service")}
+    f = {
+        "compositor": show("duo-wc.service"),
+        "touch": show("duo2-touchd.service"),
+        "kernel_oops": kernel_oopsed(),
+    }
     f.update(wifi_facts())
     try:
         f.update(modem_facts())
@@ -535,10 +547,14 @@ def cmd_health(args):
     if "--timeout" in args:
         timeout = int(args[args.index("--timeout") + 1])
     wait = "--wait" in args
+    started = time.monotonic()
     while True:
         f = facts()
         elapsed = time.monotonic()  # awake time since the boot (CLOCK_MONOTONIC)
-        verdict, reasons = health.evaluate(f, elapsed, timeout)
+        # a missing device fails only after the check itself has looked for it
+        # that long (a slow boot starts it late); a single look counts from the boot
+        watched = elapsed - started if wait else elapsed
+        verdict, reasons = health.evaluate(f, elapsed, timeout, watched)
         save_json(
             HEALTH,
             {
@@ -562,7 +578,13 @@ def cmd_health(args):
             "The new system kernel did not start properly",
             "The phone restarts with the previous kernel.",
         )
-        if "--no-reboot" not in args and c["reboot_on_failure"].lower() in (
+        if f.get("kernel_oops"):
+            # duo2-crashguard restarts after an oops (SysRq: an orderly reboot
+            # may wait for good on a lock the oops left taken; a call holds it
+            # back for at most an hour); the entry is bad already, so the
+            # previous kernel boots next
+            say("duo2-boot: a kernel oops: duo2-crashguard restarts the phone")
+        elif "--no-reboot" not in args and c["reboot_on_failure"].lower() in (
             "yes",
             "on",
             "true",
