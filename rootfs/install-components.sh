@@ -94,7 +94,7 @@ sh duo-screencast/install-files.sh
 echo "== battery usage statistics"
 sh battery/install-files.sh "$U"
 
-echo "== power (automatic sleep, held; the try-kernel WiFi watchdog; the wall clock from the PMIC RTC)"
+echo "== power (automatic sleep, held; the try-kernel WiFi watchdog; the wall clock from the PMIC RTC; duo2-crashguard)"
 sh power/install-files.sh "$U"
 
 echo "== telephony"

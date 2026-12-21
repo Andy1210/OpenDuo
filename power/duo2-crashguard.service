@@ -1,0 +1,27 @@
+[Unit]
+Description=duo2-os: restart after a kernel oops; a heartbeat in pstore
+Documentation=file:/usr/local/sbin/duo2-crashguard
+# early, so an oops during the boot is seen; the journal for the wait
+After=systemd-journald.service
+# its off switch: not started at all (Restart=always would restart a clean exit)
+ConditionKernelCommandLine=!duo2.crashguard=off
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/duo2-crashguard
+# while the system shuts down: panic_on_oops=1, so an oops in the shutdown
+# resets the phone (panic=30) instead of leaving it waiting for good
+ExecStop=-/usr/local/sbin/duo2-crashguard --at-stop
+Restart=always
+RestartSec=5
+# the last thing the OOM killer takes
+OOMScoreAdjust=-900
+Nice=-5
+# its restart record holds kernel lines (dmesg is root-only here)
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
