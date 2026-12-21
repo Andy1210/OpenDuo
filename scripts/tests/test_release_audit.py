@@ -102,6 +102,8 @@ class Audit(unittest.TestCase):
         self.bad({"usr/lib/firmware/qcom/sm8350/microsoft/adsp.mbn": "x"}, "stock file")
         self.bad({"opt/duo2-touch/lib64/libsurfacetouch_c1.so": "x"}, "stock file")
         self.bad({"opt/duo2-fingerprint-ta/fpcrel.mdt": "x"}, "stock file")
+        self.bad({"var/lib/duo2-pen/autobond.key": ("x" * 16, 0o600)}, "stock file")
+        self.bad({"var/lib/duo2-pen/autobond.key.new": ("x" * 16, 0o600)}, "stock file")
         self.bad(
             {"usr/share/qcom/sm8350/Microsoft/surfaceduo2/sensors/sns_reg.conf": "x"}, "stock file"
         )

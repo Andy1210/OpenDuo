@@ -13,6 +13,7 @@ writes those partitions.
 | Touch runtime: Microsoft's heat processor, the stock linker and libraries | `vendor`, `system`, the VNDK apex in `system_ext` | `/opt/duo2-touch` (with `duo2-touchd` and its liblog shim from the touch package) |
 | Sensor DSP configuration and THIS phone's sensor registry | `vendor` (`/etc/sensors`), `dsp_<slot>` (`/sdsp`), `persist` (`/sensors/registry`) | `/usr/share/qcom/sm8350/Microsoft/surfaceduo2` |
 | Power profile | the vendor overlay in `vendor` (or `framework-res.apk` in `system`) | `/opt/duo2-power-profile/power_profile.xml` |
+| The Surface pen's AutoBond key (16 bytes of the stock touch-pen HAL, `vendor.surface.touchpen@1.3-service`, which it hashes with the pen's id into the pen's Bluetooth address; only from the HAL build OpenDuo knows, by its sha256) | `vendor` (`/bin/hw/`) | `/var/lib/duo2-pen/autobond.key` (root's, 0600: duo2-pend pairs the pen with it, touch/README.md); optional |
 | The fingerprint reader's trusted application (FPC's `fpcrel`: the `.mdt` and every `.bNN` it names, each of its size, or nothing) | `modem_<slot>` (`image/fpcrel.*`) | `/opt/duo2-fingerprint-ta/fpcrel.*` (fprintd's driver loads it: fingerprint/README.md; not the firmware tree, below); optional: a phone without it imports the rest |
 
 The factory WiFi and Bluetooth addresses and the touch panels' alignment
@@ -57,11 +58,27 @@ went to `/usr/lib/firmware/qcom/sm8350/microsoft/`, and the update bringing it
 reported a failure). A test phone that had it there keeps those nine files,
 unused, until they are removed by hand.
 
+**The pen's AutoBond key on an upgrade** (2026-12-21): a phone imported
+before the key was part of the import has none. `duo2-stock-import
+--pen-key` takes only the key, from the active slot's vendor image (or
+`--slot`): read in place with debugfs at the partition's offset in super
+when it is one extent (as on the maintainer's phone), copied into a scratch
+file first when it is several. The stock package's installer runs it with
+`--if-missing` when the import's marker is there; without the key the pen is
+paired by hand as before, and the update goes on. A vendor image whose HAL
+is not the build OpenDuo knows is remembered by its sha256
+(`/var/lib/duo2-stock/penkey-unknown-hal`): the next upgrades read it in place
+to compare, and neither copy it nor warn again until an Android update
+changes it (host-tested). The key is never logged
+and not in the import's record. Tested on the phone: the key from vendor_b
+in place, 16 bytes, 0600.
+
 By hand, as root:
 
 ```sh
 sudo duo2-stock-import --check     # read only: which slot, do the images match 2023.501.541
 sudo duo2-stock-import             # import again (then restart the phone)
+sudo duo2-stock-import --pen-key   # the pen's AutoBond key only
 ```
 
 ## How it finds the files
@@ -111,6 +128,8 @@ python3 -I stock/duo2-stock-import --images DIR --persist persist.img --root OUT
 
 Tests: `cd stock && python3 -m unittest discover -s tests` (the GPT bits, the
 LP metadata, the extent copy, the ELF reader, the firmware merge, the
-fingerprint TA's pieces). With
+fingerprint TA's pieces, the pen key: the ELF mapping, only the known HAL
+build, the import from a synthetic super with an ext4 vendor in one and in
+two extents). With
 `DUO2_STOCK_IMAGES` (an unpacked OTA's `img/`), `DUO2_STOCK_PERSIST` and
 `debugfs` + `mcopy` in `PATH`, the whole import also runs on real images.

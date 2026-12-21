@@ -30,6 +30,7 @@ build-touch-runtime.sh, build-sensors-runtime.sh, build-camera-tables.sh,
 build-power-profile.sh): the same inputs give the same files.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -83,6 +84,19 @@ FINGERPRINT = "opt/duo2-fingerprint-ta"
 # (fingerprint_current), and a modem without a TA is not copied again.
 FINGERPRINT_STATE = "fingerprint"
 
+# The Surface pen's AutoBond key (touch/README.md, duo2-pend): 16 bytes of
+# the stock touch-pen HAL's data, the constant its convertPenIdToBTMac hashes
+# with the pen's id into the pen's Bluetooth address. Taken only from the HAL
+# build OpenDuo knows (its sha256; the key's address in it), into a root-only
+# file (0600) that duo2-pend reads; never into a package, a log or the import's
+# record (only that it is there).
+PEN_HAL = "bin/hw/vendor.surface.touchpen@1.3-service"  # in the vendor image
+PEN_HAL_SHA256 = "da1358dbe6aff00989824f1b5448e08f5867bf192d3db56eb84595e6710f5710"
+PEN_KEY_VADDR = 0x42C30
+PEN_KEY = "var/lib/duo2-pen/autobond.key"
+# the vendor image whose HAL is not the known build (in STATE): not tried again
+PEN_KEY_STATE = "penkey-unknown-hal"
+
 # The camera modules in the vendor image: module, sensor model, the file the
 # device tree names (scripts/build-camera-tables.sh).
 CAMERA_MODULES = (
@@ -95,6 +109,11 @@ CAMERA_MODULES = (
 
 class StockError(Exception):
     """A step that cannot go on (the message says why, for the log)."""
+
+
+class UnknownHal(StockError):
+    """The touch-pen HAL is not the build OpenDuo knows: the same vendor image always
+    says so."""
 
 
 def log(msg):
@@ -219,9 +238,10 @@ def lp_partitions(f, slot_index):
 
 
 def copy_spans(src, spans, dst):
-    """Copy the extents of a logical partition into one file; its sha256."""
+    """Copy the extents of a logical partition into one file (dst None: only read
+    them); their sha256."""
     h = hashlib.sha256()
-    with open(dst, "wb") as out:
+    with open(dst, "wb") if dst else contextlib.nullcontext() as out:
         for off, length in spans:
             src.seek(off)
             while length:
@@ -229,7 +249,8 @@ def copy_spans(src, spans, dst):
                 if not b:
                     raise StockError("super: short read")
                 h.update(b)
-                out.write(b)
+                if out is not None:
+                    out.write(b)
                 length -= len(b)
     return h.hexdigest()
 
@@ -704,6 +725,167 @@ def build_power(img, work, helpers, out):
 # --- install -----------------------------------------------------------------
 
 
+def elf_offset(data, vaddr, size):
+    """The file offset of [vaddr, vaddr + size) in a 64-bit little-endian ELF
+    (its PT_LOAD segments), or StockError."""
+    if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        raise StockError("not a 64-bit little-endian ELF")
+    phoff = struct.unpack_from("<Q", data, 0x20)[0]
+    phentsize, phnum = struct.unpack_from("<HH", data, 0x36)
+    for i in range(phnum):
+        p_type, _flags, off, va, _pa, filesz, _memsz, _align = struct.unpack_from(
+            "<IIQQQQQQ", data, phoff + i * phentsize
+        )
+        if p_type == 1 and va <= vaddr and vaddr + size <= va + filesz:
+            return off + vaddr - va
+    raise StockError("the address %#x is in no loaded segment" % vaddr)
+
+
+def pen_key_from_hal(data):
+    """The AutoBond key out of the touch-pen HAL's bytes: only from the known
+    build (its sha256)."""
+    if hashlib.sha256(data).hexdigest() != PEN_HAL_SHA256:
+        raise UnknownHal("not the touch-pen HAL build OpenDuo knows (sha256 differs)")
+    off = elf_offset(data, PEN_KEY_VADDR, 16)
+    key = bytes(data[off : off + 16])
+    if len(key) != 16 or key == bytes(16):
+        raise StockError("no key at its place in the HAL")
+    return key
+
+
+def write_key(key, path):
+    """A root-only key file (0600), written whole (a temporary, then renamed). The
+    temporary is made anew (a stale one may be wider, or a link) and is 0600 before the
+    key goes in."""
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    tmp = path + ".new"
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, key)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    fsync_path(os.path.dirname(path), directory=True)
+
+
+def build_penkey(vendor, work, out):
+    """The pen's AutoBond key from a vendor image (a file, or "super?offset=N")
+    into out (0600)."""
+    hal = os.path.join(work, "touchpen-hal")
+    debugfs(vendor, "dump /%s %s" % (PEN_HAL, hal))
+    try:
+        with open(need(hal), "rb") as f:
+            key = pen_key_from_hal(f.read())
+    finally:
+        try:
+            os.unlink(hal)
+        except OSError:
+            pass
+    write_key(key, out)
+    return 1
+
+
+def vendor_spans(f, s):
+    """The extents of vendor_<s> in super (an open file)."""
+    spans = lp_partitions(f, {"a": 0, "b": 1}[s]).get("vendor_%s" % s)
+    if not spans:
+        raise StockError("super: no vendor_%s" % s)
+    return spans
+
+
+def vendor_sha256(s, bylabel="/dev/disk/by-partlabel"):
+    """The sha256 of vendor_<s>, read in place from super (no copy)."""
+    with open(os.path.join(bylabel, "super"), "rb") as f:
+        return copy_spans(f, vendor_spans(f, s), None)
+
+
+def pen_key_unknown_hal(root, bylabel="/dev/disk/by-partlabel"):
+    """(True, why) when the active slot's vendor image is the one an earlier import
+    found an unknown touch-pen HAL in: nothing to try again (no copy, no warning on
+    every upgrade). Reads that vendor image in place only when there is such a record."""
+    try:
+        with open(os.path.join(root, STATE, PEN_KEY_STATE)) as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return False, "no record"
+    if not isinstance(state, dict):
+        return False, "no record"
+    s = active_slot(bylabel)
+    if state.get("slot") != s:
+        return False, "the active slot is %s, the record is of %s" % (s, state.get("slot"))
+    if vendor_sha256(s, bylabel) != state.get("vendor_sha256"):
+        return False, "vendor_%s changed" % s
+    return True, "vendor_%s's touch-pen HAL is not a build OpenDuo knows" % s
+
+
+def record_unknown_hal(root, s, digest):
+    st = os.path.join(root, STATE)
+    os.makedirs(st, exist_ok=True)
+    tmp = os.path.join(st, PEN_KEY_STATE + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump({"slot": s, "vendor_sha256": digest}, f, sort_keys=True)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, os.path.join(st, PEN_KEY_STATE))
+
+
+def pen_key_import(root, slot=None, bylabel="/dev/disk/by-partlabel"):
+    """Only the pen's AutoBond key, from the vendor image of the ACTIVE slot
+    (or SLOT): for a phone imported before it was part of the import (the
+    stock package runs it with --if-missing). A vendor partition in one
+    extent of super is read in place (debugfs at its offset); one in several
+    is copied first. An unknown HAL is recorded with the vendor image's sha256
+    (pen_key_unknown_hal: not tried again for that image). Returns the slot."""
+    s = slot or active_slot(bylabel)
+    st = os.path.join(root, STATE)
+    os.makedirs(st, exist_ok=True)
+    work = tempfile.mkdtemp(prefix="penkey.", dir=st)
+    digest = None
+    try:
+        sup = os.path.join(bylabel, "super")
+        with open(sup, "rb") as f:
+            spans = vendor_spans(f, s)
+            if len(spans) == 1:
+                vendor = "%s?offset=%d" % (os.path.realpath(sup), spans[0][0])
+            else:
+                need_space = sum(n for _o, n in spans) + (256 << 20)
+                if free_bytes(st) < need_space:
+                    raise StockError(
+                        "vendor_%s is in %d extents and there is no room to copy it"
+                        % (s, len(spans))
+                    )
+                vendor = os.path.join(work, "vendor.img")
+                digest = copy_spans(f, spans, vendor)
+        try:
+            build_penkey(vendor, work, os.path.join(root, PEN_KEY))
+        except UnknownHal:
+            record_unknown_hal(root, s, digest or vendor_sha256(s, bylabel))
+            raise
+        try:
+            os.unlink(os.path.join(st, PEN_KEY_STATE))
+        except FileNotFoundError:
+            pass
+        log("  the pen's AutoBond key from vendor_%s: /%s" % (s, PEN_KEY))
+        return s
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def pen_key_present(root):
+    try:
+        return os.path.getsize(os.path.join(root, PEN_KEY)) == 16
+    except OSError:
+        return False
+
+
 def replace_dir(new, dest):
     """Put the tree new/ at dest, the old one removed (rename, then delete)."""
     os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -753,7 +935,7 @@ def merge_firmware(new, dest, manifest):
 
 
 REQUIRED = ("firmware", "touch", "sensors")
-OPTIONAL = ("camera", "power", "fingerprint")
+OPTIONAL = ("camera", "power", "fingerprint", "penkey")
 
 
 def build_all(img, work, helpers, daemon_dir, stage, skip=()):
@@ -768,6 +950,7 @@ def build_all(img, work, helpers, daemon_dir, stage, skip=()):
         ("touch", lambda: build_touch(img, work, daemon_dir, os.path.join(stage, TOUCH))),
         ("sensors", lambda: build_sensors(img, work, os.path.join(stage, SENSORS))),
         ("power", lambda: build_power(img, work, helpers, os.path.join(stage, POWER))),
+        ("penkey", lambda: build_penkey(img.paths["vendor"], work, os.path.join(stage, PEN_KEY))),
     ]
     for name, fn in steps:
         log("== %s" % name)
@@ -806,6 +989,10 @@ def install(stage, root, made):
     if "fingerprint" not in made and remove_fingerprint(root):
         # not this slot's TA, or the modem has none: an earlier one goes
         log("  /%s removed" % FINGERPRINT)
+    if "penkey" in made:
+        with open(os.path.join(stage, PEN_KEY), "rb") as f:
+            write_key(f.read(), os.path.join(root, PEN_KEY))
+        log("  /%s" % PEN_KEY)
 
 
 def write_state(root, img, made, warnings):

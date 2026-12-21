@@ -5,6 +5,7 @@ copy, the ELF dependency reader and the firmware merge (no phone, no root).
 """
 
 import hashlib
+import json
 import os
 import shutil
 import struct
@@ -172,6 +173,153 @@ class Elf(unittest.TestCase):
             f.flush()
             with self.assertRaises(ds.StockError):
                 ds.elf_needed(f.name)
+
+
+def fake_hal(key):
+    """A synthetic ELF laid out like the touch-pen HAL where it matters: a
+    PT_LOAD segment (file 0x1000, address 0x42000) with KEY at the key's
+    address. Not the HAL: its sha256 is patched in the tests."""
+    data = bytearray(0x3000)
+    data[:4] = b"\x7fELF"
+    data[4], data[5], data[6] = 2, 1, 1
+    struct.pack_into("<Q", data, 0x20, 64)  # e_phoff
+    struct.pack_into("<HH", data, 0x36, 56, 1)  # e_phentsize, e_phnum
+    struct.pack_into("<IIQQQQQQ", data, 64, 1, 6, 0x1000, 0x42000, 0x42000, 0x2000, 0x2000, 0x1000)
+    off = 0x1000 + ds.PEN_KEY_VADDR - 0x42000
+    data[off : off + 16] = key
+    return bytes(data)
+
+
+KEY = bytes(range(0x30, 0x40))  # synthetic
+
+
+def read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+class PenKey(unittest.TestCase):
+    def test_elf_offset(self):
+        data = fake_hal(KEY)
+        self.assertEqual(ds.elf_offset(data, ds.PEN_KEY_VADDR, 16), 0x1C30)
+        with self.assertRaises(ds.StockError):
+            ds.elf_offset(data, 0x10, 16)  # in no segment
+        with self.assertRaises(ds.StockError):
+            ds.elf_offset(b"#!/bin/sh\n" + bytes(64), 0x42C30, 16)
+
+    def test_only_the_known_build(self):
+        data = fake_hal(KEY)
+        with self.assertRaises(ds.StockError):
+            ds.pen_key_from_hal(data)  # another sha256
+        with mock.patch.object(ds, "PEN_HAL_SHA256", hashlib.sha256(data).hexdigest()):
+            self.assertEqual(ds.pen_key_from_hal(data), KEY)
+        zero = fake_hal(bytes(16))
+        with mock.patch.object(ds, "PEN_HAL_SHA256", hashlib.sha256(zero).hexdigest()):
+            with self.assertRaises(ds.StockError):
+                ds.pen_key_from_hal(zero)
+
+    def test_write_key(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "var/lib/duo2-pen/autobond.key")
+            ds.write_key(KEY, path)
+            self.assertEqual(read_bytes(path), KEY)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            # a stale temporary, readable by all: made anew, never written into as it was
+            stale = path + ".new"
+            with open(stale, "wb") as f:
+                f.write(b"old")
+            os.chmod(stale, 0o644)
+            seen = []
+            real_write = os.write
+
+            def write(fd, data):
+                seen.append(os.fstat(fd).st_mode & 0o777)
+                return real_write(fd, data)
+
+            with mock.patch.object(ds.os, "write", write):
+                ds.write_key(KEY, path)
+            self.assertEqual(seen, [0o600])
+            self.assertEqual(read_bytes(path), KEY)
+            self.assertFalse(os.path.exists(stale))
+            self.assertTrue(ds.pen_key_present(d))
+            self.assertFalse(ds.pen_key_present(os.path.join(d, "none")))
+
+    def vendor_super(self, d, spans):
+        """super with vendor_a = an ext4 holding the fake HAL, over SPANS
+        (start sector, sectors), or skip without mke2fs / debugfs."""
+        if not shutil.which("mke2fs") or not shutil.which("debugfs"):
+            self.skipTest("no mke2fs / debugfs")
+        tree = os.path.join(d, "tree")
+        os.makedirs(os.path.join(tree, "bin", "hw"))
+        hal = fake_hal(KEY)
+        with open(os.path.join(tree, ds.PEN_HAL), "wb") as f:
+            f.write(hal)
+        img = os.path.join(d, "vendor.img")
+        size = sum(n for _s, n in spans) * 512
+        with open(img, "wb") as f:
+            f.truncate(size)
+        subprocess.run(
+            ["mke2fs", "-q", "-F", "-t", "ext4", "-O", "^has_journal", "-d", tree, img], check=True
+        )
+        bylabel = os.path.join(d, "by-partlabel")
+        os.makedirs(bylabel)
+        sup = os.path.join(bylabel, "super")
+        lp_super(sup, [{"vendor_a": spans}, {"vendor_b": [(spans[0][0], 8)]}])
+        with open(img, "rb") as src, open(sup, "r+b") as dst:
+            for start, sectors in spans:
+                dst.seek(start * 512)
+                dst.write(src.read(sectors * 512))
+        return bylabel, hashlib.sha256(hal).hexdigest()
+
+    def test_import_reads_one_extent_in_place(self):
+        with tempfile.TemporaryDirectory() as d:
+            bylabel, digest = self.vendor_super(d, [(4096, 4096)])
+            root = os.path.join(d, "root")
+            with mock.patch.object(ds, "PEN_HAL_SHA256", digest):
+                self.assertEqual(ds.pen_key_import(root, "a", bylabel), "a")
+            self.assertEqual(read_bytes(os.path.join(root, ds.PEN_KEY)), KEY)
+            # nothing left behind but the key and the (empty) state directory
+            self.assertEqual(os.listdir(os.path.join(root, ds.STATE)), [])
+
+    def test_import_copies_several_extents(self):
+        with tempfile.TemporaryDirectory() as d:
+            bylabel, digest = self.vendor_super(d, [(8192, 2048), (4096, 2048)])
+            root = os.path.join(d, "root")
+            with mock.patch.object(ds, "PEN_HAL_SHA256", digest):
+                ds.pen_key_import(root, "a", bylabel)
+            self.assertEqual(read_bytes(os.path.join(root, ds.PEN_KEY)), KEY)
+
+    def test_another_hal_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            bylabel, _digest = self.vendor_super(d, [(4096, 4096)])
+            root = os.path.join(d, "root")
+            with self.assertRaises(ds.StockError):
+                ds.pen_key_import(root, "a", bylabel)
+            self.assertFalse(ds.pen_key_present(root))
+
+    def test_an_unknown_hal_is_remembered_per_vendor_image(self):
+        for spans in ([(4096, 4096)], [(8192, 2048), (4096, 2048)]):
+            with tempfile.TemporaryDirectory() as d:
+                bylabel, digest = self.vendor_super(d, spans)
+                root = os.path.join(d, "root")
+                with mock.patch.object(ds, "active_slot", lambda _b=None: "a"):
+                    self.assertFalse(ds.pen_key_unknown_hal(root, bylabel)[0])
+                    with self.assertRaises(ds.UnknownHal):
+                        ds.pen_key_import(root, None, bylabel)
+                    with open(os.path.join(root, ds.STATE, ds.PEN_KEY_STATE)) as f:
+                        rec = json.load(f)
+                    self.assertEqual(rec["vendor_sha256"], ds.vendor_sha256("a", bylabel))
+                    self.assertEqual(ds.pen_key_unknown_hal(root, bylabel)[0], True)
+                    # an Android update (another vendor image): tried again
+                    with open(os.path.join(bylabel, "super"), "r+b") as f:
+                        f.seek((spans[0][0] + spans[0][1]) * 512 - 1)
+                        f.write(b"\x01")
+                    self.assertFalse(ds.pen_key_unknown_hal(root, bylabel)[0])
+                    # the known build after all: the key, and the record gone
+                    with mock.patch.object(ds, "PEN_HAL_SHA256", digest):
+                        ds.pen_key_import(root, None, bylabel)
+                    self.assertTrue(ds.pen_key_present(root))
+                    self.assertEqual(os.listdir(os.path.join(root, ds.STATE)), [])
 
 
 class Props(unittest.TestCase):

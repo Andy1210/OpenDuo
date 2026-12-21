@@ -37,6 +37,7 @@ STOCK = (
     re.compile(r"^opt/duo2-touch(/|$)"),
     re.compile(r"^opt/duo2-power-profile(/|$)"),
     re.compile(r"^opt/duo2-fingerprint-ta(/|$)"),
+    re.compile(r"^var/lib/duo2-pen/autobond\.key"),  # the pen's key, from the stock HAL
     re.compile(r"^usr/share/qcom/"),
     re.compile(r"libsurfacetouch|com\.qti\.sensormodule|sns_reg|imx48\d-|imx563-"),
 )

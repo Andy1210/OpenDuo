@@ -88,10 +88,40 @@ static void planning() {
     CHECK(p.capability && p.host && p.link);
 }
 
+static void autobond_off() {
+    // The screen dark or locked: duo2-pend's host is all ones (stock's
+    // SCREEN_OFF), which goes out as 0x56 alone, type public.
+    State a = parse("host 001122334455 public\nadapter on\npen-link down\n");
+    State off = parse("host ffffffffffff public\nadapter on\npen-link down\n");
+    CHECK(off.have_host && is_off(off) && !is_off(a));
+    State none;
+    CHECK(!is_off(none));
+    // 0x6e and 0x6f only while the digitizer has a real host (the unlock race)
+    CHECK(on_with_host(a, true));
+    CHECK(!on_with_host(a, false));   // not told since its power-on
+    CHECK(!on_with_host(off, true));  // still the all-ones host
+    CHECK(!on_with_host(none, true));
+    Plan p = plan(off, a, true);
+    CHECK(p.host && !p.capability && p.link);
+    uint8_t h[8];
+    host_report(off, h);
+    const uint8_t want[8] = { 0x56, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
+    CHECK(!memcmp(h, want, 8));
+    // After a power-on, still off: 0x56 and 0x38, no 0x70.
+    p = plan(off, off, false);
+    CHECK(p.host && !p.capability && p.link);
+    // Unlocked again: AutoBond on, then the address.
+    p = plan(a, off, true);
+    CHECK(p.capability && p.host && p.link);
+    // Off to off: nothing.
+    CHECK(!plan(off, off, true).any());
+}
+
 int main() {
     parsing();
     reports();
     planning();
+    autobond_off();
     if (failures) {
         fprintf(stderr, "test_autobond: %d failure(s)\n", failures);
         return 1;

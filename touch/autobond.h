@@ -16,9 +16,11 @@
 // changes. The state comes from duo2-pend (/run/duo2-pen/autobond: "host
 // <12 hex digits, MSB first> public|random", "adapter on|off",
 // "pen-link up|down"). Without a host line nothing is sent at all.
-// (Stock also clears the address, FF:FF:FF:FF:FF:FF, while the screen is off;
-// here the phone sleeps soon after the screen goes dark and the digitizer
-// is off then anyway, and touchd does not learn "dark" from duo-posed.)
+// AutoBond off, as stock while the screen is off or locked (its SCREEN_OFF
+// sends FF:FF:FF:FF:FF:FF, type public, and the next unlock the address
+// again): duo2-pend's host line is then all ones, which goes out as 0x56
+// alone; a real address goes out with 0x70 = 01 before it (stock's unlock:
+// AutoBond on, then the address).
 #pragma once
 
 #include <stdint.h>
@@ -43,6 +45,22 @@ struct State {
     }
     bool operator!=(const State &o) const { return !(*this == o); }
 };
+
+// The host "FF:FF:FF:FF:FF:FF": AutoBond off.
+inline bool is_off(const State &s) {
+    for (int i = 0; i < 6; i++)
+        if (s.host[i] != 0xFF) return false;
+    return s.have_host;
+}
+
+// AutoBond on with a real host, as the digitizer was last told (`sent`, valid
+// only if `configured`). Only then is the firmware's "a pen in range" (0x6e)
+// about this host, and a pairing key (0x6f) of use: right after an unlock the
+// digitizer still holds the all-ones host until the state file is read, and
+// its 0x6e then says "not paired" of a pen that is.
+inline bool on_with_host(const State &sent, bool configured) {
+    return configured && sent.have_host && !is_off(sent);
+}
 
 inline int hexval(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -119,8 +137,9 @@ inline void link_report(const State &s, uint8_t out[2]) {
 
 // What to send now, given what the digitizer was last told (`sent`, valid
 // only if `configured`: false after every power-on / reset of the
-// digitizer). The capability and the host go together (stock: AutoBond on,
-// then the address); the link status on its own.
+// digitizer). The capability and a real host go together (stock: AutoBond
+// on, then the address); the all-ones host (AutoBond off) alone; the link
+// status on its own.
 struct Plan {
     bool capability = false, host = false, link = false;
     bool any() const { return capability || host || link; }
@@ -131,7 +150,8 @@ inline Plan plan(const State &want, const State &sent, bool configured) {
     if (!want.have_host) return p;
     if (!configured || !sent.have_host || memcmp(want.host, sent.host, 6) ||
         want.host_type != sent.host_type)
-        p.capability = p.host = true;
+        p.host = true;
+    p.capability = p.host && !is_off(want);
     if (!configured || p.host || want.adapter_on != sent.adapter_on || want.link_up != sent.link_up)
         p.link = true;
     return p;

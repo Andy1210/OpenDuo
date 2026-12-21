@@ -17,7 +17,7 @@
 #
 #   scripts/build-touch-runtime.sh
 #   IMG=<dir with vendor.img system.img system_ext.img> NDK=<android-ndk> \
-#   TOUCHD_SRC=<dir with duo2-touchd.cpp digitizer_power.h pen_rules.h autobond.h devgate.h liblog-stderr.c> scripts/build-touch-runtime.sh
+#   TOUCHD_SRC=<dir with duo2-touchd.cpp digitizer_power.h pen_rules.h autobond.h penlink.h devgate.h liblog-stderr.c> scripts/build-touch-runtime.sh
 set -euo pipefail
 R=$(cd "$(dirname "$0")/.." && pwd)
 IMG=${IMG:-$R/firmware/ota-2023.501.541/img}
@@ -28,7 +28,7 @@ OUT=$R/out/duo2-touch
 CC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang
 
 for f in "$IMG/vendor.img" "$IMG/system.img" "$IMG/system_ext.img" "$CC" \
-         "$SRC/duo2-touchd.cpp" "$SRC/digitizer_power.h" "$SRC/pen_rules.h" "$SRC/autobond.h" "$SRC/devgate.h" "$SRC/liblog-stderr.c"; do
+         "$SRC/duo2-touchd.cpp" "$SRC/digitizer_power.h" "$SRC/pen_rules.h" "$SRC/autobond.h" "$SRC/penlink.h" "$SRC/devgate.h" "$SRC/liblog-stderr.c"; do
     [ -e "$f" ] || { echo "missing: $f" >&2; exit 1; }
 done
 

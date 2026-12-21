@@ -7,7 +7,11 @@ After=bluetooth.service
 ExecStart=/usr/bin/python3 -I /usr/local/sbin/duo2-pend
 Restart=on-failure
 RestartSec=5
-ProtectHome=yes
+# /home and /root hidden; /run/user back, read-only: the "Pen paired"
+# notification goes to the GUI user's session bus there (a socket on a
+# read-only mount still connects; a session that starts later is seen too)
+ProtectHome=tmpfs
+BindReadOnlyPaths=/run/user
 PrivateTmp=yes
 
 [Install]

@@ -63,7 +63,31 @@ pen. Panel alignment comes from the phone's own `sfpd` partition
   pen pairs, works, drops the idle link after a minute and never reconnects;
   fixed upstream in BlueZ, 2025-10), keeps the AutoBond host state for the
   digitizer (`/run/duo2-pen/autobond`, which `duo2-touchd` turns into the
-  digitizer's reports) and drives the pen's haptics. The pen's own inking
+  digitizer's reports), pairs the pen through AutoBond and drives the pen's
+  haptics.
+- **AutoBond** (2026-12-21; touch/README.md "AutoBond pairing"): the stock
+  way of pairing the top button with no user action. When the pen comes into
+  range of the lit, unlocked screen, the digitizer reports its id (0x6e);
+  the pen's static address is a keyed SHA-1 of the id (the stock HAL's key,
+  imported from the phone's own vendor image by `duo2-stock-import
+  --pen-key`), its address for this host that XOR the host address given in
+  0x56 (the top bits 11), and it is paired with LE legacy pairing and a
+  random Temporary Key that goes to the kernel (mgmt Add Remote OOB Data,
+  kernel patch `0184`) and through the digitizer to the pen (0x6f, the TK
+  in SMP's byte order: the HAL reverses it twice). Tested on the phone:
+  pairing in 0.9-1.0 s on the first approach, an authenticated legacy key,
+  the old manual bond removed, one pen in Settings, the button works (duo-wc
+  takes it by the HID id: BlueZ names the devices of that first connection
+  "bluez-hog-device"). Not solved: the pen does not come back to us after
+  its idle drop (on Android it does, on pick-up), so the pen is paired anew
+  at every approach with its link down; the Android way (pairing from a
+  private address handed to the digitizer) is next (docs/TODO.md, "Pen").
+  With LE privacy on and our public address in 0x56 it never connected: the
+  pen directs its pairing advertisement at the 0x56 address. A Just Works
+  attempt (the diagnosis switch, bluetoothd stopped) did not get through:
+  the pen answers with its OOB flag set (NoInputNoOutput, legacy, no MITM,
+  responder keys EncKey + IdKey, no initiator keys), and our side's
+  confirmation was refused before the pen answered. The pen's own inking
   waveforms never play on the Duo 2 (measured), its discrete ones do, so
   the writing feel is made of short ticks sent from the phone while the tip
   is down (below).

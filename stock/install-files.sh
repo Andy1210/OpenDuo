@@ -37,3 +37,11 @@ if [ -f /var/lib/duo2-stock/imported ] && [ -b /dev/disk/by-partlabel/modem_a ];
     /usr/local/sbin/duo2-stock-import --fingerprint --if-changed >>/var/log/duo2-stock-import.log 2>&1 ||
         echo "duo2-stock-import: no fingerprint TA (see /var/log/duo2-stock-import.log)" >&2
 fi
+# The Surface pen's AutoBond key (duo2-pend pairs the pen with it): a phone
+# imported before it was part of the import gets it now, read in place from
+# the active slot's vendor image (root's, 0600). Without it the pen is
+# paired by hand as before. Not in an image's build: no marker there.
+if [ -f /var/lib/duo2-stock/imported ] && [ -b /dev/disk/by-partlabel/super ]; then
+    /usr/local/sbin/duo2-stock-import --pen-key --if-missing >>/var/log/duo2-stock-import.log 2>&1 ||
+        echo "duo2-stock-import: no pen key (see /var/log/duo2-stock-import.log)" >&2
+fi

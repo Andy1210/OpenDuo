@@ -17,6 +17,16 @@ configuration and calibration, the camera tables, the power profile.
                                     is the active slot's modem's, or that
                                     modem is known to have none (it reads
                                     the partition, copies nothing)
+    duo2-stock-import --pen-key [--if-missing]
+                                    the Surface pen's AutoBond key only (16
+                                    bytes of the stock touch-pen HAL, for
+                                    duo2-pend), from the ACTIVE slot's vendor
+                                    image (or --slot), read in place: for a
+                                    phone imported before it was part of the
+                                    import. --if-missing (the stock package's
+                                    upgrade): nothing when the key is there,
+                                    or when this vendor image is known to
+                                    have a HAL build OpenDuo does not know
     duo2-stock-import --first-boot  what duo2-stock-import.service runs: the
                                     import, then a restart (the drivers and
                                     services load the files at boot)
@@ -28,8 +38,8 @@ configuration and calibration, the camera tables, the power profile.
                                     manual way (docs/INSTALL.md) and the tests
 
 Writes /usr/lib/firmware (merged), /opt/duo2-touch, /opt/duo2-power-profile,
-/opt/duo2-fingerprint-ta, /usr/share/qcom/sm8350/Microsoft/surfaceduo2 and
-/var/lib/duo2-stock/imported.
+/opt/duo2-fingerprint-ta, /usr/share/qcom/sm8350/Microsoft/surfaceduo2,
+/var/lib/duo2-pen/autobond.key (0600) and /var/lib/duo2-stock/imported.
 Needs root (the partitions), debugfs (e2fsprogs) and mcopy (mtools).
 """
 
@@ -64,6 +74,8 @@ def main(argv):
     ap.add_argument("--first-boot", action="store_true")
     ap.add_argument("--fingerprint", action="store_true")
     ap.add_argument("--if-changed", action="store_true")
+    ap.add_argument("--pen-key", action="store_true")
+    ap.add_argument("--if-missing", action="store_true")
     ap.add_argument("--images")
     ap.add_argument("--persist")
     ap.add_argument("--root", default="/")
@@ -82,6 +94,25 @@ def main(argv):
     touchd = a.touchd or os.path.join(root, "usr/local/lib/duo2-touch")
     if a.check:
         print(json.dumps(ds.device_check(), indent=1, sort_keys=True))
+        return 0
+    if a.pen_key:
+        if not shutil.which("debugfs"):
+            print("duo2-stock-import: no debugfs (e2fsprogs)", file=sys.stderr)
+            return 2
+        if os.geteuid() != 0:
+            print("duo2-stock-import: run as root (it reads the partitions)", file=sys.stderr)
+            return 2
+        if a.if_missing and ds.pen_key_present(root):
+            return 0  # nothing to log on every upgrade
+        try:
+            if a.if_missing and not a.slot and ds.pen_key_unknown_hal(root)[0]:
+                return 0  # tried on this vendor image before: nothing new to say
+            ds.log("== the pen's AutoBond key")
+            slot = ds.pen_key_import(root, a.slot)
+        except (ds.StockError, OSError) as e:
+            ds.log("duo2-stock-import: no pen key: %s" % e)
+            return 1
+        ds.log("== done: from slot %s" % slot)
         return 0
     if a.fingerprint:
         if not shutil.which("mcopy"):
