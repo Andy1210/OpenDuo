@@ -1,0 +1,381 @@
+From bb5da67072fef483a4656bec964a7dbf9b5d7858 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 19 Dec 2026 09:05:41 +0100
+Subject: [PATCH 169/179] BRING-UP: soc: qcom: Add a PMIC power-on and reset
+ history logger
+
+The PBS sequencer of a gen3 PON PMIC (PMK8350 on SM8350) appends every
+power-on, reset and fault event to a FIFO in an SDAM block: the reset
+trigger (PS_HOLD, the power key held down, the PMIC watchdog, ...), whether
+the reset was warm or hard, and fault reasons such as UVLO or
+overtemperature. It survives any reset, unlike the kernel log of the boot
+that ended, so it is the one record of why a device reset itself.
+
+Print the FIFO once at probe time, oldest entry first. The SDAM is only
+read (nvmem_device_read()). The event codes and the FIFO layout follow the
+vendor kernel's pmic-pon-log driver.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/soc/qcom/Kconfig             |  11 +
+ drivers/soc/qcom/Makefile            |   1 +
+ drivers/soc/qcom/qcom-pmic-pon-log.c | 318 +++++++++++++++++++++++++++
+ 3 files changed, 330 insertions(+)
+ create mode 100644 drivers/soc/qcom/qcom-pmic-pon-log.c
+
+diff --git a/drivers/soc/qcom/Kconfig b/drivers/soc/qcom/Kconfig
+index 94592d8d46a2..823a278a95fa 100644
+--- a/drivers/soc/qcom/Kconfig
++++ b/drivers/soc/qcom/Kconfig
+@@ -317,6 +317,17 @@ config QCOM_MDT_LOADER
+ 	tristate
+ 	select QCOM_SCM
+ 
++config QCOM_PMIC_PON_LOG
++	tristate "Qualcomm PMIC power-on and reset history"
++	depends on NVMEM
++	depends on ARCH_QCOM || COMPILE_TEST
++	help
++	  Print the power-on, reset and fault history that the PBS sequencer
++	  of a gen3 PON PMIC (such as the PMK8350) keeps in an SDAM block,
++	  once at boot: why the device last reset (PS_HOLD, the power key,
++	  the PMIC watchdog, undervoltage, overtemperature, ...). The SDAM is
++	  only read.
++
+ config QCOM_PDR_HELPERS
+ 	tristate
+ 	select QCOM_QMI_HELPERS
+diff --git a/drivers/soc/qcom/Makefile b/drivers/soc/qcom/Makefile
+index 7fb2aee85a7d..167f540e24b4 100644
+--- a/drivers/soc/qcom/Makefile
++++ b/drivers/soc/qcom/Makefile
+@@ -41,4 +41,5 @@ obj-$(CONFIG_QCOM_ICC_BWMON)	+= icc-bwmon.o
+ qcom_ice-objs			+= ice.o
+ obj-$(CONFIG_QCOM_INLINE_CRYPTO_ENGINE)	+= qcom_ice.o
+ obj-$(CONFIG_QCOM_PBS) +=	qcom-pbs.o
++obj-$(CONFIG_QCOM_PMIC_PON_LOG) += qcom-pmic-pon-log.o
+ obj-$(CONFIG_QCOM_UBWC_CONFIG) += ubwc_config.o
+diff --git a/drivers/soc/qcom/qcom-pmic-pon-log.c b/drivers/soc/qcom/qcom-pmic-pon-log.c
+new file mode 100644
+index 000000000000..1f9c257b6aff
+--- /dev/null
++++ b/drivers/soc/qcom/qcom-pmic-pon-log.c
+@@ -0,0 +1,318 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Log why the PMIC last powered on or reset.
++ *
++ * The PBS sequencer of a gen3 PON PMIC (PMK8350 and later) appends every
++ * power-on, reset and fault event to a small FIFO in one of the PMIC's SDAM
++ * blocks: what triggered a reset (PS_HOLD, the power key held down, the PMIC
++ * watchdog, ...), whether it was a warm or a hard reset, and fault reasons
++ * such as undervoltage (UVLO) or overtemperature. Unlike the kernel log of
++ * the boot that ended, it survives any reset. This driver prints the FIFO,
++ * oldest entry first, once at probe time.
++ *
++ * Read only: the SDAM is only ever read through nvmem_device_read().
++ *
++ * The event codes and the FIFO layout follow the vendor kernel's
++ * pmic-pon-log driver for the same PMICs.
++ */
++
++#include <linux/bits.h>
++#include <linux/device.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/nvmem-consumer.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++
++/* SDAM offsets (relative to the SDAM peripheral) */
++#define PON_LOG_READ_START	0x40
++#define PON_LOG_PUSH_PTR	0x46
++#define PON_LOG_FIFO_START	0x4b
++#define PON_LOG_FIFO_END	0xbf
++
++#define PON_LOG_FIFO_SIZE	(PON_LOG_FIFO_END - PON_LOG_FIFO_START + 1)
++#define PON_LOG_ENTRY_SIZE	4
++#define PON_LOG_MAX_ENTRIES	(PON_LOG_FIFO_SIZE / PON_LOG_ENTRY_SIZE)
++#define PON_LOG_READ_LEN	(PON_LOG_FIFO_END - PON_LOG_READ_START + 1)
++
++enum {
++	EV_PON_TRIGGER		= 0x01,
++	EV_OTP_COPY		= 0x02,
++	EV_TRIM			= 0x03,
++	EV_XVLO_CHECK		= 0x04,
++	EV_PMIC_CHECK		= 0x05,
++	EV_RESET_TRIGGER	= 0x06,
++	EV_RESET_TYPE		= 0x07,
++	EV_WARM_RESET_COUNT	= 0x08,
++	EV_FAULT_REASON_1_2	= 0x09,
++	EV_FAULT_REASON_3	= 0x0a,
++	EV_PBS_PC_AT_FAULT	= 0x0b,
++	EV_FUNDAMENTAL_RESET	= 0x0c,
++	EV_PON_SEQ_START	= 0x0d,
++	EV_PON_SUCCESS		= 0x0e,
++	EV_WAITING_ON_PSHOLD	= 0x0f,
++	EV_SID1_FAULT		= 0x10,
++	EV_SID5_FAULT		= 0x14,
++	EV_VREG_READY_CHECK	= 0x15,
++};
++
++static const char * const pon_log_state[8] = {
++	"FAULT", "PON", "POFF", "ON", "RESET", "OFF", "FAULT", "WARM_RESET",
++};
++
++struct pon_log_code {
++	u16 code;
++	const char *name;
++};
++
++static const struct pon_log_code pon_triggers[] = {
++	{ 0x0084, "PS_HOLD" },
++	{ 0x0085, "HARD_RESET" },
++	{ 0x0086, "RESIN_N" },
++	{ 0x0087, "KPDPWR_N" },
++	{ 0x0621, "RTC_ALARM" },
++	{ 0x0640, "SMPL" },
++	{ 0x18c0, "PMIC_SID1_GPIO5" },
++	{ 0x31c2, "USB_CHARGER" },
++};
++
++static const struct pon_log_code reset_triggers[] = {
++	{ 0x0080, "KPDPWR_N_S2" },
++	{ 0x0081, "RESIN_N_S2" },
++	{ 0x0082, "KPDPWR_N_AND_RESIN_N_S2" },
++	{ 0x0083, "PMIC_WATCHDOG_S2" },
++	{ 0x0084, "PS_HOLD" },
++	{ 0x0085, "SW_RESET" },
++	{ 0x0086, "RESIN_N_DEBOUNCE" },
++	{ 0x0087, "KPDPWR_N_DEBOUNCE" },
++	{ 0x21e3, "PMIC_SID2_BCL_ALARM" },
++	{ 0x31f5, "PMIC_SID3_BCL_ALARM" },
++	{ 0x11d0, "PMIC_SID1_OCP" },
++	{ 0x21d0, "PMIC_SID2_OCP" },
++	{ 0x41d0, "PMIC_SID4_OCP" },
++	{ 0x51d0, "PMIC_SID5_OCP" },
++};
++
++static const char * const fault_reason1[8] = {
++	"GP_FAULT0", "GP_FAULT1", "GP_FAULT2", "GP_FAULT3",
++	"MBG_FAULT", "OVLO", "UVLO", "AVDD_RB",
++};
++
++static const char * const fault_reason2[8] = {
++	"BIT0", "BIT1", "BIT2", "FAULT_N",
++	"FAULT_WATCHDOG", "PBS_NACK", "RESTART_PON", "OVERTEMP_STAGE3",
++};
++
++static const char * const fault_reason3[8] = {
++	"GP_FAULT4", "GP_FAULT5", "GP_FAULT6", "GP_FAULT7",
++	"GP_FAULT8", "GP_FAULT9", "GP_FAULT10", "GP_FAULT11",
++};
++
++static const char * const s3_reset_reason[8] = {
++	"BIT0", "BIT1", "BIT2", "BIT3",
++	"FAULT_N", "FAULT_WATCHDOG", "PBS_NACK", "KPDPWR_AND/OR_RESIN",
++};
++
++static const char * const pon_pbl_status[8] = {
++	"BIT0", "BIT1", "BIT2", "BIT3", "BIT4", "BIT5", "XVDD", "DVDD",
++};
++
++static const char *pon_log_code_name(const struct pon_log_code *codes,
++				     size_t n, u16 code)
++{
++	size_t i;
++
++	for (i = 0; i < n; i++)
++		if (codes[i].code == code)
++			return codes[i].name;
++	return NULL;
++}
++
++/* "A, B" for the set bits of @val, "none" for 0 */
++static int pon_log_bits(char *buf, size_t size, u8 val,
++			const char * const names[8])
++{
++	int pos = 0, i;
++
++	if (!val)
++		return scnprintf(buf, size, "none");
++	for (i = 0; i < 8; i++)
++		if (val & BIT(i))
++			pos += scnprintf(buf + pos, size - pos, "%s%s",
++					 pos ? ", " : "", names[i]);
++	return pos;
++}
++
++static void pon_log_trigger(char *buf, size_t size, const char *what,
++			    const struct pon_log_code *codes, size_t n,
++			    u8 data1, u8 data0)
++{
++	u16 data = data1 << 8 | data0;
++	const char *name = pon_log_code_name(codes, n, data);
++
++	if (name)
++		scnprintf(buf, size, "%s trigger: %s", what, name);
++	else
++		scnprintf(buf, size, "%s trigger: SID %u PID 0x%02x IRQ %u",
++			  what, data1 >> 4, (data >> 4) & 0xff, data0 & 0x7);
++}
++
++static void pon_log_entry(struct device *dev, unsigned int index,
++			  const u8 e[PON_LOG_ENTRY_SIZE])
++{
++	u8 state = e[0], event = e[1], data1 = e[2], data0 = e[3];
++	u16 data = data1 << 8 | data0;
++	char buf[160];
++	int pos;
++
++	switch (event) {
++	case EV_PON_TRIGGER:
++		pon_log_trigger(buf, sizeof(buf), "PON", pon_triggers,
++				ARRAY_SIZE(pon_triggers), data1, data0);
++		break;
++	case EV_RESET_TRIGGER:
++		pon_log_trigger(buf, sizeof(buf), "reset", reset_triggers,
++				ARRAY_SIZE(reset_triggers), data1, data0);
++		break;
++	case EV_OTP_COPY:
++		scnprintf(buf, sizeof(buf), "OTP copy complete (0x%04x)", data);
++		break;
++	case EV_TRIM:
++		scnprintf(buf, sizeof(buf), "trim complete (%u bytes)", data);
++		break;
++	case EV_XVLO_CHECK:
++		scnprintf(buf, sizeof(buf), "XVLO check complete");
++		break;
++	case EV_PMIC_CHECK:
++		scnprintf(buf, sizeof(buf), "PMICs present: SID mask 0x%04x",
++			  data);
++		break;
++	case EV_RESET_TYPE:
++		scnprintf(buf, sizeof(buf), "reset type: %s",
++			  data0 == 1 ? "WARM_RESET" :
++			  data0 == 4 ? "SHUTDOWN" :
++			  data0 == 7 ? "HARD_RESET" : "unknown");
++		break;
++	case EV_WARM_RESET_COUNT:
++		scnprintf(buf, sizeof(buf), "warm reset count: %u", data);
++		break;
++	case EV_FAULT_REASON_1_2:
++	case EV_SID1_FAULT ... EV_SID5_FAULT:
++		pos = 0;
++		if (event != EV_FAULT_REASON_1_2)
++			pos = scnprintf(buf, sizeof(buf), "PMIC SID%u ",
++					event - EV_SID1_FAULT + 1);
++		pos += scnprintf(buf + pos, sizeof(buf) - pos, "FAULT_REASON1: ");
++		pos += pon_log_bits(buf + pos, sizeof(buf) - pos, data0,
++				    fault_reason1);
++		pos += scnprintf(buf + pos, sizeof(buf) - pos,
++				 "; FAULT_REASON2: ");
++		pon_log_bits(buf + pos, sizeof(buf) - pos, data1,
++			     fault_reason2);
++		break;
++	case EV_FAULT_REASON_3:
++		pos = scnprintf(buf, sizeof(buf), "FAULT_REASON3: ");
++		pon_log_bits(buf + pos, sizeof(buf) - pos, data0,
++			     fault_reason3);
++		break;
++	case EV_PBS_PC_AT_FAULT:
++		scnprintf(buf, sizeof(buf), "PBS PC at fault: 0x%04x", data);
++		break;
++	case EV_FUNDAMENTAL_RESET:
++		pos = scnprintf(buf, sizeof(buf),
++				"fundamental reset: PON_PBL_STATUS: ");
++		pos += pon_log_bits(buf + pos, sizeof(buf) - pos, data1,
++				    pon_pbl_status);
++		pos += scnprintf(buf + pos, sizeof(buf) - pos,
++				 "; S3_RESET_REASON: ");
++		pon_log_bits(buf + pos, sizeof(buf) - pos, data0,
++			     s3_reset_reason);
++		break;
++	case EV_PON_SEQ_START:
++		scnprintf(buf, sizeof(buf), "PON sequence start");
++		break;
++	case EV_PON_SUCCESS:
++		scnprintf(buf, sizeof(buf), "PON successful");
++		break;
++	case EV_WAITING_ON_PSHOLD:
++		scnprintf(buf, sizeof(buf), "waiting on PS_HOLD");
++		break;
++	case EV_VREG_READY_CHECK:
++		scnprintf(buf, sizeof(buf), "VREG check: %s",
++			  data ? "VREG_FAULT" : "ok");
++		break;
++	default:
++		scnprintf(buf, sizeof(buf), "event 0x%02x: 0x%04x", event, data);
++		break;
++	}
++
++	dev_info(dev, "%2u %-10s %s\n", index,
++		 state < ARRAY_SIZE(pon_log_state) ? pon_log_state[state] : "?",
++		 buf);
++}
++
++static int pon_log_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct nvmem_device *nvmem;
++	u8 regs[PON_LOG_READ_LEN];
++	unsigned int i, n = 0, push, start;
++	int ret;
++
++	nvmem = devm_nvmem_device_get(dev, "pon_log");
++	if (IS_ERR(nvmem))
++		return dev_err_probe(dev, PTR_ERR(nvmem), "no pon_log nvmem\n");
++
++	ret = nvmem_device_read(nvmem, PON_LOG_READ_START, sizeof(regs), regs);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "SDAM read failed\n");
++	if (ret != sizeof(regs))
++		return dev_err_probe(dev, -EIO, "short SDAM read (%d)\n", ret);
++
++	push = regs[PON_LOG_PUSH_PTR - PON_LOG_READ_START];
++	if (push < PON_LOG_FIFO_START || push > PON_LOG_FIFO_END) {
++		dev_warn(dev, "push pointer 0x%02x out of the FIFO\n", push);
++		return 0;
++	}
++
++	/* The FIFO is assumed full: the oldest entry is right after the newest. */
++	start = push - PON_LOG_FIFO_START + PON_LOG_FIFO_SIZE -
++		PON_LOG_MAX_ENTRIES * PON_LOG_ENTRY_SIZE;
++
++	dev_info(dev, "PMIC power-on and reset history, oldest first:\n");
++	for (i = 0; i < PON_LOG_MAX_ENTRIES; i++) {
++		u8 e[PON_LOG_ENTRY_SIZE];
++		unsigned int k;
++
++		for (k = 0; k < PON_LOG_ENTRY_SIZE; k++) {
++			unsigned int off = (start + i * PON_LOG_ENTRY_SIZE + k) %
++					   PON_LOG_FIFO_SIZE;
++
++			e[k] = regs[PON_LOG_FIFO_START - PON_LOG_READ_START + off];
++		}
++		/* unused space of a FIFO that has not wrapped yet */
++		if (!e[0] && !e[1] && !e[2] && !e[3])
++			continue;
++		pon_log_entry(dev, n++, e);
++	}
++
++	return 0;
++}
++
++static const struct of_device_id pon_log_of_match[] = {
++	{ .compatible = "qcom,pmic-pon-log" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, pon_log_of_match);
++
++static struct platform_driver pon_log_driver = {
++	.probe = pon_log_probe,
++	.driver = {
++		.name = "qcom-pmic-pon-log",
++		.of_match_table = pon_log_of_match,
++	},
++};
++module_platform_driver(pon_log_driver);
++
++MODULE_DESCRIPTION("Qualcomm PMIC PON history logger");
++MODULE_LICENSE("GPL");

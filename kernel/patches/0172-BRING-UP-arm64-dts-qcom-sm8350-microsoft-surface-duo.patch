@@ -1,0 +1,59 @@
+From 2f37418e56b4379b5d46df27f1224d0c59b4611b Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 18 Dec 2026 08:30:57 +0100
+Subject: [PATCH 172/179] BRING-UP: arm64: dts: qcom:
+ sm8350-microsoft-surface-duo2: Add a ramoops region
+
+Keep the kernel's console, its oops and panic dumps and a user space
+heartbeat (pmsg) in the 2 MiB the stock kernel reserves for ramoops at
+0xa9000000, so that a reset can leave a trace in /sys/fs/pstore.
+
+The phone resets now and then with nothing in the journal; the PMIC's
+reset history records these as PS_HOLD warm resets that the secure side
+asks for. A warm reset keeps DDR in self-refresh, so the region can
+survive it, unlike Linux's own reboots and panics (EFI ResetSystem,
+cold), after which its contents failed the ECC check. The WOA UEFI
+reports the range as conventional memory; whether the boot chain leaves
+it alone after a warm reset is what this region is there to show.
+
+The zones: 1 MiB of pmsg for the heartbeat, 256 KiB of console, and
+three 256 KiB records for oops and panic dumps, all with ECC. no-map
+keeps the region out of the linear map, so ramoops' write-combined
+mapping is the only one.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ .../qcom/sm8350-microsoft-surface-duo2.dts    | 20 +++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts b/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
+index c8119edac9f0..236edcf92600 100644
+--- a/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
++++ b/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
+@@ -202,6 +202,26 @@ cont_splash_mem: memory@e1000000 {
+ 			reg = <0x0 0xe1000000 0x0 0x2300000>;
+ 			no-map;
+ 		};
++
++		/*
++		 * The stock kernel's ramoops region (there with mem-type 2 and all of
++		 * it for pmsg). The WOA UEFI reports it as conventional memory. A
++		 * warm reset keeps DDR in self-refresh, so what the kernel and a pmsg
++		 * heartbeat wrote last can survive a reset by the secure side
++		 * (PS_HOLD, WARM_RESET) if the boot chain does not touch the region
++		 * on the way back; a cold reset (Linux's own reboot or panic, through
++		 * EFI ResetSystem) loses it. Out of the linear map, so the
++		 * write-combined mapping ramoops makes is the only one.
++		 */
++		ramoops@a9000000 {
++			compatible = "ramoops";
++			reg = <0x0 0xa9000000 0x0 0x200000>;
++			no-map;
++			record-size = <0x40000>;
++			console-size = <0x40000>;
++			pmsg-size = <0x100000>;
++			ecc-size = <16>;
++		};
+ 	};
+ 
+ 	/*

@@ -136,10 +136,12 @@ class Manifest(unittest.TestCase):
             if "=" in line and not line.startswith("#"):
                 k, val = line.split("=", 1)
                 env[k] = val.strip('"')
-        self.assertEqual(env["REQUIRED_OPTIONS"], "efi=qcom_release_listeners")
-        self.assertIn("efi=qcom_release_listeners", env["OPTIONS"].split())
-        # a new ESP's duo2.conf has it too (scripts/lib/esp-entries.sh)
-        self.assertIn("efi=qcom_release_listeners", text("scripts/lib/esp-entries.sh"))
+        required = ["efi=qcom_release_listeners", "hung_task.panic_delay=40"]
+        self.assertEqual(env["REQUIRED_OPTIONS"].split(), required)
+        for opt in required:
+            self.assertIn(opt, env["OPTIONS"].split())
+            # a new ESP's duo2.conf has it too (scripts/lib/esp-entries.sh)
+            self.assertIn(opt, text("scripts/lib/esp-entries.sh"))
 
     def test_the_fingerprint_package(self):
         fp = self.pkgs["openduo-fingerprint-surface-duo2"]

@@ -1,0 +1,104 @@
+From e6efb5e00b78377a5376ec459936ef1e025118b6 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 18 Dec 2026 08:34:00 +0100
+Subject: [PATCH 167/179] wifi: ath11k: keep the SRNG memory when a crash
+ recovery fails
+
+A crash recovery no longer frees and allocates the SRNG memory: it
+clears the shared pointer memory with ath11k_hal_srng_clear() and keeps
+the ring configuration, which ath11k_hal_srng_init() set up at probe and
+the remove path frees. The error path of ath11k_core_reconfigure_on_crash()
+still frees both with ath11k_hal_srng_deinit(), from the time the
+recovery allocated them again.
+
+After such a failure the next recovery sets the rings up from a freed
+(NULL) ring configuration, and until then every WMI command or frame
+that reaches ath11k_ce_send() reads its ring pointers from the freed
+DMA memory.
+
+Keep the SRNG memory, and set ATH11K_FLAG_CRASH_FLUSH again so that
+nothing is sent to the firmware until a recovery brings it back:
+WMI commands and frames then fail with -ESHUTDOWN at once, as during
+the recovery itself, instead of waiting for credits that never come.
+Set it where the start fails, before the error path stops the copy
+engines and frees the rings: the hw stays registered, so mac80211's
+callbacks can send through them meanwhile.
+
+Fixes: 32be3ca4cf78 ("wifi: ath11k: HAL SRNG: don't deinitialize and re-initialize again")
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/net/wireless/ath/ath11k/core.c | 30 ++++++++++++++++++++------
+ 1 file changed, 24 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
+index a15072b18950..5b8f2879497b 100644
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2242,6 +2242,17 @@ static void ath11k_core_mac_destroy_unregistered(struct ath11k_base *ab)
+ 	ath11k_mac_destroy(ab);
+ }
+ 
++/* A crash recovery that fails keeps the hw registered (see above), so
++ * mac80211's callbacks can still send WMI commands and frames. Make them
++ * fail at once, before the error path stops the copy engines and frees the
++ * rings they send through, and until a recovery brings the firmware back.
++ */
++static void ath11k_core_recovery_failed(struct ath11k_base *ab)
++{
++	if (test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags))
++		set_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);
++}
++
+ static int ath11k_core_start(struct ath11k_base *ab)
+ {
+ 	int ret;
+@@ -2346,6 +2357,7 @@ static int ath11k_core_start(struct ath11k_base *ab)
+ err_mac_destroy:
+ 	ath11k_core_mac_destroy_unregistered(ab);
+ err_hif_stop:
++	ath11k_core_recovery_failed(ab);
+ 	ath11k_hif_stop(ab);
+ err_wmi_detach:
+ 	ath11k_wmi_detach(ab);
+@@ -2413,12 +2425,14 @@ int ath11k_core_qmi_firmware_ready(struct ath11k_base *ab)
+ 	ret = ath11k_core_start(ab);
+ 	if (ret) {
+ 		ath11k_err(ab, "failed to start core: %d\n", ret);
++		ath11k_core_recovery_failed(ab);
+ 		goto err_dp_free;
+ 	}
+ 
+ 	ret = ath11k_core_pdev_create(ab);
+ 	if (ret) {
+ 		ath11k_err(ab, "failed to create pdev core: %d\n", ret);
++		ath11k_core_recovery_failed(ab);
+ 		goto err_core_stop;
+ 	}
+ 	ath11k_hif_irq_enable(ab);
+@@ -2460,16 +2474,20 @@ static int ath11k_core_reconfigure_on_crash(struct ath11k_base *ab)
+ 	clear_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);
+ 
+ 	ret = ath11k_core_qmi_firmware_ready(ab);
+-	if (ret)
+-		goto err_hal_srng_deinit;
++	if (ret) {
++		/* The SRNG memory stays: the next recovery clears it for the
++		 * firmware again (ath11k_hal_srng_clear()), the remove path
++		 * frees it. Nothing is sent to the firmware until a recovery
++		 * brings it back (set where the start failed, and here for
++		 * the failures before it).
++		 */
++		set_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);
++		return ret;
++	}
+ 
+ 	clear_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags);
+ 
+ 	return 0;
+-
+-err_hal_srng_deinit:
+-	ath11k_hal_srng_deinit(ab);
+-	return ret;
+ }
+ 
+ void ath11k_core_halt(struct ath11k *ar)

@@ -1,0 +1,88 @@
+From 59a45e6ea97245c9561a30192d07c467cec73c07 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Mon, 21 Dec 2026 08:50:45 +0100
+Subject: [PATCH 178/179] wifi: ath11k: don't suspend a device whose firmware
+ is down
+
+After a crash recovery fails, the hw stays registered and pdev->ar stays
+set (the recovery keeps them), and mac80211 leaves the radio in
+ATH11K_STATE_OFF. ath11k_core_continue_suspend_resume() then lets the
+next system suspend through, and ath11k_core_suspend() reaps the monitor
+status rings (ath11k_dp_rx_pktlog_stop()) that the failed recovery has
+already freed: ath11k_core_reconfigure_on_crash() freed the pdev rings
+and cleared the SRNG list, and nothing set them up again. The reap reads
+a NULL ring pointer in ath11k_hal_srng_access_begin(), inside a PCI async
+suspend worker with user space frozen, so dpm_suspend() waits for good
+and the system hangs.
+
+A failed recovery leaves ATH11K_FLAG_CRASH_FLUSH set. Skip the suspend
+while it is set, as for a radio mac80211 still runs, and remember that it
+was skipped so that suspend_late, resume_early and resume skip the device
+too: the device stays as the failed recovery left it until a recovery
+brings the firmware back. Before the recovery kept the hw, pdev->ar was
+NULL after such a failure, and the suspend was skipped the same way.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/net/wireless/ath/ath11k/core.c | 21 +++++++++++++++++++++
+ drivers/net/wireless/ath/ath11k/core.h |  1 +
+ 2 files changed, 22 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
+index 5b8f2879497b..acfb0495627c 100644
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -1244,6 +1244,12 @@ static int ath11k_core_continue_suspend_resume(struct ath11k_base *ab)
+ 	if (!ar || ar->state != ATH11K_STATE_OFF)
+ 		return 0;
+ 
++	/* ath11k_core_suspend() left the device as it was: nothing to do
++	 * until ath11k_core_resume().
++	 */
++	if (test_bit(ATH11K_FLAG_SUSPEND_SKIPPED, &ab->dev_flags))
++		return 0;
++
+ 	return 1;
+ }
+ 
+@@ -1349,6 +1355,18 @@ int ath11k_core_suspend(struct ath11k_base *ab)
+ 	if (ret <= 0)
+ 		return ret;
+ 
++	/* The firmware is down: a crash recovery failed, or has not run yet.
++	 * A failed one has freed the datapath rings that the suspend paths
++	 * below reap, and the hw stays registered, so the pdev is still
++	 * there to suspend. Leave the device as it is; the resume callbacks
++	 * then skip it too.
++	 */
++	if (test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags)) {
++		ath11k_warn(ab, "firmware is down, not suspending the device\n");
++		set_bit(ATH11K_FLAG_SUSPEND_SKIPPED, &ab->dev_flags);
++		return 0;
++	}
++
+ 	if (ab->actual_pm_policy == ATH11K_PM_WOW)
+ 		return ath11k_core_suspend_wow(ab);
+ 
+@@ -1464,6 +1482,9 @@ int ath11k_core_resume(struct ath11k_base *ab)
+ {
+ 	int ret;
+ 
++	if (test_and_clear_bit(ATH11K_FLAG_SUSPEND_SKIPPED, &ab->dev_flags))
++		return 0;
++
+ 	ret = ath11k_core_continue_suspend_resume(ab);
+ 	if (ret <= 0)
+ 		return ret;
+diff --git a/drivers/net/wireless/ath/ath11k/core.h b/drivers/net/wireless/ath/ath11k/core.h
+index 3ef2a171e64d..e175e029f61c 100644
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -289,6 +289,7 @@ enum ath11k_dev_flags {
+ 	ATH11K_FLAG_DEVICE_INIT_DONE,
+ 	ATH11K_FLAG_MULTI_MSI_VECTORS,
+ 	ATH11K_FLAG_FTM_SEGMENTED,
++	ATH11K_FLAG_SUSPEND_SKIPPED,
+ };
+ 
+ enum ath11k_monitor_flags {

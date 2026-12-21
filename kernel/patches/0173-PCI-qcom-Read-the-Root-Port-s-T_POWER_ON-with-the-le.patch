@@ -1,0 +1,48 @@
+From aefb4e8cece422283005bdec0f6b7acc4bfbc396 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 20 Dec 2026 00:03:56 +0100
+Subject: [PATCH 173/179] PCI: qcom: Read the Root Port's T_POWER_ON with the
+ legacy binding too
+
+qcom_pcie_parse_port() reads the Root Port's "t-power-on-us", which
+qcom_pcie_configure_ports() programs into the port's L1 PM Substates
+capability, but only for a port described by the per-port binding. A
+Host Bridge whose PHY and PERST# are its own (the legacy binding, SM8350
+and older) fell back to qcom_pcie_parse_legacy_binding(), which ignored
+the property, so the port kept advertising its hardware's value.
+
+On SM8350 that value is 0 us, and so is the WCN6855's: ASPM then
+programs a T_POWER_ON of 0 into both ends of the link. With it the link
+logs bursts of receiver errors and bad TLPs, and the WLAN firmware
+crashes right after such bursts.
+
+Read the property from the first Root Port child node with the legacy
+binding as well.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/pci/controller/dwc/pcie-qcom.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+index 28dfdbdcb5d1..d50404a8995d 100644
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -2142,6 +2142,17 @@ static int qcom_pcie_parse_legacy_binding(struct qcom_pcie *pcie)
+ 	INIT_LIST_HEAD(&perst->list);
+ 	list_add_tail(&perst->list, &port->perst);
+ 
++	/*
++	 * The Root Port node may still describe the port's L1.2 exit timing
++	 * when its PHY and PERST# are the Host Bridge's.
++	 */
++	for_each_available_child_of_node_scoped(dev->of_node, of_port) {
++		if (!of_node_is_type(of_port, "pci"))
++			continue;
++		of_property_read_u32(of_port, "t-power-on-us", &port->l1ss_t_power_on);
++		break;
++	}
++
+ 	return 0;
+ }
+ 

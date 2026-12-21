@@ -1,0 +1,142 @@
+From 734c49c2965b088580ba230ed8864a06ec6e1987 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 18 Dec 2026 08:34:58 +0100
+Subject: [PATCH 170/170] wifi: ath11k: reset the chip again when a crash
+ recovery fails
+
+When the firmware does not come back from a reset (MHI power up fails,
+or the core does not start on it), ath11k_core_reset() and
+ath11k_core_restart() log it and stop: the device stays down until the
+driver is probed again, and the reset counts as running forever. The
+next reset then waits ATH11K_RESET_TIMEOUT_HZ for it and counts it as a
+failure, every time.
+
+On a WCN6855 the firmware crashed a second time while it was being
+restarted after a crash; the restart failed (no WMI unified ready
+event), and the reset queued by the second crash then failed to load
+the firmware over BHI. Nothing tried again.
+
+End a failed reset where it fails, count it, and power the chip down
+and up again, up to ATH11K_RESET_MAX_FAIL_COUNT_FIRST times in a row.
+When a reset then brings the firmware back but no radio was up (mac80211
+already shut the interfaces down when its restart failed), nothing
+calls ath11k_mac_op_reconfig_complete(): end the reset there instead.
+The radio starts again when an interface is brought up.
+
+ath11k_thermal_unregister() now forgets the cooling device it
+unregisters, as a failed restart skips the registration that would
+replace it and the next restart unregisters again.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/net/wireless/ath/ath11k/core.c    | 67 ++++++++++++++++++++++-
+ drivers/net/wireless/ath/ath11k/thermal.c |  1 +
+ 2 files changed, 66 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
+index 55e653328efb..73ff2af2c911 100644
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2619,6 +2619,63 @@ static void ath11k_core_post_reconfigure_recovery(struct ath11k_base *ab)
+ 	complete(&ab->driver_recovery);
+ }
+ 
++/* A reset whose firmware did not come back (no MHI power up, or the core
++ * did not start on it) is over: power the chip down and up again, a few
++ * times in a row at most. When that does not help either, the device
++ * stays down until the driver is probed again; mac80211 has already shut
++ * the interfaces down when its restart failed.
++ */
++static void ath11k_core_reset_failed(struct ath11k_base *ab)
++{
++	int fails;
++
++	if (ab->is_reset)
++		atomic_dec(&ab->reset_count);
++
++	fails = atomic_inc_return(&ab->fail_cont_count);
++	ab->reset_fail_timeout = jiffies + ATH11K_RESET_FAIL_TIMEOUT_HZ;
++
++	if (fails >= ATH11K_RESET_MAX_FAIL_COUNT_FIRST) {
++		ath11k_err(ab, "recovery failed %d times in a row, giving up\n",
++			   fails);
++		return;
++	}
++
++	ath11k_warn(ab, "recovery failed, resetting again\n");
++	queue_work(ab->workqueue_aux, &ab->reset_work);
++}
++
++/* mac80211 ends a reset in ath11k_mac_op_reconfig_complete() when it
++ * restarts a radio that was up. With no radio up (mac80211 already gave
++ * up on its restart after an earlier failure), nothing restarts: end the
++ * reset here, or the next one waits for it and counts it as failed.
++ */
++static void ath11k_core_reset_done_idle(struct ath11k_base *ab)
++{
++	struct ath11k *ar;
++	bool restarting;
++	int i;
++
++	for (i = 0; i < ab->num_radios; i++) {
++		ar = ab->pdevs[i].ar;
++		if (!ar)
++			continue;
++
++		mutex_lock(&ar->conf_mutex);
++		restarting = ar->state == ATH11K_STATE_RESTARTING ||
++			     ar->state == ATH11K_STATE_RESTARTED;
++		mutex_unlock(&ar->conf_mutex);
++		if (restarting)
++			return;
++	}
++
++	ath11k_warn(ab, "firmware back with no radio up\n");
++	atomic_dec(&ab->reset_count);
++	atomic_set(&ab->fail_cont_count, 0);
++	ab->is_reset = false;
++	complete(&ab->reset_complete);
++}
++
+ static void ath11k_core_restart(struct work_struct *work)
+ {
+ 	struct ath11k_base *ab = container_of(work, struct ath11k_base, restart_work);
+@@ -2627,11 +2684,14 @@ static void ath11k_core_restart(struct work_struct *work)
+ 	ret = ath11k_core_reconfigure_on_crash(ab);
+ 	if (ret) {
+ 		ath11k_err(ab, "failed to reconfigure driver on crash recovery\n");
++		ath11k_core_reset_failed(ab);
+ 		return;
+ 	}
+ 
+-	if (ab->is_reset)
++	if (ab->is_reset) {
+ 		complete_all(&ab->reconfigure_complete);
++		ath11k_core_reset_done_idle(ab);
++	}
+ 
+ 	if (!ab->is_reset)
+ 		ath11k_core_post_reconfigure_recovery(ab);
+@@ -2708,7 +2768,10 @@ static void ath11k_core_reset(struct work_struct *work)
+ 	ath11k_hif_ce_irq_disable(ab);
+ 
+ 	ath11k_hif_power_down(ab, false);
+-	ath11k_hif_power_up(ab);
++	if (ath11k_hif_power_up(ab)) {
++		ath11k_core_reset_failed(ab);
++		return;
++	}
+ 
+ 	ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset started\n");
+ }
+diff --git a/drivers/net/wireless/ath/ath11k/thermal.c b/drivers/net/wireless/ath/ath11k/thermal.c
+index 67246b5ca5bf..10b2ab73437f 100644
+--- a/drivers/net/wireless/ath/ath11k/thermal.c
++++ b/drivers/net/wireless/ath/ath11k/thermal.c
+@@ -226,5 +226,6 @@ void ath11k_thermal_unregister(struct ath11k_base *ab)
+ 
+ 		sysfs_remove_link(&ar->hw->wiphy->dev.kobj, "cooling_device");
+ 		thermal_cooling_device_unregister(ar->thermal.cdev);
++		ar->thermal.cdev = NULL;
+ 	}
+ }

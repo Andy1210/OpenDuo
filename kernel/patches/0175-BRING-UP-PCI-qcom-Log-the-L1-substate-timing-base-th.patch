@@ -1,0 +1,58 @@
+From 6de32cb7619321a0951cd9b3a12871b194329dd8 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 20 Dec 2026 01:12:51 +0100
+Subject: [PATCH 175/179] BRING-UP: PCI: qcom: Log the L1 substate timing base
+ the vendor driver sets
+
+The vendor driver (pci-msm) writes the controller's AUX_CLK_FREQ (DBI
+0xb40, the aux clock in MHz that the L1 substate timers count in: 20 on
+SM8350, from qcom,aux-clk-freq) and leaves AMBA_ERROR_RESPONSE_DEFAULT
+(0x8d0, how a failed non-posted request answers the CPU) at its default;
+mainline writes neither. Log both as the hardware left them, with the aux
+clock's rate, to see whether the L1.2 timings are counted right.
+Diagnostic only: reads, no writes; a debug message, as a resume may
+initialize the host again.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/pci/controller/dwc/pcie-qcom.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+index d50404a8995d..a2e9463f91fe 100644
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -1103,10 +1103,33 @@ static int qcom_pcie_init_2_7_0(struct qcom_pcie *pcie)
+ 	return ret;
+ }
+ 
++/*
++ * BRING-UP: the DBI registers the vendor driver programs and mainline does
++ * not (the aux clock frequency the L1 substate timers count in, in MHz, and
++ * how a failed non-posted request answers the CPU), as the hardware left
++ * them, beside the aux clock's rate.
++ */
++static void qcom_pcie_log_l1ss_timing(struct qcom_pcie *pcie)
++{
++	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
++	struct dw_pcie *pci = pcie->pci;
++	unsigned long rate = 0;
++	int i;
++
++	for (i = 0; i < res->num_clks; i++)
++		if (res->clks[i].id && !strcmp(res->clks[i].id, "aux"))
++			rate = clk_get_rate(res->clks[i].clk);
++
++	dev_dbg(pci->dev, "AUX_CLK_FREQ 0x%08x (aux clock %lu Hz), AMBA_ERROR_RESPONSE_DEFAULT 0x%08x\n",
++		dw_pcie_readl_dbi(pci, 0xb40), rate, dw_pcie_readl_dbi(pci, 0x8d0));
++}
++
+ static int qcom_pcie_post_init_2_7_0(struct qcom_pcie *pcie)
+ {
+ 	const struct qcom_pcie_cfg *pcie_cfg = pcie->cfg;
+ 
++	qcom_pcie_log_l1ss_timing(pcie);
++
+ 	if (pcie_cfg->override_no_snoop)
+ 		writel(WR_NO_SNOOP_OVERRIDE_EN | RD_NO_SNOOP_OVERRIDE_EN,
+ 				pcie->parf + PARF_NO_SNOOP_OVERRIDE);

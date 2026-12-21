@@ -1,0 +1,110 @@
+From bd317c6b35bac1230ecd1370db6a3ca3cce67887 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 18 Dec 2026 08:29:57 +0100
+Subject: [PATCH 166/179] wifi: ath11k: keep the registered hw when the core
+ fails to start in a recovery
+
+In a crash recovery ath11k_mac_allocate() returns early and keeps the hw
+devices registered with mac80211: their interfaces stay up and mac80211
+restarts them once the firmware is back. When ath11k_core_start() then
+fails after that point (no WMI unified ready event, no REO setup, no WMI
+init), its error path calls ath11k_mac_destroy() and ieee80211_free_hw()
+frees the hw that mac80211 still has registered, with its local data
+and station table. ath11k_core_qmi_firmware_ready() does the same when
+ath11k_core_pdev_create() fails.
+
+On a WCN6855 the firmware crashed again while it was being restarted
+after a crash, the core did not get the unified ready event, and the
+restart work mac80211 had queued ran on the freed hw:
+
+  ath11k_pci 0000:01:00.0: failed to receive wmi unified ready event: -110
+  ath11k_pci 0000:01:00.0: failed to start core: -110
+  ath11k_pci 0000:01:00.0: failed to reconfigure driver on crash recovery
+  WARNING: net/mac80211/util.c:1959 at ieee80211_reconfig+0xa94/0x12d8
+  Unable to handle kernel paging request at virtual address ffff00078060e788
+  pc : sta_info_hash_lookup+0x54/0xe0 [mac80211]
+  Call trace:
+   sta_info_hash_lookup+0x54/0xe0 [mac80211] (P)
+   sta_info_get+0x30/0x90 [mac80211]
+   ieee80211_set_disassoc+0x60/0x6f8 [mac80211]
+   ieee80211_mgd_deauth+0x140/0x4b4 [mac80211]
+   ...
+   cfg80211_shutdown_all_interfaces+0x4c/0x134 [cfg80211]
+   ieee80211_restart_work+0x134/0x16c [mac80211]
+
+The worker died holding the RTNL and the wiphy lock, and the system
+wedged until the hung task detector reset it.
+
+Free the hw devices on these error paths only before they were ever
+registered, as ath11k_mac_allocate() allocates them only then. A failed
+recovery now leaves the interfaces down, as mac80211 does when a restart
+fails, and the system running.
+
+For the same reason, unregister them on the error path of
+ath11k_core_pdev_create() only when it registered them: in a recovery
+ath11k_mac_register() returns early and leaves them registered, and the
+hw kept here would be unregistered a second time on removal (reachable
+where spectral scan or CFR set-up can fail).
+
+Fixes: 0366f42640a4 ("ath11k: Move mac80211 hw allocation before wmi_init command")
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/net/wireless/ath/ath11k/core.c | 24 +++++++++++++++++++++---
+ 1 file changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
+index 4fcda18e3322..a15072b18950 100644
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2168,7 +2168,11 @@ static int ath11k_core_pdev_create(struct ath11k_base *ab)
+ err_thermal_unregister:
+ 	ath11k_thermal_unregister(ab);
+ err_mac_unregister:
+-	ath11k_mac_unregister(ab);
++	/* In a recovery ath11k_mac_register() returned early: the hw stays
++	 * registered, as ath11k_core_mac_destroy_unregistered() keeps it.
++	 */
++	if (!test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags))
++		ath11k_mac_unregister(ab);
+ err_dp_pdev_free:
+ 	ath11k_dp_pdev_free(ab);
+ err_pdev_debug:
+@@ -2224,6 +2228,20 @@ static void ath11k_core_pdev_destroy(struct ath11k_base *ab)
+ 	ath11k_debugfs_pdev_destroy(ab);
+ }
+ 
++/* In a crash recovery ath11k_mac_allocate() keeps the hw devices that are
++ * registered with mac80211 (their interfaces are still up, waiting for the
++ * restart). If the core then fails to start, they must stay: freeing them
++ * here frees mac80211's local data under its feet, and the restart work it
++ * runs next uses it after the free.
++ */
++static void ath11k_core_mac_destroy_unregistered(struct ath11k_base *ab)
++{
++	if (test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags))
++		return;
++
++	ath11k_mac_destroy(ab);
++}
++
+ static int ath11k_core_start(struct ath11k_base *ab)
+ {
+ 	int ret;
+@@ -2326,7 +2344,7 @@ static int ath11k_core_start(struct ath11k_base *ab)
+ err_reo_cleanup:
+ 	ath11k_dp_pdev_reo_cleanup(ab);
+ err_mac_destroy:
+-	ath11k_mac_destroy(ab);
++	ath11k_core_mac_destroy_unregistered(ab);
+ err_hif_stop:
+ 	ath11k_hif_stop(ab);
+ err_wmi_detach:
+@@ -2410,7 +2428,7 @@ int ath11k_core_qmi_firmware_ready(struct ath11k_base *ab)
+ 
+ err_core_stop:
+ 	ath11k_core_stop(ab);
+-	ath11k_mac_destroy(ab);
++	ath11k_core_mac_destroy_unregistered(ab);
+ err_dp_free:
+ 	ath11k_dp_free(ab);
+ 	mutex_unlock(&ab->core_lock);

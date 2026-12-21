@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# Why did the phone last reset? A read-only dump of the PMK8350's power-on and
+# reset history (the PBS log in SDAM 5, 0x7400) on the running phone, decoded:
+# the reset trigger (PS_HOLD, the power key held down, the PMIC watchdog, ...),
+# warm or hard reset, and fault reasons (UVLO, overtemperature, ...). The FIFO
+# holds the last 29 events, about the last two or three power-on cycles.
+#
+#   scripts/duo2-pon-log
+#
+# For kernels without the qcom-pmic-pon-log driver (kernel patch 0169), which
+# prints the same at boot. Reads the PMIC through the regmap debugfs file of
+# SID 0 (root), never writes; also prints the PON_PBS (0x800) and PON_HLOS
+# (0x1300) registers and SDAM 2's reboot-reason byte.
+set -eu
+. "$(dirname "$0")/lib/remote.sh"
+
+duo2_ssh "sudo python3 -I -" <<'PY'
+import os
+import sys
+
+BASE = "/sys/kernel/debug/regmap"
+
+
+def find_dir():
+    for name in sorted(os.listdir(BASE)):
+        if name in ("0-00", "0-0") or name.endswith("pmic@0") or name == "spmi0-00":
+            return os.path.join(BASE, name)
+    return None
+
+
+def read_regs(d, start, count):
+    path = os.path.join(d, "registers")
+    with open(path, "rb", buffering=0) as f:
+        width = 9  # "rrrr: vv\n": max_register 0xffff, 8-bit values
+        f.seek(0x100 * width)  # REVID, always present
+        probe = f.read(width).decode()
+        if not probe.startswith("0100: "):
+            raise SystemExit("unexpected regmap line format: %r" % probe)
+        f.seek(start * width)
+        data = f.read(count * width).decode()
+    out = {}
+    for line in data.splitlines():
+        a, _, v = line.partition(":")
+        v = v.strip()
+        out[int(a, 16)] = None if "X" in v else int(v, 16)
+    return out
+
+
+PON_TRIG = {0x0084: "PS_HOLD", 0x0085: "HARD_RESET", 0x0086: "RESIN_N", 0x0087: "KPDPWR_N",
+            0x0621: "RTC_ALARM", 0x0640: "SMPL", 0x18C0: "PMIC_SID1_GPIO5", 0x31C2: "USB_CHARGER"}
+RST_TRIG = {0x0080: "KPDPWR_N_S2", 0x0081: "RESIN_N_S2", 0x0082: "KPDPWR_N_AND_RESIN_N_S2",
+            0x0083: "PMIC_WATCHDOG_S2", 0x0084: "PS_HOLD", 0x0085: "SW_RESET",
+            0x0086: "RESIN_N_DEBOUNCE", 0x0087: "KPDPWR_N_DEBOUNCE", 0x21E3: "PMIC_SID2_BCL_ALARM",
+            0x31F5: "PMIC_SID3_BCL_ALARM", 0x11D0: "PMIC_SID1_OCP", 0x21D0: "PMIC_SID2_OCP",
+            0x41D0: "PMIC_SID4_OCP", 0x51D0: "PMIC_SID5_OCP"}
+STATE = ["FAULT", "PON", "POFF", "ON", "RESET", "OFF", "FAULT", "WARM_RESET"]
+F1 = ["GP_FAULT0", "GP_FAULT1", "GP_FAULT2", "GP_FAULT3", "MBG_FAULT", "OVLO", "UVLO", "AVDD_RB"]
+F2 = ["?0", "?1", "?2", "FAULT_N", "FAULT_WATCHDOG", "PBS_NACK", "RESTART_PON", "OVERTEMP_STAGE3"]
+F3 = ["GP_FAULT%d" % i for i in range(4, 12)]
+S3 = ["?0", "?1", "?2", "?3", "FAULT_N", "FAULT_WATCHDOG", "PBS_NACK", "KPDPWR_AND/OR_RESIN"]
+PBL = ["?0", "?1", "?2", "?3", "?4", "?5", "XVDD", "DVDD"]
+RTYPE = {1: "WARM_RESET", 4: "SHUTDOWN", 7: "HARD_RESET"}
+
+
+def bits(v, names):
+    return ",".join(n for i, n in enumerate(names) if v & (1 << i)) or "None"
+
+
+def decode(state, ev, d1, d0):
+    data = d1 << 8 | d0
+    st = STATE[state] if state < 8 else "?%#x" % state
+    if ev == 0x01:
+        s = "PON trigger: " + PON_TRIG.get(data, "SID=%#x PID=%#04x IRQ=%d" % (d1 >> 4, (data >> 4) & 0xFF, d0 & 7))
+    elif ev == 0x02:
+        s = "OTP copy complete"
+    elif ev == 0x03:
+        s = "trim complete"
+    elif ev == 0x04:
+        s = "XVLO check complete"
+    elif ev == 0x05:
+        s = "PMICs detected: SID mask %#06x" % data
+    elif ev == 0x06:
+        s = "RESET trigger: " + RST_TRIG.get(data, "SID=%#x PID=%#04x IRQ=%d" % (d1 >> 4, (data >> 4) & 0xFF, d0 & 7))
+    elif ev == 0x07:
+        s = "reset type: " + RTYPE.get(d0, "?%d" % d0)
+    elif ev == 0x08:
+        s = "warm reset count: %d" % data
+    elif ev == 0x09:
+        s = "FAULT_REASON1=%s FAULT_REASON2=%s" % (bits(d0, F1), bits(d1, F2))
+    elif ev == 0x0A:
+        s = "FAULT_REASON3=%s" % bits(d0, F3)
+    elif ev == 0x0B:
+        s = "PBS PC at fault: %#06x" % data
+    elif ev == 0x0C:
+        s = "fundamental reset: PON_PBL_STATUS=%s S3_RESET_REASON=%s" % (bits(d1, PBL), bits(d0, S3))
+    elif ev == 0x0D:
+        s = "begin PON sequence"
+    elif ev == 0x0E:
+        s = "PON successful"
+    elif ev == 0x0F:
+        s = "waiting on PS_HOLD"
+    elif 0x10 <= ev <= 0x14:
+        s = "PMIC SID%d fault: FAULT_REASON1=%s FAULT_REASON2=%s" % (ev - 0x0F, bits(d0, F1), bits(d1, F2))
+    elif ev == 0x15:
+        s = "VREG check: %sVREG_FAULT" % ("" if data else "no ")
+    else:
+        s = "unknown event %#04x data %#06x" % (ev, data)
+    return "%-10s %s" % (st, s)
+
+
+def main():
+    d = find_dir()
+    if not d:
+        print("no regmap debugfs dir for SID 0:", os.listdir(BASE))
+        return 1
+    print("regmap:", d)
+    sdam = read_regs(d, 0x7440, 0x80)
+    raw = " ".join("XX" if sdam[a] is None else "%02x" % sdam[a] for a in range(0x7440, 0x74C0))
+    print("SDAM5 0x40..0xBF:", raw)
+    push = sdam[0x7446]
+    if push is None:
+        print("the push pointer (SDAM5 0x46) is unreadable: no PON log")
+    start, end = 0x4B, 0xBF
+    size = end - start + 1
+    n = size // 4 if push is not None else 0
+    a0 = (push or 0) - n * 4
+    if a0 < start:
+        a0 += size
+    if push is not None:
+        print("push ptr %#x, %d entries, oldest first:" % (push, n))
+    for i in range(n):
+        a = a0 + i * 4
+        if a > end:
+            a -= size
+        e = []
+        for k in range(4):
+            x = a + k
+            if x > end:
+                x -= size
+            e.append(sdam[0x7400 + x])
+        if e == [0, 0, 0, 0]:
+            continue
+        if None in e:
+            hexes = " ".join("XX" if v is None else "%02x" % v for v in e)
+            print("  [%#04x] %s  (unreadable)" % (a, hexes))
+            continue
+        print("  [%#04x] %02x %02x %02x %02x  %s" % (a, e[0], e[1], e[2], e[3], decode(*e)))
+    rr = read_regs(d, 0x7148, 1)[0x7148]
+    if rr is None:
+        print("SDAM2 0x48 (reboot reason byte): unreadable")
+    else:
+        print("SDAM2 0x48 (reboot reason byte): %#04x -> reason %d" % (rr, rr >> 1))
+    for base, name in ((0x800, "PON_PBS"), (0x1300, "PON_HLOS")):
+        regs = read_regs(d, base, 0x100)
+        print("%s %#06x:" % (name, base))
+        for row in range(0, 0x100, 16):
+            vals = [regs[base + row + k] for k in range(16)]
+            if all(v in (0, None) for v in vals):
+                continue
+            print("  %02x: %s" % (row, " ".join("XX" if v is None else "%02x" % v for v in vals)))
+    return 0
+
+
+sys.exit(main())
+PY

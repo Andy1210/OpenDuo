@@ -1,0 +1,98 @@
+From 3fb129e83d8fe716c31c9bfcbdec6aa6b3c74aaf Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 18 Dec 2026 09:29:06 +0100
+Subject: [PATCH 169/170] wifi: ath11k: don't disable the CE and DP interrupts
+ twice
+
+disable_irq_nosync() nests, and the CE and DP (ext) interrupts of a PCI
+device are disabled more often than they are enabled when a crash
+recovery fails: the failed core start stops the HIF (CE interrupts
+disabled), then the next reset disables the CE and DP interrupts again
+before it powers the chip up, and its successful start enables each of
+them once. The CE interrupts then stay disabled, the HTC control
+messages go unanswered, and every later recovery fails the same way:
+
+  ath11k_pci 0000:01:00.0: failed to receive control response completion, polling..
+  ath11k_pci 0000:01:00.0: Service connect timeout
+  ath11k_pci 0000:01:00.0: failed to connect to HTT: -110
+  ath11k_pci 0000:01:00.0: failed to start core: -110
+
+Follow ATH11K_FLAG_CE_IRQ_ENABLED and ATH11K_FLAG_EXT_IRQ_ENABLED: disable
+the interrupts only when they are enabled, and enable them only when
+they are disabled, so that one enable always undoes the disables before
+it.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/net/wireless/ath/ath11k/pcic.c | 22 +++++++++++++++++-----
+ 1 file changed, 17 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath11k/pcic.c b/drivers/net/wireless/ath/ath11k/pcic.c
+index 8e73312ed435..051a4e321873 100644
+--- a/drivers/net/wireless/ath/ath11k/pcic.c
++++ b/drivers/net/wireless/ath/ath11k/pcic.c
+@@ -390,7 +390,9 @@ static void ath11k_pcic_ce_irqs_disable(struct ath11k_base *ab)
+ {
+ 	int i;
+ 
+-	clear_bit(ATH11K_FLAG_CE_IRQ_ENABLED, &ab->dev_flags);
++	/* disable_irq_nosync() nests: disable only what is enabled */
++	if (!test_and_clear_bit(ATH11K_FLAG_CE_IRQ_ENABLED, &ab->dev_flags))
++		return;
+ 
+ 	for (i = 0; i < ab->hw_params.ce_count; i++) {
+ 		if (ath11k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)
+@@ -459,14 +461,17 @@ static void ath11k_pcic_ext_grp_disable(struct ath11k_ext_irq_grp *irq_grp)
+ 
+ static void __ath11k_pcic_ext_irq_disable(struct ath11k_base *ab)
+ {
++	bool enabled;
+ 	int i;
+ 
+-	clear_bit(ATH11K_FLAG_EXT_IRQ_ENABLED, &ab->dev_flags);
++	/* disable_irq_nosync() nests: disable only what is enabled */
++	enabled = test_and_clear_bit(ATH11K_FLAG_EXT_IRQ_ENABLED, &ab->dev_flags);
+ 
+ 	for (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
+ 		struct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];
+ 
+-		ath11k_pcic_ext_grp_disable(irq_grp);
++		if (enabled)
++			ath11k_pcic_ext_grp_disable(irq_grp);
+ 
+ 		if (irq_grp->napi_enabled) {
+ 			napi_synchronize(&irq_grp->napi);
+@@ -493,8 +498,12 @@ static void ath11k_pcic_ext_grp_enable(struct ath11k_ext_irq_grp *irq_grp)
+ 
+ void ath11k_pcic_ext_irq_enable(struct ath11k_base *ab)
+ {
++	bool enabled;
+ 	int i;
+ 
++	/* enable_irq() balances one disable: enable only what is disabled */
++	enabled = test_bit(ATH11K_FLAG_EXT_IRQ_ENABLED, &ab->dev_flags);
++
+ 	for (i = 0; i < ATH11K_EXT_IRQ_GRP_NUM_MAX; i++) {
+ 		struct ath11k_ext_irq_grp *irq_grp = &ab->ext_irq_grp[i];
+ 
+@@ -502,7 +511,8 @@ void ath11k_pcic_ext_irq_enable(struct ath11k_base *ab)
+ 			napi_enable(&irq_grp->napi);
+ 			irq_grp->napi_enabled = true;
+ 		}
+-		ath11k_pcic_ext_grp_enable(irq_grp);
++		if (!enabled)
++			ath11k_pcic_ext_grp_enable(irq_grp);
+ 	}
+ 
+ 	set_bit(ATH11K_FLAG_EXT_IRQ_ENABLED, &ab->dev_flags);
+@@ -730,7 +740,9 @@ void ath11k_pcic_ce_irqs_enable(struct ath11k_base *ab)
+ {
+ 	int i;
+ 
+-	set_bit(ATH11K_FLAG_CE_IRQ_ENABLED, &ab->dev_flags);
++	/* enable_irq() balances one disable: enable only what is disabled */
++	if (test_and_set_bit(ATH11K_FLAG_CE_IRQ_ENABLED, &ab->dev_flags))
++		return;
+ 
+ 	for (i = 0; i < ab->hw_params.ce_count; i++) {
+ 		if (ath11k_ce_get_attr_flags(ab, i) & CE_ATTR_DIS_INTR)

@@ -39,13 +39,14 @@ KERNEL_DEFAULTS = (
     'INITRD="/duo2/initrd-boot.img"\n'
     'OPTIONS="fw_devlink.sync_state=timeout mem_sleep_default=s2idle panic=30 console=tty0 quiet '
     "duo2.boot=root rw fw_devlink=permissive arm-smmu.disable_bypass=0 printk.devkmsg=on "
-    "hung_task_panic=1 softlockup_panic=1 nmi_watchdog=panic fbcon=map:1 vt.global_cursor_default=0 "
-    'efi=qcom_release_listeners"\n'
+    "hung_task_panic=1 hung_task.panic_delay=40 softlockup_panic=1 nmi_watchdog=panic fbcon=map:1 "
+    'vt.global_cursor_default=0 efi=qcom_release_listeners"\n'
     "# Options this kernel needs that an older boot.conf or duo2.conf lacks: duo2-boot\n"
     "# adds them to the entry whatever the options came from. efi=qcom_release_listeners:\n"
     "# the UEFI hands TrustZone's listeners over (the fingerprint reader's gatekeeper\n"
-    "# and RPMB; an older kernel ignores the flag).\n"
-    'REQUIRED_OPTIONS="efi=qcom_release_listeners"\n'
+    "# and RPMB; an older kernel ignores the flag). hung_task.panic_delay=40: a hung\n"
+    "# task's report reaches the journal on disk before the panic's cold reset.\n"
+    'REQUIRED_OPTIONS="efi=qcom_release_listeners hung_task.panic_delay=40"\n'
 )
 # A Depends / Recommends entry: a package name, optionally with one version
 # relation, "name (>= 1:1.94.9-1+duo2.3)".

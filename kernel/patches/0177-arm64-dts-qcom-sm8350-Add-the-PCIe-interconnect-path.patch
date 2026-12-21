@@ -1,0 +1,60 @@
+From c86f8b70ea9bf7f837c3615203c10c0d7165988f Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 20 Dec 2026 12:46:00 +0100
+Subject: [PATCH 177/179] arm64: dts: qcom: sm8350: Add the PCIe interconnect
+ paths
+
+Neither PCIe host bridge names its interconnect paths, so pcie-qcom
+casts no vote: the PCIe master ports (BCMs SN5 / SN6), the PCIe to
+memory NoC link (SN14) and the PCIe share of DDR stay at zero in every
+RPMh set, the sleep set included. Whenever the application processors
+enter their cluster sleep state, which they do between interrupts on an
+idle system, nothing keeps the path an endpoint's DMA takes to DDR
+awake. The vendor kernel votes it (500 / 800 kBps from the moment it
+powers the controller, more from the WLAN driver) for as long as the
+link is up.
+
+On a Surface Duo 2 the WCN6855 on pcie0 reports completion timeouts for
+its own DMA reads under WLAN load, its firmware crashes right after
+them, and the secure side resets the SoC (PS_HOLD, warm reset, the
+kernel silent) every one to two hours of such load.
+
+Name both paths, as SM8450 does, so pcie-qcom votes the DDR path at
+the link's bandwidth and the CPU's configuration path, with the default
+(always) tag: in the sleep set too.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ arch/arm64/boot/dts/qcom/sm8350.dtsi | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8350.dtsi b/arch/arm64/boot/dts/qcom/sm8350.dtsi
+index 1c510ef38fb9..8cfa40dfc850 100644
+--- a/arch/arm64/boot/dts/qcom/sm8350.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8350.dtsi
+@@ -1610,6 +1610,12 @@ pcie0: pcie@1c00000 {
+ 				      "aggre1",
+ 				      "aggre0";
+ 
++			interconnects = <&aggre2_noc MASTER_PCIE_0 QCOM_ICC_TAG_ALWAYS
++					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>,
++					<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
++					 &config_noc SLAVE_PCIE_0 QCOM_ICC_TAG_ALWAYS>;
++			interconnect-names = "pcie-mem", "cpu-pcie";
++
+ 			iommu-map = <0x0   &apps_smmu 0x1c00 0x0 0x1>,
+ 				    <0x100 &apps_smmu 0x1c01 0x0 0x1>;
+ 
+@@ -1722,6 +1728,12 @@ pcie1: pcie@1c08000 {
+ 				      "ddrss_sf_tbu",
+ 				      "aggre1";
+ 
++			interconnects = <&aggre2_noc MASTER_PCIE_1 QCOM_ICC_TAG_ALWAYS
++					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>,
++					<&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
++					 &config_noc SLAVE_PCIE_1 QCOM_ICC_TAG_ALWAYS>;
++			interconnect-names = "pcie-mem", "cpu-pcie";
++
+ 			iommu-map = <0x0   &apps_smmu 0x1c80 0x0 0x1>,
+ 				    <0x100 &apps_smmu 0x1c81 0x0 0x1>;
+ 

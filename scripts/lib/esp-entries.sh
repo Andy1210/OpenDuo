@@ -36,7 +36,10 @@ SEAMLESS='fbcon=map:1 vt.global_cursor_default=0'
 # (REQUIRED_OPTIONS), so duo2-boot adds it to an older duo2.conf's options too.
 # Only for duo2.conf: the rescue shell needs no TrustZone service.
 TZ='efi=qcom_release_listeners'
-BR='rw fw_devlink=permissive arm-smmu.disable_bypass=0 printk.devkmsg=on hung_task_panic=1 softlockup_panic=1 nmi_watchdog=panic'
+# hung_task.panic_delay=40: a hung task's report reaches the journal on disk
+# before the panic's cold reset (kernel patch 0171; the kernel package names it
+# as required too).
+BR='rw fw_devlink=permissive arm-smmu.disable_bypass=0 printk.devkmsg=on hung_task_panic=1 hung_task.panic_delay=40 softlockup_panic=1 nmi_watchdog=panic'
 # Each entry has its own copy of the one initramfs (scripts/build-initrd.sh):
 # duo2-promote renews duo2.conf's, the rescue entry's stays as it is.
 ent duo2.conf "duo2-os ($KVER)" duo2 initrd-boot.img sm8350-microsoft-surface-duo2-bringup-j.dtb \
