@@ -1,0 +1,75 @@
+From 79c0ab88a1ce69f9a91c4ea0ca6a9e55f5849af3 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 00:40:54 -0500
+Subject: [PATCH 183/183] clk: do not disable a parent that could not be
+ enabled for a parent switch
+
+__clk_set_parent_before() enables the old and the new parent of a
+CLK_OPS_PARENT_ENABLE clock and ignores the result;
+__clk_set_parent_after() then disables both. When the enable failed, that
+disables a clock that was never enabled here: a warning if its count is
+zero, or one reference too few for its other users.
+
+On the Surface Duo 2 this fired twice per DSI PHY at every boot: the PHY
+registers its PLL, the orphaned pixel clock source (CLK_OPS_PARENT_ENABLE)
+is adopted, the PLL cannot lock before the PHY is set up ("DSI PLL(0) lock
+failed"), and "dsi0_phy_pll_out_dsiclk already disabled / unprepared"
+followed, tainting the kernel.
+
+Remember which parents could not be enabled and leave those alone.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/clk/clk.c | 24 ++++++++++++++++++++----
+ 1 file changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/clk/clk.c b/drivers/clk/clk.c
+index fef87167a60b..858ae71a42fb 100644
+--- a/drivers/clk/clk.c
++++ b/drivers/clk/clk.c
+@@ -134,6 +134,8 @@ struct clk_core {
+ 	unsigned long		flags;
+ 	bool			orphan;
+ 	bool			rpm_enabled;
++	/* Parents that __clk_set_parent_before() could not enable */
++	struct clk_core		*parent_enable_failed[2];
+ 	unsigned int		enable_count;
+ 	unsigned int		prepare_count;
+ 	unsigned int		protect_count;
+@@ -2189,8 +2191,16 @@ static struct clk_core *__clk_set_parent_before(struct clk_core *core,
+ 
+ 	/* enable old_parent & parent if CLK_OPS_PARENT_ENABLE is set */
+ 	if (core->flags & CLK_OPS_PARENT_ENABLE) {
+-		clk_core_prepare_enable(old_parent);
+-		clk_core_prepare_enable(parent);
++		/*
++		 * A parent may refuse (a PLL that cannot lock yet, when an
++		 * orphan is adopted at boot): remember it, so that
++		 * __clk_set_parent_after() does not disable what never was
++		 * enabled here.
++		 */
++		core->parent_enable_failed[0] =
++			clk_core_prepare_enable(old_parent) ? old_parent : NULL;
++		core->parent_enable_failed[1] =
++			clk_core_prepare_enable(parent) ? parent : NULL;
+ 	}
+ 
+ 	/* migrate prepare count if > 0 */
+@@ -2222,8 +2232,14 @@ static void __clk_set_parent_after(struct clk_core *core,
+ 
+ 	/* re-balance ref counting if CLK_OPS_PARENT_ENABLE is set */
+ 	if (core->flags & CLK_OPS_PARENT_ENABLE) {
+-		clk_core_disable_unprepare(parent);
+-		clk_core_disable_unprepare(old_parent);
++		if (parent != core->parent_enable_failed[0] &&
++		    parent != core->parent_enable_failed[1])
++			clk_core_disable_unprepare(parent);
++		if (old_parent != core->parent_enable_failed[0] &&
++		    old_parent != core->parent_enable_failed[1])
++			clk_core_disable_unprepare(old_parent);
++		core->parent_enable_failed[0] = NULL;
++		core->parent_enable_failed[1] = NULL;
+ 	}
+ }
+ 

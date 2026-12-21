@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 182 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 183 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -145,11 +145,20 @@ nvmem device up to the end of its memory: its offsets are the peripheral's
 64 bytes of a 128-byte SDAM. The offsets do not change: `0169` reads, and
 the reboot-mode cell writes, the same bytes as before.
 
+`0183` (2026-12-21, Bryson Faggart, pull request #12) keeps the clock core
+from disabling a parent it could not enable for a `CLK_OPS_PARENT_ENABLE`
+parent switch: at every boot the DSI PHYs' PLLs, which cannot lock before
+their PHY is set up, logged "already disabled / unprepared" warnings and
+tainted the kernel.
+
+`0180`-`0183` are kernel branch `duo2-contrib` (`duo2-stab-cand` + these
+four), built as `7.3.4-duo2-g79c0ab88a`.
+
 ## Classes
 
 | Class | Meaning | Patches |
 | --- | --- | --- |
-| 1 | Upstreamable driver, binding or DT change (as it is, or after the work in the notes) | 102 |
+| 1 | Upstreamable driver, binding or DT change (as it is, or after the work in the notes) | 103 |
 | 2 | `BRING-UP:` device-local workaround, diagnostic or vendor code; not for upstream as it is (every such subject starts with `BRING-UP:`) | 58 |
 | 3 | Backport or cherry-pick of someone else's posted or out-of-tree work | 22 |
 
@@ -450,3 +459,4 @@ What is left, and why:
 | 0180 | 2 | HID: spi-hid | Drop IRQF_ONESHOT from the hard-irq-only request | no | Microsoft's vendor HID-over-SPI driver: spi_hid_dev_irq() has no thread_fn, so the flag only tripped __setup_irq()'s WARN_ON_ONCE at every boot. Contributed (pull request #10) |
 | 0181 | 2 | HID: spi-hid | Drop an all-zero input header quietly | no | Microsoft's vendor HID-over-SPI driver: after every resume the interrupt latched in suspend read an all-zero header, logged as two errors and a bus error; now a debug line. A valid header is never all zero (its sync byte is 0x5a). Contributed (pull request #10) |
 | 0182 | 1 | nvmem: qcom-spmi-sdam | Make the whole memory reachable | first | the device took offsets within the peripheral (memory from 0x40) but was registered with the memory size only, so 0x80-0xbf of a 128-byte SDAM could not be read or written through the device file; the offsets stay the same, and in-kernel users (0169's nvmem_device_read(), the reboot-mode cell), which the size never limited, use the same bytes. Contributed (pull request #11) |
+| 0183 | 1 | clk | Do not disable a parent that could not be enabled for a parent switch | first | CLK_OPS_PARENT_ENABLE: a failed enable of the old or new parent was ignored and the parent disabled afterwards; at every boot "dsi0_phy_pll_out_dsiclk already disabled / unprepared" (twice per DSI PHY) and a tainted kernel. A failed clk_core_prepare_enable() holds nothing, so skipping its disable keeps the counts balanced. Contributed (pull request #12) |
