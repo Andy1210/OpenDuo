@@ -152,6 +152,8 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - Bug reports with personal identifiers masked.
 
 ### Fixed
+- The PMIC's small battery-backed memories (SDAM) can now be read and written
+  in full through their device files; the upper half was refused before.
 - Two touch-driver messages that looked like faults are gone: a kernel
   warning at every boot (an interrupt flag the touch driver does not need)
   and two errors after every wake from sleep (an empty first read, which is
