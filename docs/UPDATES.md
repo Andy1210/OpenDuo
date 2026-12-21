@@ -365,9 +365,33 @@ packaging/signing/new-key.sh out/signing    # a new key (once)
 `build-packages.sh` reads `OPENDUO_APT_URL` (the keyring package is only built
 with it), `OPENDUO_MAINTAINER` and the kernel's location (`KOUT`, `KSRC`, and
 `KROOT` for a worktree) from the environment or `local.env`, and refuses a tree
-with uncommitted changes (`ALLOW_DIRTY=1` builds `.dirty` versions). The built
-parts are taken as they are: `scripts/lib/stage-components.sh` names each one
-and the script that builds it.
+with uncommitted changes (`ALLOW_DIRTY=1` builds `.dirty` versions).
+
+**Built parts.** duo-wc, Nibfair, duo2-touchd, duo2-fingerprintd, the free
+half of the sensor stack, lpac and 81voltd are built by their own scripts
+(`scripts/lib/stage-components.sh` names each one). Each build script writes a
+record beside its output (`scripts/lib/built-from.sh`): the sha256 of the
+sources it was built from, the commit, whether those sources had uncommitted
+changes, and the sha256 of the output. Staging a package (or an image)
+recomputes it and refuses a part that is missing, has no record, was built
+from other sources than this tree's, or was replaced after its build, and
+says which script builds it again. The sources are compared by content, so a
+commit that does not touch them needs no rebuild. `ALLOW_STALE=1` takes such a
+part with a warning (and the touch package without duo2-touchd when there is
+none), for a test build only.
+
+**A release** (`OPENDUO_RELEASE=1`; `scripts/build-release.sh` sets it; set
+it by hand for packages meant for the public repository) is stricter: every
+package and the kernel (no `--no-kernel`, no `--only`, no `ALLOW_STALE`), every
+built part from committed sources, and a kernel build in `KOUT` whose release
+string names the commit its tree (`KSRC`) is at, not `-dirty`. Outside a
+release a missing or mismatched kernel build is a warning, and no kernel
+package is built when there is none.
+
+**Withheld files.** The files `scripts/lib/withheld.list` names (development
+logs, experiments, research tools) stay in the development repository: the
+public export (`scripts/export-public.sh`), the packages and the images all
+leave them out, from that one list.
 
 **Tests:**
 

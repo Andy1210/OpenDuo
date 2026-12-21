@@ -237,6 +237,51 @@ come with their own translations.
     the kernel package's options) keeps the report of a hung task panic
     long enough for the journal.
 
+## Pen
+
+- **AutoBond the Android way: the pen back on pick-up** (next session,
+  2026-12-21's findings; touch/README.md "AutoBond pairing"). Today
+  duo2-pend pairs the Slim Pen 2 through AutoBond (LE legacy, the TK out of
+  band through the digitizer, kernel patch `0184`) and it works, but after
+  its idle drop (90-150 s) the pen never advertises to us again: not for its
+  button, not when it comes into range (two raw scans, every address of its
+  own checked). On Android the same pen reconnects as soon as it is picked
+  up. The fallback (`AB_REPAIR`) pairs it anew at every approach with its
+  link down; a press away from the screen after it slept does nothing.
+  - What is known: the pen directs its pairing advertisement at exactly the
+    address in feature 0x56 (with LE privacy on and 0x56 = our public
+    address it never connected); it takes no initiator keys from us (its
+    Pairing Response: initiator key distribution none, when we offered
+    EncKey + Sign without IdKey); its identity in the bond is its AutoBond
+    address, with an IRK. Android gives 0x56 its current resolvable
+    private address, type random, and sends it again at every rotation
+    (`ACTION_BLE_RANDOM_PRIVACY_ADDRESS_CHANGED`, a Microsoft addition), so
+    the AutoBond address is static XOR that RPA.
+  - Plan: pair with LE privacy on. duo2-pend learns the controller's
+    current RPA (the HCI monitor channel's LE Set Random Address /
+    LE Set Advertising Set Random Address, or LE Read Local Resolvable
+    Address once the peer is in the resolving list), gives it to the
+    digitizer as 0x56 type random (again at every rotation, as Android),
+    derives the AutoBond address from it, and makes sure the controller
+    initiates the pairing from that RPA. Then: does the pen take our IRK
+    (IdKey in its initiator key distribution) when we offer it, and does it
+    reconnect on pick-up?
+  - Capture on Android first (owner: Wireless debugging on): Developer
+    options > "Enable Bluetooth HCI snoop log" (full), then `adb bugreport`
+    or the btsnoop file; a fresh AutoBond pairing (Settings > Bluetooth:
+    forget the pen, then approach the screen), an idle drop, a pick-up
+    reconnect, a press. Read from it: Android's own address type and value
+    in the pairing connection (InitA) versus what went into 0x56 (logcat
+    `SurfacePenService` "setHostBluetoothAddress", `adb logcat -s
+    SurfacePenService SurfacePenBleService`), the SMP Pairing Request and
+    Response (key distribution both ways: does the pen take Android's IdKey),
+    the Identity Address Information the pen sends, and how the pen comes
+    back: ADV_DIRECT_IND or ADV_IND, from which address, to which target.
+    Never share the capture (it holds keys); only the roles.
+  - Open: whether the pen keeps one record per host identity (after
+    Android re-paired it, it still told OpenDuo "paired with this host":
+    the record is Android's); whether it reconnects to two hosts at all.
+
 ## Updates
 
 - Build the image from the OpenDuo packages instead of installing the
