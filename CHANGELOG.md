@@ -152,6 +152,9 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - Bug reports with personal identifiers masked.
 
 ### Fixed
+- Every boot printed clock warnings for both panels' display PLLs and marked
+  the kernel as tainted; the clock core no longer switches off a clock it
+  could not switch on. The panels worked before and work the same.
 - The PMIC's small battery-backed memories (SDAM) can now be read and written
   in full through their device files; the upper half was refused before.
 - Two touch-driver messages that looked like faults are gone: a kernel

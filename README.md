@@ -39,9 +39,9 @@ mode the phone is turned, with the desk panel above the keyboard.
 
 ## What it is made of
 
-- **Kernel:** Linux 7.3.4 (stable) and 182 patches: the board's device tree,
+- **Kernel:** Linux 7.3.4 (stable) and 183 patches: the board's device tree,
   a driver for the two panels, WiFi, audio, voice calls, cameras, haptics,
-  power management and sleep, the inline crypto engine. 102 of them are
+  power management and sleep, the inline crypto engine. 103 of them are
   written to go upstream; the others are marked `BRING-UP:` or are other
   people's posted work ([kernel/patches/SERIES.md](kernel/patches/SERIES.md)).
 - **Compositor:** [duo-wc](compositor/duo-wc/README.md), written for this
