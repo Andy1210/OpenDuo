@@ -1,0 +1,1287 @@
+#!/usr/bin/python3 -I
+"""duo2-crashguard: restart the phone after a kernel oops; a heartbeat in pstore.
+
+After an oops the kernel keeps running with the dead task's locks held. On
+this phone that is usually ath11k failing a WLAN firmware restart: the oops
+leaves the RTNL or the wiphy lock taken, WiFi is gone, and the kernel's own
+safety nets stay quiet: the hung task detector returns at once on a kernel
+tainted D (an oops), and an RCU stall only warns. The phone then ran for
+hours without WiFi until someone held the power key (2026-12-19).
+
+The oops watch (its own thread: it reads only /proc/sys/kernel/tainted and
+/dev/kmsg, so nothing an oops leaves stuck can hold it): once the taint has
+the D bit (TAINT_DIE, an oops or a BUG), it
+
+  - waits until the oops is in the journal (journalctl -k: "Internal error",
+    "Unable to handle", "BUG:" ...; at most JOURNAL_WAIT s), then
+    `journalctl --sync`;
+  - waits for the first boot's root file system grow (at most GROWFS_WAIT s)
+    and for duo2-rtc-time (the wall clock the restart limit counts in; at
+    most CLOCK_WAIT s);
+  - waits while an update installs packages (dpkg's lock, the update
+    services, a block on shutdown; at most UPDATE_WAIT_OOPS s) and while a
+    call is up (mmcli: active, held, dialing, ringing; at most CALL_WAIT s):
+    the oops may have wedged the phone, so neither holds it back for long;
+  - restarts with SysRq: s (emergency sync), u (remount read-only), b
+    (reset), each after the kernel's "complete" line for the one before (at
+    most SYSRQ_WAIT s). Not `systemctl reboot`: stopping the network and the
+    drivers' shutdown would wait forever on the lock the oops left taken;
+  - at most MAX_REBOOTS times in REBOOT_WINDOW s and MAX_A_DAY times in
+    DAY s (a record in STATE): a kernel that oopses at every boot is left
+    running after that instead of restarting in a loop. A later die line of
+    the kernel's ("Internal error:", "kernel BUG at" ...; not a periodic
+    "BUG: workqueue lockup") is checked against the limit again. A record
+    that cannot be written is logged, and the oops restart goes on: the
+    oops may be what made the file system read-only.
+
+A kernel tainted D is the oops watch's alone: the WLAN and WiFi loss
+watches stand back (an orderly shutdown could wait for good on the lock
+the oops left taken), also right before their `systemctl reboot`.
+
+The WLAN watch: when ath11k fails to restart the WLAN firmware (the
+kernel's "failed to reconfigure driver on crash recovery", "failed to
+power up mhi", mac80211's "Hardware became unavailable during restart" or
+"... upon resume"),
+mac80211 takes wlan0 down and nothing brings it back until a restart; the
+oops fixes (kernel patches 0166, 0167, 0178) keep the kernel healthy, but
+WiFi stays gone (2026-12-19: 3.5 h). If wlan0 is still not up WLAN_GRACE s
+later, the phone restarts when it is ready (below): an orderly
+`systemctl reboot`, SysRq if the shutdown has not begun after ORDERLY_WAIT
+s. Only kernel lines count (a process writing to /dev/kmsg cannot trigger
+it), and the same limits apply. A round that ended (wlan0 came back, the
+limit refused, a dry run) is remembered for the boot in WLAN_HANDLED, so a
+restarted service (an update's try-restart) does not act on its old lines
+again; a failure an earlier instance never closed still counts.
+
+The WiFi loss watch (off unless /etc/duo2/crashguard.conf sets wifi_loss;
+at least WIFI_LOSS_MIN s): a phone whose wlan0 gateway has not answered a
+ping for wifi_loss seconds of awake time, since WiFi last worked or since
+the boot, restarts the same way. WiFi switched off (rfkill) does not count.
+It is off by default because leaving the WiFi's range looks the same; on a
+phone that stays at home it covers a WLAN that died without saying so.
+
+Ready, for the WLAN and WiFi loss restarts: never during a call, nor while
+WiFi is switched off (WLAN watch), nor while an update installs packages
+(dpkg's lock is held, duo2-updates-auto / -install runs, or something blocks
+the shutdown: at most UPDATE_WAIT s, and `systemctl reboot` refused while a
+block inhibitor holds is no restart: it is tried again later; refused
+REFUSED_MAX times with nothing blocking, SysRq), nor during the first boot's
+root grow or before the wall clock is set (bounded as above); with a lit
+panel only LIT_WAIT s after the restart became due (duo-wc's idle_timeout
+may be 0: then the panels never go dark by themselves). While the lit
+panels are all it waits for, they are looked at every POLL s (autosleep
+suspends 20 s after they go dark). A restart the limit refuses, a record
+that cannot be written, or a dry run ends that watch's round only: the
+oops watch stays armed, a new failed WLAN restart arms the WLAN watch
+again, and the WiFi loss watch counts again from then.
+
+The restart record (STATE, 0600): the wall time of each restart. One up to
+FUTURE_MAX s ahead of the clock still counts (the clock is behind: no RTC
+restore or NTP yet), and one further ahead is kept but does not count, so a
+boot with a wrong clock never erases what a right one wrote.
+
+The heartbeat (its own thread): a line every HEARTBEAT s to /dev/pmsg0
+(ramoops' pmsg zone, when the kernel has one): the wall time, the time since
+boot, the boot, the taint, the hottest thermal zone (not read any more once
+the taint has D: a zone's lock may be the one the oops left), wlan0's state
+and the last WLAN / PCIe kernel line. Kernel lines (info and above) are
+copied there as they come. A reset that leaves no trace in the journal (the
+journal on disk lags by up to half a minute) then leaves its last seconds in
+pstore, if the reset keeps the RAM (a warm one: the secure side's; not
+Linux's own reboot).
+
+    duo2-crashguard [--dry-run] [--no-heartbeat] [--user-kmsg]
+    duo2-crashguard --at-stop
+
+--dry-run logs "would restart" instead and keeps watching. --user-kmsg
+(tests only) lets lines a process wrote to /dev/kmsg count as the kernel's.
+--at-stop (the unit's ExecStop): while the system shuts down, it sets
+kernel.panic_on_oops=1, so an oops in the shutdown (a driver's teardown
+after a failed WLAN recovery) panics and resets the phone after the
+kernel's panic=30 s instead of leaving the shutdown waiting for good;
+crashguard itself is stopped by then. Not on a service restart, not in a
+dry run. On the kernel command line, duo2.crashguard=off switches it off
+(the unit does not start) and duo2.crashguard=dry makes it a dry run.
+"""
+
+import argparse
+import json
+import os
+import re
+import select
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+TAINTED = "/proc/sys/kernel/tainted"
+TAINT_DIE = 1 << 7  # 'D': an oops or a BUG since boot
+KMSG = "/dev/kmsg"
+PMSG = "/dev/pmsg0"
+SYSRQ = "/proc/sysrq-trigger"
+STATE = "/var/lib/duo2-crashguard/restarts.json"
+WLAN_HANDLED = "/run/duo2-crashguard/wlan-handled"  # this boot's closed WLAN rounds
+PANIC_ON_OOPS = "/proc/sys/kernel/panic_on_oops"
+THERMAL = "/sys/class/thermal"
+WLAN_STATE = "/sys/class/net/wlan0/operstate"
+DUO_WC_SOCK = "/run/duo-wc/admin.sock"
+CONF = "/etc/duo2/crashguard.conf"
+RFKILL = "/sys/class/rfkill"
+PROC_LOCKS = "/proc/locks"
+DPKG_LOCKS = ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock")
+UPDATE_UNITS = ("duo2-updates-auto.service", "duo2-updates-install.service")
+GROWFS_UNIT = "duo2-growfs-once.service"
+CLOCK_UNIT = "duo2-rtc-time.service"
+
+POLL = 5  # s between looks at the taint (and at the WLAN watches)
+HEARTBEAT = 2  # s between heartbeat lines
+THERMAL_EVERY = 10  # s between thermal readings
+SETTLE = 5  # s after the taint before the journal is read (the trace still comes)
+JOURNAL_WAIT = 60  # s at most for the oops to show in the journal
+CALL_WAIT = 3600  # s at most a call holds the oops restart back
+CALL_POLL = 30  # s between looks at the calls
+WAIT_POLL = 10  # s between looks at an update, the root grow, the clock
+SYSRQ_GAP = 5  # s between SysRq keys when /dev/kmsg cannot be read
+SYSRQ_WAIT = 15  # s at most for "Emergency Sync complete" / "... Remount complete"
+MAX_REBOOTS = 3  # restarts (an oops, a dead WLAN) ...
+REBOOT_WINDOW = 6 * 3600  # ... within this many seconds
+MAX_A_DAY = 4  # and at most this many ...
+DAY = 24 * 3600  # ... within a day (a WLAN chip that fails at every boot)
+FUTURE_MAX = 24 * 3600  # s ahead of the clock a restart record still counts
+RECORDS_MAX = 20  # restart records kept at most
+WLAN_GRACE = 120  # s after a failed WLAN restart before the phone restarts for it
+WLAN_CHECK = 60  # s between looks at wlan0, the panels and the calls meanwhile
+REFUSED_CHECK = 300  # s before the next try after `systemctl reboot` was refused
+REFUSED_MAX = 3  # refusals with nothing blocking the shutdown, then SysRq
+RECORD_WAIT = 10  # s at most for the restart record's write
+ORDERLY_WAIT = 150  # s after `systemctl reboot` before SysRq (the shutdown never began)
+LIT_WAIT = 900  # s at most a lit panel holds a due restart back
+UPDATE_WAIT = 3 * 3600  # s at most an update holds a WLAN / WiFi loss restart back
+UPDATE_WAIT_OOPS = 600  # s at most an update holds the oops restart back
+GROWFS_WAIT = 900  # s at most the first boot's root grow holds a restart back
+CLOCK_WAIT = 60  # s at most a restart waits for duo2-rtc-time
+WIFI_LOSS_MIN = 300  # s: a smaller wifi_loss counts as this
+KMSG_MAX = 2000  # kernel records read per wake at most
+LINE_MAX = 200  # characters of a kernel line kept
+ZONE_SLOW = 0.010  # s: thermal zones slower to read than this are left out
+
+OOPS_RE = re.compile(
+    r"Internal error:|Unable to handle kernel|kernel BUG at|BUG: |Oops|general protection fault"
+)
+# the kernel's die lines (die(), BUG(), a fault); a later one re-checks the limit
+DIE_RE = re.compile(
+    r"Internal error:|Unable to handle kernel|kernel BUG at|Oops:|general protection fault"
+)
+WLAN_FAIL_RE = re.compile(
+    r"failed to reconfigure driver on crash recovery"
+    r"|Hardware became unavailable (?:during restart|upon resume)"
+    r"|failed to power up mhi|failed to start mhi"
+)
+WLAN_RE = re.compile(r"ath11k|wlan0|mhi|pcie|PCIe|AER|wcn|qcom-pcie|cnss", re.IGNORECASE)
+CALL_STATES = ("active", "held", "dialing", "ringing-in", "ringing-out", "waiting")
+SYNC_DONE = "Emergency Sync complete"
+REMOUNT_DONE = "Emergency Remount complete"
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def read(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def boottime():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def run_rc(cmd, timeout):
+    """(exit status, stdout); the status is None when the command could not
+    run or was killed after timeout s. A command stuck in the kernel (an
+    oops may leave one so) is killed and left behind, never waited for."""
+    try:
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    except OSError:
+        return None, ""
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        return None, ""
+    return p.returncode, out or ""
+
+
+def run_out(cmd, timeout):
+    """A command's stdout, "" on failure (run_rc)."""
+    return run_rc(cmd, timeout)[1]
+
+
+def bounded(fn, timeout):
+    """fn() in a thread, waited for at most timeout s (a write to a file
+    system the oops left stuck must not hold the restart back). None when
+    it finished, the exception it raised, or a TimeoutError when it has not
+    finished in time (it is left behind)."""
+    box = []
+
+    def run():
+        try:
+            fn()
+            box.append(None)
+        except Exception as e:  # noqa: BLE001 - handed to the caller
+            box.append(e)
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(timeout)
+    return box[0] if box else TimeoutError("not done after %d s" % timeout)
+
+
+def taint():
+    try:
+        return int(read(TAINTED, "0").strip() or 0)
+    except ValueError:
+        return 0
+
+
+def tainted_die(value):
+    return bool(value & TAINT_DIE)
+
+
+def parse_kmsg(record):
+    """A /dev/kmsg record -> (facility, level, seconds since boot, text), or
+    None (continuation lines start with a space and are skipped). Facility 0
+    is the kernel's own; a process writing to /dev/kmsg gets another."""
+    head, sep, text = record.partition(";")
+    if not sep:
+        return None
+    fields = head.split(",")
+    try:
+        prio = int(fields[0])
+        usec = int(fields[2])
+    except (IndexError, ValueError):
+        return None
+    return prio >> 3, prio & 7, usec / 1e6, text.rstrip("\n").split("\n", 1)[0]
+
+
+def is_oops_line(text):
+    return bool(OOPS_RE.search(text))
+
+
+def is_die_line(text):
+    return bool(DIE_RE.search(text))
+
+
+def is_wlan_line(text):
+    return bool(WLAN_RE.search(text))
+
+
+def is_wlan_failure(text):
+    return bool(WLAN_FAIL_RE.search(text))
+
+
+def wlan_up():
+    return read(WLAN_STATE, "none").strip() == "up"
+
+
+def read_conf(path=CONF):
+    """key = value lines; # comments."""
+    conf = {}
+    for line in read(path).splitlines():
+        line = line.split("#", 1)[0].strip()
+        if "=" in line:
+            k, v = line.split("=", 1)
+            conf[k.strip()] = v.strip()
+    return conf
+
+
+def conf_seconds(conf, key):
+    try:
+        return max(0, int(conf.get(key, "0")))
+    except ValueError:
+        return 0
+
+
+def wifi_loss_setting(conf):
+    """wifi_loss in s: 0 = off; anything else at least WIFI_LOSS_MIN (a
+    smaller value would restart every boot before WiFi could connect)."""
+    s = conf_seconds(conf, "wifi_loss")
+    return max(s, WIFI_LOSS_MIN) if s else 0
+
+
+def wifi_switched_off():
+    """A WLAN radio blocked by rfkill (WiFi off, airplane mode)."""
+    try:
+        names = os.listdir(RFKILL)
+    except OSError:
+        return False
+    for n in names:
+        d = os.path.join(RFKILL, n)
+        if read(os.path.join(d, "type")).strip() != "wlan":
+            continue
+        if (
+            read(os.path.join(d, "soft")).strip() == "1"
+            or read(os.path.join(d, "hard")).strip() == "1"
+        ):
+            return True
+    return False
+
+
+def parse_gateway(out):
+    for line in out.splitlines():
+        w = line.split()
+        if w[:1] == ["default"] and "via" in w:
+            return w[w.index("via") + 1]
+    return None
+
+
+def wifi_works():
+    """The default route's gateway over wlan0 answers a ping on wlan0
+    (duo2-try-netwatch's check)."""
+    gw = parse_gateway(run_out(["ip", "-4", "route", "show", "default", "dev", "wlan0"], 10))
+    if gw is None:
+        return False
+    for _ in range(3):
+        try:
+            r = subprocess.run(
+                ["ping", "-n", "-q", "-c", "1", "-W", "3", "-I", "wlan0", gw],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if r.returncode == 0:
+            return True
+    return False
+
+
+def wc_state(data):
+    """duo-wc's replies (JSON lines) -> its state, or None."""
+    for line in data.split(b"\n"):
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(msg, dict):
+            continue
+        st = None
+        if isinstance(msg.get("ok"), dict) and "state" in msg["ok"]:
+            st = msg["ok"]["state"]
+        elif msg.get("event") == "state":
+            st = msg.get("state")
+        if isinstance(st, dict):
+            return st
+    return None
+
+
+def panels_dark():
+    """Both panels dark, as duo-wc says (duo2-autosleep's rule: not lit and
+    no ambient display). No compositor to ask counts as dark."""
+    data = b""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(5)
+            s.connect(DUO_WC_SOCK)
+            s.sendall(b'{"id":1,"request":"subscribe"}\n')
+            end = time.monotonic() + 5
+            while time.monotonic() < end:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+                st = wc_state(data)
+                if st is not None:
+                    return not st.get("lit") and not st.get("ambient")
+    except OSError:
+        return True
+    return True
+
+
+def calls_up(mmcli_out):
+    """mmcli -m any --voice-list-calls output -> True while a call is up."""
+    for line in mmcli_out.splitlines():
+        m = re.search(r"\(([a-z-]+)\)\s*$", line.strip())
+        if m and m.group(1) in CALL_STATES:
+            return True
+    return False
+
+
+def call_in_progress():
+    return calls_up(run_out(["mmcli", "-m", "any", "--voice-list-calls"], 20))
+
+
+def parse_unit_states(text):
+    """`systemctl show --property=Id,ActiveState,LoadState UNIT...` output ->
+    {unit: (ActiveState, LoadState)}. Pure."""
+    states = {}
+    for block in text.split("\n\n"):
+        props = {}
+        for line in block.splitlines():
+            k, sep, v = line.partition("=")
+            if sep:
+                props[k.strip()] = v.strip()
+        if props.get("Id"):
+            states[props["Id"]] = (props.get("ActiveState", ""), props.get("LoadState", ""))
+    return states
+
+
+def unit_states(units):
+    """{unit: (ActiveState, LoadState)}; {} when systemctl does not answer
+    (then nothing is waited for)."""
+    return parse_unit_states(
+        run_out(
+            ["systemctl", "show", "--property=Id,ActiveState,LoadState", "--"] + list(units), 10
+        )
+    )
+
+
+def lock_keys(paths):
+    """The /proc/locks keys ("MAJ:MIN:INODE", the kernel's format: hex
+    device numbers) of the files that exist."""
+    keys = set()
+    for p in paths:
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        keys.add("%02x:%02x:%d" % (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino))
+    return keys
+
+
+def locks_held(locks_text, keys):
+    """Someone holds (or waits for) a lock on one of these files. Pure."""
+    if not keys:
+        return False
+    for line in locks_text.splitlines():
+        if any(w in keys for w in line.split()):
+            return True
+    return False
+
+
+def dpkg_locked():
+    """dpkg's or apt's lock is held: packages are being installed. Read from
+    /proc/locks, never by taking the lock (that would make an apt starting
+    right then fail)."""
+    return locks_held(read(PROC_LOCKS), lock_keys(DPKG_LOCKS))
+
+
+def parse_inhibitors(text):
+    """busctl --json=short's ListInhibitors reply -> who blocks a shutdown
+    (mode block: logind refuses `systemctl reboot` then). Pure."""
+    try:
+        data = json.loads(text)["data"][0]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return []
+    who = []
+    for e in data:
+        if not isinstance(e, list) or len(e) < 4:
+            continue
+        what, name, _why, mode = e[:4]
+        if mode == "block" and "shutdown" in str(what).split(":"):
+            who.append(str(name))
+    return who
+
+
+def shutdown_blockers():
+    return parse_inhibitors(
+        run_out(
+            [
+                "busctl",
+                "--json=short",
+                "call",
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+                "ListInhibitors",
+            ],
+            10,
+        )
+    )
+
+
+def update_running():
+    """Why a restart now would break an update ("" when none runs): dpkg's
+    lock, an update service, a block on shutdown (an update holds one)."""
+    if dpkg_locked():
+        return "dpkg's lock is held (packages are being installed)"
+    states = unit_states(UPDATE_UNITS)
+    for u in UPDATE_UNITS:
+        if states.get(u, ("", ""))[0] in ("active", "activating", "deactivating", "reloading"):
+            return "%s is running" % u
+    who = shutdown_blockers()
+    if who:
+        return "the shutdown is blocked by %s" % ", ".join(who)
+    return ""
+
+
+def growfs_running():
+    """The first boot grows the root file system (a reset then is trouble)."""
+    if unit_states([GROWFS_UNIT]).get(GROWFS_UNIT, ("", ""))[0] == "activating":
+        return "the root file system is still growing (first boot)"
+    return ""
+
+
+def clock_pending():
+    """duo2-rtc-time has not set the wall clock yet (the restart limit
+    counts in it)."""
+    active, load = unit_states([CLOCK_UNIT]).get(CLOCK_UNIT, ("", ""))
+    if load == "loaded" and active in ("inactive", "activating"):
+        return "the wall clock is not set yet (%s)" % CLOCK_UNIT
+    return ""
+
+
+class Limiter:
+    """The restart record: at most MAX_REBOOTS restarts in REBOOT_WINDOW s
+    and MAX_A_DAY in DAY s. Times are the wall clock; records up to
+    FUTURE_MAX s ahead count (the clock is behind: they are the latest
+    restarts, not old ones), records further ahead are kept but do not
+    count."""
+
+    def __init__(
+        self,
+        path=STATE,
+        max_reboots=MAX_REBOOTS,
+        window=REBOOT_WINDOW,
+        day_max=MAX_A_DAY,
+        day=DAY,
+    ):
+        self.path = path
+        self.max = max_reboots
+        self.window = window
+        self.day_max = day_max
+        self.day = day
+
+    def load(self):
+        try:
+            with open(self.path) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [
+            e
+            for e in data
+            if isinstance(e, dict)
+            and isinstance(e.get("time"), (int, float))
+            and not isinstance(e.get("time"), bool)
+        ]
+
+    def recent(self, now, window=None):
+        w = self.window if window is None else window
+        return [e for e in self.load() if now - w <= e["time"] <= now + FUTURE_MAX]
+
+    def over(self, now):
+        """Why a restart now is over the limit ("" when it is not)."""
+        entries = self.load()
+        for limit, window in ((self.max, self.window), (self.day_max, self.day)):
+            n = sum(1 for e in entries if now - window <= e["time"] <= now + FUTURE_MAX)
+            if n >= limit:
+                return "%d restarts in %d h already" % (n, window // 3600)
+        return ""
+
+    def allowed(self, now):
+        return not self.over(now)
+
+    def write(self, entries):
+        d = os.path.dirname(self.path)
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(d, 0o700)
+        except OSError:
+            pass
+        tmp = self.path + ".new"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            json.dump(entries, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.path)
+
+    def record(self, now, boot, reason):
+        keep = max(self.window, self.day)
+        kept = [e for e in self.load() if e["time"] >= now - keep][-(RECORDS_MAX - 1) :]
+        self.write(kept + [{"time": int(now), "boot": boot, "reason": reason[:LINE_MAX]}])
+
+    def forget(self, now, boot):
+        """Take back the record of a restart that did not happen."""
+        self.write(
+            [e for e in self.load() if not (e["time"] == int(now) and e.get("boot") == boot)]
+        )
+
+
+def journal_has_oops(since_usec):
+    """The kernel journal of this boot shows an oops line at or after
+    since_usec (CLOCK_MONOTONIC microseconds, the kernel's timestamps)."""
+    out = run_out(
+        [
+            "journalctl",
+            "-k",
+            "-b",
+            "0",
+            "-o",
+            "json",
+            "-n",
+            "2000",
+            "--no-pager",
+            "--output-fields=MESSAGE,_SOURCE_MONOTONIC_TIMESTAMP",
+        ],
+        30,
+    )
+    for line in out.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        msg = e.get("MESSAGE")
+        if not isinstance(msg, str) or not is_oops_line(msg):
+            continue
+        try:
+            t = int(e.get("_SOURCE_MONOTONIC_TIMESTAMP", "0"))
+        except ValueError:
+            t = 0
+        if t == 0 or t >= since_usec:
+            return True
+    return False
+
+
+def boot_id():
+    return read("/proc/sys/kernel/random/boot_id").strip()
+
+
+def read_handled(path=None):
+    """The kernel time (s since boot) of the last WLAN failure line whose
+    round an earlier crashguard of this boot closed (/run: this boot's);
+    -1 when none."""
+    try:
+        return float(read(path or WLAN_HANDLED, "-1").strip() or -1)
+    except ValueError:
+        return -1.0
+
+
+def write_handled(ts, path=None):
+    path = path or WLAN_HANDLED
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path + ".new", "w") as f:
+            f.write("%.6f\n" % ts)
+        os.replace(path + ".new", path)
+    except OSError as e:
+        log("cannot write %s: %s" % (path, e.strerror))
+
+
+def sysrq(key):
+    with open(SYSRQ, "w") as f:
+        f.write(key)
+
+
+def kmsg_tail(path=KMSG):
+    """A /dev/kmsg reader at its end (the records from now on), or None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        os.lseek(fd, 0, os.SEEK_END)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def wait_kmsg(fd, text, timeout):
+    """Wait for a kernel record holding text, at most timeout s; True when
+    it came. Without a reader: the blind SYSRQ_GAP."""
+    if fd is None:
+        time.sleep(SYSRQ_GAP)
+        return False
+    end = time.monotonic() + timeout
+    try:
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            r, _w, _x = select.select([fd], [], [], left)
+            if not r:
+                continue
+            try:
+                rec = os.read(fd, 8192)
+            except BlockingIOError:
+                continue
+            except OSError:
+                continue  # EPIPE: records overwritten before we read them
+            p = parse_kmsg(rec.decode("utf-8", "replace"))
+            if p is not None and p[0] == 0 and text in p[3]:
+                return True
+    finally:
+        os.close(fd)
+
+
+def sysrq_and_wait(key, done):
+    """SysRq key, then wait for the kernel's done line (s and u run in a
+    work queue)."""
+    fd = kmsg_tail()
+    sysrq(key)
+    if not wait_kmsg(fd, done, SYSRQ_WAIT) and fd is not None:
+        log("no %r after %d s: going on" % (done, SYSRQ_WAIT))
+
+
+def sysrq_reset():
+    """Sync, remount read-only, reset. Not e or i: they would kill this
+    service before the b."""
+    sysrq_and_wait("s", SYNC_DONE)
+    sysrq_and_wait("u", REMOUNT_DONE)
+    sysrq("b")
+
+
+def fast_zones():
+    """The thermal zones that read quickly (tsens, the ADC thermistors; not
+    the battery's, a round trip to the firmware)."""
+    zones = []
+    try:
+        names = sorted(z for z in os.listdir(THERMAL) if z.startswith("thermal_zone"))
+    except OSError:
+        return zones
+    for z in names:
+        path = os.path.join(THERMAL, z)
+        t0 = time.monotonic()
+        ok = read(os.path.join(path, "temp")).strip().lstrip("-").isdigit()
+        if ok and time.monotonic() - t0 < ZONE_SLOW:
+            zones.append(path)
+    return zones
+
+
+class Heartbeat:
+    """Lines into ramoops' pmsg zone. Every write is one append to the
+    zone's ring; the beats run in a thread of their own."""
+
+    def __init__(self, path=PMSG):
+        self.fd = None
+        try:
+            self.fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError as e:
+            log("no heartbeat: %s (%s): the kernel has no ramoops pmsg zone" % (path, e.strerror))
+        self.last_wlan = "-"
+        self.tmax = "-"
+        self.thermal_at = -THERMAL_EVERY
+        self.zones = fast_zones()
+
+    def write(self, line):
+        if self.fd is None:
+            return
+        try:
+            os.write(self.fd, (line[: LINE_MAX * 2] + "\n").encode("utf-8", "replace"))
+        except OSError:
+            pass
+
+    def kernel(self, level, ts, text, copy=True):
+        if is_wlan_line(text):
+            self.last_wlan = "%.3f %s" % (ts, text[:LINE_MAX])
+        if copy and level <= 6:
+            self.write("k %.3f <%d> %s" % (ts, level, text[:LINE_MAX]))
+
+    def thermal(self, now):
+        if now - self.thermal_at < THERMAL_EVERY:
+            return
+        self.thermal_at = now
+        best = None
+        for z in self.zones:
+            try:
+                t = int(read(os.path.join(z, "temp"), "x").strip())
+            except ValueError:
+                continue
+            if best is None or t > best[0]:
+                best = (t, read(os.path.join(z, "type"), "?").strip())
+        if best:
+            self.tmax = "%.1f(%s)" % (best[0] / 1000.0, best[1])
+
+    def beat(self, boot):
+        now = boottime()
+        t = taint()
+        if tainted_die(t):
+            # a zone's lock (or its sensor bus's) may be what the oops left
+            # taken: reading it would block this thread for good
+            self.tmax = "-"
+        else:
+            self.thermal(now)
+        self.write(
+            "hb %s up=%.1f mono=%.1f boot=%s taint=%d tmax=%s wlan0=%s last=%s"
+            % (
+                time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                now,
+                time.monotonic(),
+                boot[:8],
+                t,
+                self.tmax,
+                read(WLAN_STATE, "none").strip(),
+                self.last_wlan,
+            )
+        )
+
+
+def wait_while(why_fn, limit, poll=WAIT_POLL):
+    """Sleep while why_fn() gives a reason, at most limit s; each new reason
+    is logged. True when nothing holds it back any more."""
+    start = time.monotonic()
+    last = ""
+    while True:
+        why = why_fn()
+        if not why:
+            return True
+        if time.monotonic() - start >= limit:
+            log("the restart waited %d s for: %s; it goes now" % (limit, why))
+            return False
+        if why != last:
+            log("the restart waits (at most %d s): %s" % (limit, why))
+            last = why
+        time.sleep(poll)
+
+
+class Guard:
+    def __init__(self, dry_run=False, heartbeat=True, limiter=None, user_kmsg=False):
+        self.dry_run = dry_run
+        self.user_kmsg = user_kmsg
+        self.lock = threading.Lock()
+        self.wlan_failed = None  # (monotonic time, the line) of a failed WLAN restart
+        self.wlan_last = -1.0  # kernel time of the newest WLAN failure line
+        self.wlan_handled = read_handled()  # ... whose round is closed (this boot)
+        self.wlan_next = 0.0
+        self.wlan_waiting = ""
+        self.lit_only = False  # a due restart waits for the lit panels only
+        self.full_next = 0.0  # the next full look at everything ready() checks
+        self.refusals = 0  # `systemctl reboot` refused in a row
+        self.die_logged = False
+        conf = read_conf()
+        self.wifi_loss = wifi_loss_setting(conf)
+        if 0 < conf_seconds(conf, "wifi_loss") < WIFI_LOSS_MIN:
+            log("wifi_loss below %d s: %d s it is" % (WIFI_LOSS_MIN, WIFI_LOSS_MIN))
+        self.wifi_ok_at = None  # monotonic (awake) time WiFi last worked
+        self.wifi_next = 0.0
+        self.wifi_lost_logged = False
+        self.due_since = None  # monotonic time a restart became due
+        self.limiter = limiter or Limiter()
+        self.boot = boot_id()
+        self.hb = Heartbeat() if heartbeat else None
+        self.kmsg = None
+        self.first_oops = None  # (seconds since boot, the line) of the newest oops line
+        self.die_at = -1.0  # seconds since boot of the newest die line
+        self.oops_done = False
+        self.oops_handled = None  # the oops line's time when it was acted on
+        self.restarting = False  # a restart has begun
+        # kernel lines from before the start are scanned, not copied again
+        # (a restarted service would fill the pmsg zone with the boot log)
+        self.copy_from = time.monotonic() - 5
+        try:
+            # from the start of the kernel's buffer: an oops before this
+            # service started still counts
+            self.kmsg = os.open(KMSG, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError as e:
+            log("cannot read %s (%s): watching the taint only" % (KMSG, e.strerror))
+
+    def read_kmsg(self):
+        if self.kmsg is None:
+            return
+        for _ in range(KMSG_MAX):
+            try:
+                rec = os.read(self.kmsg, 8192)
+            except BlockingIOError:
+                return
+            except OSError:
+                # EPIPE: records overwritten before we read them; go on
+                continue
+            if not rec:
+                return
+            self.on_record(rec.decode("utf-8", "replace"))
+
+    def on_record(self, record):
+        parsed = parse_kmsg(record)
+        if parsed is not None:
+            facility, level, ts, text = parsed
+            kernel = facility == 0 or self.user_kmsg
+            if kernel and is_wlan_failure(text):
+                with self.lock:
+                    if ts <= self.wlan_handled:
+                        pass  # an earlier crashguard of this boot closed its round
+                    elif self.wlan_failed is None:
+                        self.wlan_last = ts
+                        self.wlan_failed = (time.monotonic(), text[:LINE_MAX])
+                        self.wlan_next = time.monotonic() + WLAN_GRACE
+                        log(
+                            "WLAN restart failed: %s; wlan0 watched for %d s"
+                            % (text[:LINE_MAX], WLAN_GRACE)
+                        )
+                    else:
+                        self.wlan_last = max(self.wlan_last, ts)
+            if kernel and is_oops_line(text):
+                # the newest one: the oops that set the taint, not an earlier
+                # "BUG:" report that does not set it
+                self.first_oops = (ts, text[:LINE_MAX])
+                if is_die_line(text):
+                    self.die_at = ts
+            if self.hb:
+                self.hb.kernel(level, ts, text, copy=ts >= self.copy_from)
+
+    # -- the oops watch ------------------------------------------------------------------
+
+    def oops_due(self):
+        """Tainted D and not acted on yet, or a newer die line since (the
+        limit is checked again for it)."""
+        if not tainted_die(taint()):
+            return False
+        if not self.oops_done:
+            return True
+        return self.die_at > self.oops_handled
+
+    def on_oops(self):
+        t = taint()
+        time.sleep(SETTLE)
+        self.read_kmsg()  # the oops lines that came meanwhile
+        since = int((self.first_oops[0] if self.first_oops else 0) * 1e6)
+        what = self.first_oops[1] if self.first_oops else "no oops line seen in /dev/kmsg"
+        log("kernel oops: tainted %d (D) at %.0f s after boot: %s" % (t, boottime(), what))
+        start = time.monotonic()
+        while not journal_has_oops(since):
+            if time.monotonic() - start >= JOURNAL_WAIT:
+                log("the oops is not in the journal after %d s: restarting anyway" % JOURNAL_WAIT)
+                break
+            time.sleep(POLL)
+        else:
+            log("the oops is in the journal")
+        self.oops_handled = self.die_at
+        self.oops_done = True
+        self.restart("kernel oops (taint D): %s" % what)
+
+    def restart(self, reason):
+        """The oops restart: SysRq, after the bounded waits."""
+        wait_while(growfs_running, GROWFS_WAIT)
+        wait_while(clock_pending, CLOCK_WAIT)
+        now = time.time()
+        over = self.limiter.over(now)
+        if over:
+            log("NOT restarting: %s (%s); the phone stays up" % (over, STATE))
+            return "refused"
+        wait_while(update_running, UPDATE_WAIT_OOPS)
+        wait_while(lambda: "a call is up" if call_in_progress() else "", CALL_WAIT, CALL_POLL)
+        if self.dry_run:
+            log("DRY RUN: would restart now (%s)" % reason)
+            return "dry"
+        now = time.time()
+        err = bounded(lambda: self.limiter.record(now, self.boot, reason), RECORD_WAIT)
+        if err is not None:
+            # the oops may be what left the file system stuck or read-only
+            log(
+                "the restart record could not be written (%s): this restart is NOT counted"
+                " against the limit" % err
+            )
+        log("RESTART: %s; SysRq s, u, b" % reason)
+        run_out(["journalctl", "--sync"], 30)
+        if self.hb:
+            self.hb.write("crashguard: restart (%s)" % reason)
+        self.restarting = True
+        sysrq_reset()
+        return "restarting"
+
+    # -- the WLAN and WiFi loss watches --------------------------------------------------
+
+    def ready(self, now, what, wlan=False):
+        """A due restart may go now (the rules in the docstring). Otherwise
+        it logs why it waits, once per reason."""
+        if self.due_since is None:
+            self.due_since = now
+        due = now - self.due_since
+        self.full_next = now + WLAN_CHECK
+        self.lit_only = False
+        waiting = ""
+        if call_in_progress():
+            waiting = "a call is up"
+        elif wlan and wifi_switched_off():
+            waiting = "WiFi is switched off"
+        if not waiting and due < UPDATE_WAIT:
+            waiting = update_running()
+        if not waiting and due < GROWFS_WAIT:
+            waiting = growfs_running()
+        if not waiting and due < CLOCK_WAIT:
+            waiting = clock_pending()
+        if not waiting and due < LIT_WAIT and not panels_dark():
+            waiting = "the panels are lit (for at most %d s)" % LIT_WAIT
+            self.lit_only = True
+        if waiting:
+            if waiting != self.wlan_waiting:
+                log("%s; the restart waits: %s" % (what, waiting))
+                self.wlan_waiting = waiting
+            return False
+        return True
+
+    def oops_owns_it(self):
+        """A kernel tainted D is the oops watch's: an orderly shutdown could
+        wait for good on the lock the oops left taken."""
+        if not tainted_die(taint()):
+            return False
+        if not self.die_logged:
+            log("kernel tainted D: the WLAN watches leave the restart to the oops watch")
+            self.die_logged = True
+        return True
+
+    def still_lit(self, now):
+        """While a due restart waits for the lit panels only, they are looked
+        at every POLL s (autosleep suspends 20 s after they go dark: a look
+        every WLAN_CHECK s misses most dark windows); the rest every
+        WLAN_CHECK s. True: still lit, nothing else to look at now."""
+        return self.lit_only and now < self.full_next and not panels_dark()
+
+    def round_over(self):
+        self.due_since = None
+        self.wlan_waiting = ""
+        self.lit_only = False
+        self.refusals = 0
+
+    def end_wlan_round(self):
+        """The WLAN watch's round is over; its failure lines are remembered
+        for this boot (a restarted service does not act on them again)."""
+        with self.lock:
+            self.wlan_failed = None
+            self.wlan_handled = max(self.wlan_handled, self.wlan_last)
+            handled = self.wlan_handled
+        write_handled(handled)
+        self.round_over()
+
+    def wlan_step(self, now):
+        """After a failed WLAN restart: restart the phone once wlan0 has
+        stayed down WLAN_GRACE s (when ready())."""
+        with self.lock:
+            failed = self.wlan_failed
+        if failed is None or self.restarting or now < self.wlan_next:
+            return
+        if self.oops_owns_it():
+            return
+        if self.still_lit(now):
+            self.wlan_next = now + POLL
+            return
+        self.wlan_next = now + WLAN_CHECK
+        if wlan_up():
+            log("wlan0 is up again: no restart")
+            self.end_wlan_round()
+            return
+        if not self.ready(now, "no WiFi since the failed WLAN restart", wlan=True):
+            if self.lit_only:
+                self.wlan_next = now + POLL
+            return
+        result = self.restart_orderly(
+            "WLAN restart failed, wlan0 down %d s: %s" % (now - failed[0], failed[1])
+        )
+        if result == "refused-by-systemd":
+            self.wlan_next = now + REFUSED_CHECK
+        elif result in ("refused", "dry"):
+            # this round is over; a new failed WLAN restart arms it again
+            self.end_wlan_round()
+
+    def wifi_step(self, now):
+        """The WiFi loss watch: wifi_loss s of awake time (CLOCK_MONOTONIC,
+        so a suspend does not count) without a working WiFi, since it last
+        worked or, if it has not worked yet, since the boot. WiFi switched
+        off counts as working: the count starts again when it is switched
+        on."""
+        if (
+            not self.wifi_loss
+            or self.restarting
+            or self.wlan_failed is not None
+            or now < self.wifi_next
+        ):
+            return
+        if self.oops_owns_it():
+            return
+        if self.still_lit(now):
+            self.wifi_next = now + POLL
+            return
+        self.wifi_next = now + WLAN_CHECK
+        if wifi_switched_off() or wifi_works():
+            if self.wifi_lost_logged:
+                log("WiFi works again (or is switched off)")
+            self.wifi_ok_at = now
+            self.wifi_lost_logged = False
+            self.round_over()
+            return
+        since_boot = self.wifi_ok_at is None
+        down = now - (0.0 if since_boot else self.wifi_ok_at)
+        if not self.wifi_lost_logged and down >= WLAN_CHECK:
+            log(
+                "no working WiFi %s (the gateway does not answer on wlan0); a restart after %d s"
+                % ("since the boot" if since_boot else "any more", self.wifi_loss)
+            )
+            self.wifi_lost_logged = True
+        if down < self.wifi_loss:
+            return
+        if not self.ready(now, "no working WiFi for %d s" % down):
+            if self.lit_only:
+                self.wifi_next = now + POLL
+            return
+        result = self.restart_orderly(
+            "no working WiFi for %d s of awake time%s"
+            % (down, " since the boot" if since_boot else "")
+        )
+        if result == "refused-by-systemd":
+            self.wifi_next = now + REFUSED_CHECK
+        elif result in ("refused", "dry"):
+            # this round is over: counted again from now
+            self.wifi_ok_at = now
+            self.wifi_lost_logged = False
+            self.round_over()
+
+    def restart_orderly(self, reason):
+        """`systemctl reboot`, SysRq if the shutdown never began. Returns
+        restarting / refused (the limit, or no record) / dry /
+        refused-by-systemd / oops (tainted D meanwhile: the oops watch's)."""
+        now = time.time()
+        over = self.limiter.over(now)
+        if over:
+            log("NOT restarting: %s (%s); the phone stays up" % (over, STATE))
+            return "refused"
+        if self.dry_run:
+            log("DRY RUN: would restart now (%s)" % reason)
+            return "dry"
+        err = bounded(lambda: self.limiter.record(now, self.boot, reason), RECORD_WAIT)
+        if err is not None:
+            # unrecorded, the limit could not stop a restart loop
+            log("NOT restarting: the restart record could not be written (%s)" % err)
+            return "refused"
+        log("RESTART: %s; systemctl reboot" % reason)
+        run_out(["journalctl", "--sync"], 30)
+        if self.oops_owns_it():
+            bounded(lambda: self.limiter.forget(now, self.boot), RECORD_WAIT)
+            return "oops"
+        if self.hb:
+            self.hb.write("crashguard: restart (%s)" % reason)
+        # logind refuses it while something blocks the shutdown (an update)
+        rc, _out = run_rc(["systemctl", "reboot", "--no-block"], 30)
+        if rc not in (0, None):
+            self.refusals += 1
+            who = shutdown_blockers()
+            if who or self.refusals < REFUSED_MAX:
+                log(
+                    "systemctl reboot refused (exit %d%s): no restart now, tried again in %d s"
+                    % (rc, ": blocked by %s" % ", ".join(who) if who else "", REFUSED_CHECK)
+                )
+                bounded(lambda: self.limiter.forget(now, self.boot), RECORD_WAIT)
+                return "refused-by-systemd"
+            log(
+                "systemctl reboot refused %d times with nothing blocking the shutdown:"
+                " SysRq s, u, b" % self.refusals
+            )
+            self.restarting = True
+            sysrq_reset()
+            return "restarting"
+        self.restarting = True
+        # the shutdown stops this service; still here, it never began
+        time.sleep(ORDERLY_WAIT)
+        log("still running %d s after systemctl reboot: SysRq s, u, b" % ORDERLY_WAIT)
+        sysrq_reset()
+        return "restarting"
+
+    # -- the threads ---------------------------------------------------------------------
+
+    def forever(self, name, fn, every):
+        """fn() every `every` s in a thread of its own; an error is logged and
+        the thread goes on."""
+
+        def loop():
+            while True:
+                try:
+                    fn()
+                except Exception as e:  # noqa: BLE001 - a watch must never die
+                    log("%s: %r" % (name, e))
+                time.sleep(every)
+
+        threading.Thread(target=loop, name=name, daemon=True).start()
+
+    def watches(self):
+        now = time.monotonic()
+        self.wlan_step(now)
+        self.wifi_step(now)
+
+    def run(self):
+        log(
+            "watching for a kernel oops (taint D), a failed WLAN restart%s: a restart after each, at most %d in %d h and %d in %d h%s; heartbeat %s"
+            % (
+                " and %d s without working WiFi" % self.wifi_loss if self.wifi_loss else "",
+                self.limiter.max,
+                self.limiter.window // 3600,
+                self.limiter.day_max,
+                self.limiter.day // 3600,
+                " (DRY RUN)" if self.dry_run else "",
+                "to " + PMSG if self.hb and self.hb.fd is not None else "off",
+            )
+        )
+        if self.hb:
+            self.forever("heartbeat", lambda: self.hb.beat(self.boot), HEARTBEAT)
+        self.forever("wlan watch", self.watches, POLL)
+        # this thread: the oops watch (the taint and /dev/kmsg only)
+        next_poll = 0.0
+        while True:
+            self.read_kmsg()
+            now = time.monotonic()
+            if now >= next_poll:
+                next_poll = now + POLL
+                if self.oops_due():
+                    self.on_oops()
+            wait = min(max(next_poll - time.monotonic(), 0.1), POLL)
+            if self.kmsg is not None:
+                select.select([self.kmsg], [], [], wait)
+                # a burst of kernel lines: at most two wakes a second
+                time.sleep(0.5)
+            else:
+                time.sleep(wait)
+
+
+def cmdline_mode(text):
+    for w in text.split():
+        if w.startswith("duo2.crashguard="):
+            return w.split("=", 1)[1]
+    return ""
+
+
+def at_stop(mode, path=PANIC_ON_OOPS):
+    """ExecStop: while the system shuts down, an oops panics (and the
+    kernel's panic=30 resets the phone): crashguard is gone by then."""
+    if mode == "dry":
+        return 0
+    state = run_out(["systemctl", "is-system-running"], 5).strip()
+    if state != "stopping":
+        return 0
+    try:
+        with open(path, "w") as f:
+            f.write("1\n")
+    except OSError as e:
+        log("cannot set %s: %s" % (path, e.strerror))
+        return 0
+    log("the system shuts down: panic_on_oops=1 (an oops now resets the phone)")
+    return 0
+
+
+def main(argv):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-heartbeat", action="store_true")
+    ap.add_argument("--user-kmsg", action="store_true")
+    ap.add_argument("--at-stop", action="store_true")
+    a = ap.parse_args(argv)
+    mode = cmdline_mode(read("/proc/cmdline"))
+    if a.at_stop:
+        return at_stop(mode)
+    if mode == "off":
+        # the unit's ConditionKernelCommandLine keeps it from starting at all
+        log("duo2.crashguard=off: not watching")
+        return 0
+    Guard(
+        dry_run=a.dry_run or mode == "dry", heartbeat=not a.no_heartbeat, user_kmsg=a.user_kmsg
+    ).run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

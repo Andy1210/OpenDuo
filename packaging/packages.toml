@@ -142,12 +142,16 @@ user = true
 summary = "OpenDuo's power pieces for the Surface Duo 2"
 description = """Automatic sleep (held until the owner switches it on), the charge hold,
 the pen charger, the wall clock from the PMIC RTC, the torch off before a
-suspend, the USB gadget's sleep hook, the try-kernel WiFi watchdog."""
-depends = ["python3", "sudo", "systemd"]
-restart = ["duo2-autosleep.service"]
+suspend, the USB gadget's sleep hook, the try-kernel WiFi watchdog, the
+restart after a kernel oops or a failed WLAN firmware restart, and a
+heartbeat in pstore (duo2-crashguard)."""
+# iproute2, iputils-ping: duo2-crashguard's WiFi check (and duo2-try-netwatch's)
+depends = ["python3", "sudo", "systemd", "iproute2", "iputils-ping"]
+restart = ["duo2-autosleep.service", "duo2-crashguard.service"]
 check = ["/usr/local/sbin/duo2-autosleep", "/etc/duo2/autosleep.conf",
          "/etc/sudoers.d/duo2-autosleep", "enabled:duo2-autosleep.service",
-         "enabled:duo2-rtc-time.service"]
+         "enabled:duo2-rtc-time.service", "/usr/local/sbin/duo2-crashguard",
+         "enabled:duo2-crashguard.service", "/etc/duo2/crashguard.conf"]
 
 [package.openduo-telephony-surface-duo2]
 component = "telephony"
