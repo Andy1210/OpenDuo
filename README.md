@@ -39,9 +39,9 @@ mode the phone is turned, with the desk panel above the keyboard.
 
 ## What it is made of
 
-- **Kernel:** Linux 7.3.4 (stable) and 136 patches: the board's device tree,
+- **Kernel:** Linux 7.3.4 (stable) and 179 patches: the board's device tree,
   a driver for the two panels, WiFi, audio, voice calls, cameras, haptics,
-  power management and sleep, the inline crypto engine. 82 of them are
+  power management and sleep, the inline crypto engine. 101 of them are
   written to go upstream; the others are marked `BRING-UP:` or are other
   people's posted work ([kernel/patches/SERIES.md](kernel/patches/SERIES.md)).
 - **Compositor:** [duo-wc](compositor/duo-wc/README.md), written for this
@@ -77,13 +77,13 @@ not available.
 |---|---|---|
 | Both displays | Works | 1344x1892 AMOLED each, 90 Hz (60 Hz selectable), brightness, each panel on and off on its own; own panel driver |
 | Touch | Works | Multi-touch on both panels, one surface across the hinge; uses Microsoft's heat-map library from your phone's image. The digitizer is powered off in sleep and is back about 0.5 s after a wake |
-| Pen | Partial | Tested with a Surface Slim Pen 2: pressure, tilt, eraser, palm rejection, the top button over Bluetooth, pen firmware update from Settings. Open: the pen's Bluetooth link can drop when the pen comes near the screen, and hover has gaps. Charging the pen in the cover does not work yet |
+| Pen | Partial | Tested with a Surface Slim Pen 2: pressure, tilt, eraser, palm rejection, the top button over Bluetooth, pen firmware update from Settings. The pen charges in the Pen Cover, on by default (paused below 20 % battery unless the phone is charging; Settings > Pen switches it off). Open: the pen's Bluetooth link can drop when the pen comes near the screen, and hover has gaps |
 | Hinge and postures | Works | Hinge angle and posture from the sensor DSP (book, tent, folded back, closed); opening the phone wakes it |
 | Rotation | Works | Per panel, automatic from the accelerometers |
 | Other sensors | Works | Accelerometers, gyroscopes, magnetometers, ambient light (automatic brightness) and proximity (the screen goes off at the ear during a call) |
 | GPU | Works | Adreno 660 with Mesa freedreno (OpenGL 4.6, OpenGL ES 3.2) and turnip (Vulkan) |
 | Hardware video decoding | Partial | H.264 and HEVC in mpv, GStreamer and Pipeline (YouTube). VP9 in hardware crashes the video firmware, so it is decoded in software; the chip has no AV1; browsers decode in software |
-| WiFi | Works | 2.4 and 5 GHz, Wi-Fi 6, the factory MAC address, the regulatory country from the mobile network. Off while asleep; wake-on-WLAN is built but off and not tested |
+| WiFi | Works | 2.4 and 5 GHz, Wi-Fi 6, the factory MAC address, the regulatory country from the mobile network. 16 hours under steady load without a firmware crash or a reset (2026-12-21); should a firmware restart fail, the phone restarts itself to bring WiFi back. Off while asleep; wake-on-WLAN is built but off and not tested |
 | Bluetooth | Works | The controller works with its factory address; the pen, keyboards and mice pair and work; headphones play music (A2DP), the output can be chosen in Settings, and the sound moves to them when they connect and back to the speakers when they go. Calls through a Bluetooth headset are not tested yet |
 | Mobile data | Works | LTE and 5G (NSA); 5G only while a screen is on and WiFi is not connected, to save power |
 | Calls | Works | Incoming and outgoing over VoLTE, or over 2G fallback (CSFB) where the network has no VoLTE; earpiece, speakerphone, mute, DTMF, ringtones, do not disturb; a call wakes the phone |

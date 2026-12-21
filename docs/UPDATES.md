@@ -191,7 +191,12 @@ gives the kernel up to 5 minutes of awake time for:
 - touch (`duo2-touchd.service` active, or skipped because the phone has no
   touch runtime yet);
 - the network: WiFi connected or the modem registered, or nothing to connect
-  to (radios switched off, no saved WiFi network and no usable SIM).
+  to (radios switched off, no saved WiFi network and no usable SIM);
+- the WiFi device, when a WiFi network is saved: a registered modem does not
+  make up for a kernel that lost it (a PCIe host bridge that never probed
+  passed on the modem alone, 2026-12-20);
+- no kernel oops (the kernel is not tainted `D`). An oops after the check
+  passed is not seen by it: duo2-crashguard restarts the phone then.
 
 When they pass, `boot-complete.target` is reached and
 `duo2-boot-bless.service` renames the entry to `openduo-<release>.conf`: it is
@@ -203,8 +208,12 @@ would also bless a `duo2-try` entry (the image masks it for that reason).
 
 If the compositor or touch fail (a unit that systemd is restarting counts as
 not up yet, not as failed), or there is neither a WiFi device nor a modem,
-the phone is not usable: the entry is marked bad at once (`+0-N`) and the phone
-restarts into the previous kernel. If only the network is missing although one
+or no WiFi device although a WiFi network is saved (each after two minutes of
+the check's own looking, so a slow boot that starts the check late still gives
+the drivers their time), the phone is not usable: the entry is marked bad at
+once (`+0-N`) and the phone restarts into the previous kernel. After a kernel
+oops the entry is marked bad the same way, and duo2-crashguard restarts the
+phone (SysRq; a call holds it back for at most an hour). If only the network is missing although one
 is expected, nothing is blessed and the counter stays: the next start tries the
 kernel again, and after its third try systemd-boot boots the previous one. The
 rules are pure and tested (`maint/duo2maint/health.py`); the numbers are in
