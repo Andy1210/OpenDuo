@@ -87,8 +87,11 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 
 ### Pen
 - Surface Slim Pen 2 (the pen tested): pressure, tilt, eraser, the Bluetooth top
-  button, scrolling, haptic feedback for apps, pen firmware update. Charging in
-  the pen cover is drafted, not enabled.
+  button, scrolling, haptic feedback for apps, pen firmware update.
+- Charging in the Pen Cover: on by default, the pen charges from the phone's
+  battery from boot, also while the phone sleeps; the stock rule (paused below
+  20 % battery unless the phone is charging) is applied while the phone is
+  awake; Duo Settings > Pen switches it off. Arrives with the next kernel (its pen-charger output).
 - The pen's writing feel comes from timing rather than a fixed beat: an
   irregular grain that follows speed and pressure, a firmer tick at the touch
   and on sharp turns.
@@ -149,6 +152,36 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - Bug reports with personal identifiers masked.
 
 ### Fixed
+- The phone no longer stays up without WiFi, or wedged, after a WLAN failure
+  (duo2-crashguard, power/): after a kernel oops it restarts once the oops is
+  in the journal; after a failed WLAN firmware restart it restarts two
+  minutes later, when the panels are dark or after 15 minutes, never during
+  a call or while an update installs (for at most 3 hours); at most three
+  times in six hours and four in a day. The oops restart waits for a call to
+  end for at most an hour. While the kernel is tainted by an oops, only the
+  oops restart (SysRq) acts, and during a shutdown an oops resets the phone
+  (panic_on_oops) instead of leaving the shutdown waiting.
+  Optional (`wifi_loss` in /etc/duo2/crashguard.conf, at least 300 s): a
+  restart after that long without working WiFi.
+- WLAN firmware crashes no longer free memory mac80211 still uses (kernel
+  patches 0166, 0167: a failed restart left oopses and a wedged phone), the
+  next suspend after a failed restart no longer hangs the phone (0178), and
+  the WLAN link runs without ASPM L0s, as on stock (0168), with a T_POWER_ON
+  of 40 us instead of 0 (0173, 0174).
+- The WLAN link's path to memory now holds a bandwidth vote, as on stock
+  (kernel patches 0176, 0177): without one the WiFi chip's DMA stalled while
+  the processors slept, its firmware crashed, and under WLAN load the secure
+  side reset the phone every one to two hours. 16 h under that load without
+  a link error, a firmware crash or a reset.
+- A kernel update that loses the WiFi device fails its boot check (when a
+  WiFi network is saved): the previous kernel boots again. A registered
+  modem had let such a kernel pass. So does a kernel that oopses while it is
+  being tried.
+- Resets by the secure side (TrustZone) leave a trace: the kernel logs the
+  PMIC's power-on and reset history at every boot (0169, 0170), a ramoops
+  region survives such a warm reset (0172; not used on a boot whose kernel
+  image landed on it, 0179), and duo2-crashguard keeps a heartbeat in it, so
+  /var/lib/systemd/pstore/ shows the last seconds before the reset.
 - Security: the session now starts at the lock screen when a PIN is set (it came
   up unlocked after a restart of the phone). The shell locks before the home
   screen shows, whatever lock_on_blank / lock_on_close are, and retries until
