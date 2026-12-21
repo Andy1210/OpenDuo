@@ -59,8 +59,10 @@ for p in compositor/duo-wc/out apps/nibfair/out; do
     cp -a "$R/$p/." "$N/$p/"
 done
 mkdir -p "$N/out"
+# with their records (scripts/lib/built-from.sh): the same sources there
 for p in duo2-sensors-bin lpac 81voltd touchd fingerprint; do
     [ ! -e "$R/out/$p" ] || cp -a "$R/out/$p" "$N/out/"
+    [ ! -e "$R/out/$p.built-from" ] || cp -a "$R/out/$p.built-from" "$N/out/"
 done
 echo "# container-test: the next version" >>"$N/firewall/firewall.nft"
 sed -i 's/^## \[Unreleased\]$/## [Unreleased]\n\n### Package test\n- the next version (packaging\/tests\/container-test.sh)/' "$N/CHANGELOG.md"

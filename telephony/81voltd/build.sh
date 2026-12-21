@@ -13,6 +13,9 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
+# what it is built from (scripts/lib/built-from.sh): only the pinned commit
+rec=
+[ -n "${VOLTD_URL:-}${VOLTD_COMMIT:-}" ] || rec=$("$repo/scripts/lib/built-from.sh" sources 81voltd)
 VOLTD_URL=${VOLTD_URL:-https://gitlab.postmarketos.org/modem/81voltd}
 VOLTD_COMMIT=${VOLTD_COMMIT:-a7794dd6c8ac216a97dc5a931edab2dfc46eca2a}
 work=$repo/out/81voltd-build
@@ -66,5 +69,10 @@ cp -a "$work/src/LICENSE" "$work/src/README.md" "$out/share/doc/81voltd/"
     echo "with the patches of duo2-os telephony/81voltd/patches:"
     for p in "$here"/patches/*.patch; do echo "  $(basename "$p")"; done
 } > "$out/share/doc/81voltd/README.duo2"
+if [ -n "$rec" ]; then
+    "$repo/scripts/lib/built-from.sh" write 81voltd "$rec"
+else
+    rm -f "$out.built-from"
+fi
 find "$out" -type f | sed "s|$out/||" | sort
 file "$out/sbin/81voltd"

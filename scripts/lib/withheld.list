@@ -1,0 +1,41 @@
+# Files kept in the development repository and nowhere else: never exported
+# (scripts/export-public.sh), never in a package (scripts/lib/stage-components.sh)
+# or an image (scripts/build-images.sh). One path per line, relative to the
+# repository; "#" starts a comment. No exported file may name them (the
+# export's check 4), except this list and export-public.sh.
+#
+# Not public: the development logs (Hungarian) and documents tied to the
+# developer's own network. Keep the documents in step with CONTRIBUTING.md.
+docs/BRINGUP.md
+docs/AUDIO.md
+docs/CAMERA.md
+docs/COMPOSITOR.md
+docs/LOCATION.md
+docs/RESEARCH.md
+docs/VIDEO.md
+docs/VOLTE.md
+# Experiments, research and one-off probes (the owner, 2026-11-17). Tools that
+# check the hardware stay public.
+video/fetch-rpi-builds.sh
+video/browser-video-measure
+video/web/mse.html
+video/web/codecs.html
+scripts/duo2-video-browser
+compositor/duo-wc/tools/video-measure.sh
+compositor/duo-wc/tools/video/test.html
+compositor/duo-wc/tools/wake-capture.py
+compositor/duo-wc/tools/ctl-swap-repro.sh
+compositor/duo-wc/tools/teardown-repro.py
+rootfs/overlay/usr/local/sbin/duo2-wifi-mac-trial
+rootfs/overlay/usr/local/sbin/duo2-sleeptest
+devmode/devtools-experiments.list
+scripts/install-factory-addr.sh
+touch/tools/pen-ab-check.py
+touch/tools/pen-bt-trace.py
+touch/tools/pen-drop-capture.sh
+touch/tools/pen-hover-timing.py
+touch/tools/pen-keepalive-check.py
+touch/tests/test_pen_hover_timing.py
+scripts/probe-android.sh
+scripts/duo2-camera-probe
+scripts/duo2-gpu-wake-test

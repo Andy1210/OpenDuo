@@ -10,10 +10,10 @@
 #   --force        replace DIR if it exists
 #   --message TEXT the commit message (default: "OpenDuo <VERSION>: ...")
 #
-# What goes in: the files git tracks at REF, minus EXCLUDE below. Ignored
-# and untracked files (out/, src/, firmware/, dumps/, backups/, local.env,
-# local.personal-data, ...) are never in it, and the script fails if one of
-# them is tracked after all.
+# What goes in: the files git tracks at REF, minus those its
+# scripts/lib/withheld.list names. Ignored and untracked files (out/, src/,
+# firmware/, dumps/, backups/, local.env, local.personal-data, ...) are never
+# in it, and the script fails if one of them is tracked after all.
 #
 # The commit's author and committer: OPENDUO_AUTHOR_NAME and
 # OPENDUO_AUTHOR_EMAIL, by default this repository's git user.name and
@@ -41,45 +41,11 @@
 set -euo pipefail
 R=$(cd "$(dirname "$0")/.." && pwd)
 
-# Not public: the development logs (Hungarian), documents tied to the
-# developer's own network, and the experiments and research tools. Keep the
-# documents in step with CONTRIBUTING.md.
-EXCLUDE=(
-    docs/BRINGUP.md
-    docs/AUDIO.md
-    docs/CAMERA.md
-    docs/COMPOSITOR.md
-    docs/LOCATION.md
-    docs/RESEARCH.md
-    docs/VIDEO.md
-    docs/VOLTE.md
-    # Experiments, research and one-off probes (the owner, 2026-11-17): kept
-    # here, never exported; no exported file may name them (check 4). Tools
-    # that check the hardware stay public.
-    video/fetch-rpi-builds.sh
-    video/browser-video-measure
-    video/web/mse.html
-    video/web/codecs.html
-    scripts/duo2-video-browser
-    compositor/duo-wc/tools/video-measure.sh
-    compositor/duo-wc/tools/video/test.html
-    compositor/duo-wc/tools/wake-capture.py
-    compositor/duo-wc/tools/ctl-swap-repro.sh
-    compositor/duo-wc/tools/teardown-repro.py
-    rootfs/overlay/usr/local/sbin/duo2-wifi-mac-trial
-    rootfs/overlay/usr/local/sbin/duo2-sleeptest
-    devmode/devtools-experiments.list
-    scripts/install-factory-addr.sh
-    touch/tools/pen-ab-check.py
-    touch/tools/pen-bt-trace.py
-    touch/tools/pen-drop-capture.sh
-    touch/tools/pen-hover-timing.py
-    touch/tools/pen-keepalive-check.py
-    touch/tests/test_pen_hover_timing.py
-    scripts/probe-android.sh
-    scripts/duo2-camera-probe
-    scripts/duo2-gpu-wake-test
-)
+# Not public: the files scripts/lib/withheld.list names (the development
+# logs, documents tied to the developer's own network, the experiments and
+# research tools); the list is read from REF, and packages and images leave
+# out the same files (scripts/lib/stage-components.sh, scripts/build-images.sh).
+
 # Never public, whatever git says (they are ignored; tracked would be a mistake).
 PRIVATE_RE='^(out|src|firmware|dumps|backups)/|^local\.env$|^local\.env\.(?!example$)|^local\.personal-data$|^local\.export-deny$'
 # File types that are firmware, vendor binaries, images or archives.
@@ -103,6 +69,13 @@ case $OUT in /*) ;; *) OUT=$PWD/$OUT ;; esac
 
 g() { git -C "$R" "$@"; }
 COMMIT=$(g rev-parse --verify "$REF^{commit}")
+# A commit from before the list: the working tree's (what the script held then)
+if withheld=$(g show "$COMMIT:scripts/lib/withheld.list" 2>/dev/null); then :; else
+    echo "export-public: no scripts/lib/withheld.list at $REF: the working tree's list" >&2
+    withheld=$(cat "$R/scripts/lib/withheld.list")
+fi
+mapfile -t EXCLUDE < <(printf '%s\n' "$withheld" | sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d')
+[ ${#EXCLUDE[@]} -gt 0 ] || { echo "export-public: an empty scripts/lib/withheld.list" >&2; exit 2; }
 VERSION=$(g show "$COMMIT:VERSION" | tr -d ' \t\r\n')
 NAME=${OPENDUO_AUTHOR_NAME:-$(g config user.name || true)}
 EMAIL=${OPENDUO_AUTHOR_EMAIL:-$(g config user.email || true)}
@@ -287,7 +260,11 @@ exported = set(open(files, encoding="utf-8").read().split("\n")) - {""}
 names = {os.path.basename(p) for p in excluded}
 doc_ref = re.compile(r"docs/[A-Za-z0-9_./-]+\.md")
 md_link = re.compile(r"\]\(([^)#\s]+\.md)(?:#[^)]*)?\)")
-self_files = {"scripts/export-public.sh", "scripts/tests/test_check_personal_data.py"}
+self_files = {
+    "scripts/export-public.sh",
+    "scripts/lib/withheld.list",
+    "scripts/tests/test_check_personal_data.py",
+}
 found = 0
 for path in sorted(exported):
     if path in self_files:

@@ -8,6 +8,9 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
+# what it is built from (scripts/lib/built-from.sh): only the pinned release
+rec=
+[ -n "${LPAC_REF:-}${LPAC_COMMIT:-}" ] || rec=$("$repo/scripts/lib/built-from.sh" sources lpac)
 LPAC_REF=${LPAC_REF:-v2.3.0}
 LPAC_COMMIT=${LPAC_COMMIT:-c2fcf5e4b21c712d54e35a11da2ad9ad134fb821}
 work=$repo/out/lpac-build
@@ -40,5 +43,10 @@ make DESTDIR=/w/stage install >/dev/null
 rm -rf "$out" && mkdir -p "$out"
 cp -a "$work/stage/usr/local/." "$out/"
 mkdir -p "$out/share/doc/lpac" && cp -a "$work/src/LICENSES" "$work/src/REUSE.toml" "$out/share/doc/lpac/"
+if [ -n "$rec" ]; then
+    "$repo/scripts/lib/built-from.sh" write lpac "$rec"
+else
+    rm -f "$out.built-from"
+fi
 find "$out" -type f | sed "s|$out/||" | sort
 file "$out/bin/lpac"

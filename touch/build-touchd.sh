@@ -18,6 +18,12 @@ SRC=${TOUCHD_SRC:-$R/touch}
 for f in duo2-touchd.cpp digitizer_power.h pen_rules.h autobond.h penlink.h devgate.h liblog-stderr.c; do
     [ -f "$SRC/$f" ] || { echo "missing $SRC/$f" >&2; exit 1; }
 done
+# what it is built from (scripts/lib/built-from.sh): only this checkout's build
+# into out/touchd is the one packages take
+rec=
+if [ "$SRC" = "$R/touch" ] && [ "$OUT" = "$R/out/touchd" ]; then
+    rec=$("$R/scripts/lib/built-from.sh" sources touchd)
+fi
 mkdir -p "$OUT"
 docker run --rm --platform linux/amd64 -u "$(id -u):$(id -g)" -v "$NDK":/ndk:ro -v "$SRC":/src:ro -v "$OUT":/out \
     debian:trixie bash -euc '
@@ -26,4 +32,5 @@ F="-O2 -Wall -Wextra -ffile-prefix-map=/src=."
 "$CC++" $F -static-libstdc++ -o /out/duo2-touchd /src/duo2-touchd.cpp -ldl
 "$CC" $F -shared -fPIC -o /out/liblog-stderr.so /src/liblog-stderr.c
 '
+[ -z "$rec" ] || "$R/scripts/lib/built-from.sh" write touchd "$rec"
 ls -la "$OUT"

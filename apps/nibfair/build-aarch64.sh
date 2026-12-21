@@ -31,8 +31,11 @@ run() {
 
 case "${1:-build}" in
 build)
+    # what it is built from (scripts/lib/built-from.sh): packages take only a match
+    rec=$("$here/../../scripts/lib/built-from.sh" sources nibfair)
     run cargo build --release --locked -j "$jobs" --target aarch64-unknown-linux-gnu
     cp "$here/target/aarch64-unknown-linux-gnu/release/nibfair" "$here/out/nibfair"
+    "$here/../../scripts/lib/built-from.sh" write nibfair "$rec"
     ls -l "$here/out/nibfair"
     ;;
 test)

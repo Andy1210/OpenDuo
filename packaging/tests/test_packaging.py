@@ -311,5 +311,72 @@ class Scripts(unittest.TestCase):
             build.render("kernel.postinst", {"PKG": "p"})
 
 
+class ReleaseGuards(unittest.TestCase):
+    """build-packages.sh with OPENDUO_RELEASE=1 refuses a partial build and a kernel build
+    that is missing or not its tree's commit, before it builds anything."""
+
+    def run_build(self, *args, **env):
+        e = dict(os.environ)
+        for k in ("ALLOW_STALE", "ALLOW_DIRTY", "KOUT", "KSRC", "KROOT"):
+            e.pop(k, None)
+        e.update(OPENDUO_RELEASE="1", OPENDUO_PACKAGES_DIR=self.tmp.name + "/pkgs")
+        e.update(env)
+        return subprocess.run(
+            [os.path.join(REPO, "packaging", "build-packages.sh"), *args],
+            capture_output=True,
+            text=True,
+            env=e,
+        )
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def kernel_tree(self, release_of_first=True, dirty=False):
+        """KROOT with a kernel tree of two commits (src) and a build (k) of one of them."""
+        root = self.tmp.name
+        src = os.path.join(root, "src")
+        os.makedirs(src)
+        g = ["git", "-C", src, "-c", "user.name=t", "-c", "user.email=t@example.org"]
+        subprocess.run(g + ["init", "-q"], check=True)
+        for n in ("one", "two"):
+            subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", n], check=True)
+        rev = "HEAD~1" if release_of_first else "HEAD"
+        h = subprocess.run(
+            g + ["rev-parse", "--short=9", rev], check=True, capture_output=True, text=True
+        ).stdout.strip()
+        os.makedirs(os.path.join(root, "k", "include", "config"))
+        with open(os.path.join(root, "k", "include", "config", "kernel.release"), "w") as f:
+            f.write("7.3.4-duo2-g%s%s\n" % (h, "-dirty" if dirty else ""))
+        return dict(KROOT=root, KOUT="k", KSRC="src")
+
+    def test_no_partial_release(self):
+        for args, env in (
+            (["--no-kernel"], {}),
+            (["--only", "openduo-touch-surface-duo2"], {}),
+            ([], {"ALLOW_STALE": "1"}),
+        ):
+            r = self.run_build(*args, **env)
+            self.assertEqual(r.returncode, 2, (args, env, r.stderr))
+            self.assertIn("a release build", r.stderr)
+
+    def test_a_release_needs_the_kernel_build(self):
+        r = self.run_build(KROOT=self.tmp.name, KOUT="none")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no kernel build", r.stderr)
+
+    def test_the_kernel_build_is_its_trees_commit(self):
+        r = self.run_build(**self.kernel_tree(release_of_first=True))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not its tree's HEAD", r.stderr)
+
+    def test_a_dirty_kernel_build_is_no_release(self):
+        r = self.run_build(**self.kernel_tree(release_of_first=False, dirty=True))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("uncommitted", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

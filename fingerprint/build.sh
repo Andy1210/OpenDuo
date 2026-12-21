@@ -18,6 +18,7 @@ out=$repo/out/fingerprint
 image=duo2-81voltd-cross:trixie
 [ -d "$work/src/libqcomtee" ] || "$repo/scripts/qtee-probe/build.sh" >/dev/null
 commit=$("$repo/scripts/qtee-probe/pinned.sh" "$work/src")
+rec=$("$repo/scripts/lib/built-from.sh" sources fingerprint)
 mkdir -p "$out"
 # libqcomtee's notice for the package's copyright (BSD-3-Clause: binaries
 # carry it): DEP-5 stanzas, appended by packaging (copyright_extra) after its
@@ -45,4 +46,5 @@ aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -static -pthread -I. -I$L/includ
 aarch64-linux-gnu-strip duo2-fingerprintd
 '
 cp "$work/duo2-fingerprintd" "$out/duo2-fingerprintd"
+"$repo/scripts/lib/built-from.sh" write fingerprint "$rec"
 echo "$out/duo2-fingerprintd"
