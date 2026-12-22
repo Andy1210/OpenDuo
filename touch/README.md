@@ -31,8 +31,8 @@ modified for duo2-os; how it works and the history: docs/hardware/touch.md.
   heat collections' own reports (no enable call; the stock HAL sends the
   firmware nothing pen-specific but the Bluetooth pairing of the top button,
   "AutoBond"), so the tip, the eraser and the barrel need no pairing (the top
-  button does: duo2-pend pairs it through AutoBond, below, or by hand, Duo
-  Settings > Pen; duo-wc's `penbutton.rs`). libinput
+  button does: duo2-pend pairs it through AutoBond, below; by hand, Duo
+  Settings > Pen, only where that cannot work; duo-wc's `penbutton.rs`). libinput
   takes a pen's contact from the pressure (by default above 5 % of the range):
   the tip goes out as at least `pen::kTipPressureMin` (3), a hover as 0, and
   the quirk `rootfs/overlay/usr/share/libinput/90-duo2-pen.quirks`
@@ -92,18 +92,46 @@ modified for duo2-os; how it works and the history: docs/hardware/touch.md.
   The rules (the stock TouchPenService's): one that says it is not paired
   lost the bond: ours is dropped and the next approach pairs; an unknown pen
   is paired (10 s, then cancelled; a failure waits 30 s); a pen paired here
-  that says it is paired with this host is left alone by stock (it comes
-  back by itself) and here too while its link is up. **Measured on the phone
-  (2026-12-21): with our bond the pen never comes back after its idle drop**
-  (90-150 s; no advertisement to us for its button or an approach, two raw
-  scans), while on Android it reconnects when picked up; and after Android
-  re-paired it, it still says "paired with this host" (the record is
-  Android's). So, until the Android way is done (docs/TODO.md, "Pen"), a pen
-  paired here that comes into range with its link down is paired anew at
-  once (`AB_REPAIR`: the bond removed through bluetoothd, paired while the
-  pen is near, 6 s, at most every 20 s; ~1 s): the button works again after
-  each approach, but a press away from the screen after the pen slept does
-  nothing. A link of a pen paired here that fails its authentication also
+  is left alone while its link is up.
+  **The pen comes back by itself** (LE privacy, 2026-12-22, as Android does
+  it): the pen reconnects when it is picked up, from a private address of its
+  own to one it makes from the host's identity key (IRK), so it needs that
+  key, and the kernel offers it at a pairing only with LE privacy on.
+  `duo2-bt-conf` (bluetooth.service's drop-in `20-duo2-privacy.conf`) gives
+  bluetoothd a copy of `/etc/bluetooth/main.conf` with `Privacy = device`
+  once duo2-pend has seen a pen (`/var/lib/duo2-pen/le-privacy`); a `Privacy`
+  line of the user's own wins. It looks at each start whether the installed
+  duo2-pend knows LE privacy (that path is in it): after a package rollback
+  the older one would tell the pen the public address, so privacy is off then. bluetoothd keeps the phone's IRK in its
+  storage (`identity`); it cannot make one on this kernel (no AF_ALG), so
+  duo2-bt-conf does, once. Privacy can only change while the adapter is off, so at the first
+  pen duo2-pend starts bluetoothd again, and only while no other Bluetooth
+  device is connected (until then the pen is paired the old way) and when
+  bluetoothd was not started with a `Privacy` setting already
+  (`/run/duo2-bt/main.conf`): so once, not at every boot with `Privacy = off`.
+  An LE device paired before that knows only the phone's public address and
+  does not answer its private one (a mouse, 2026-12-22: every connection
+  ended 0x3e): it has to be forgotten and paired once more.
+  With privacy on the host in 0x56 is the controller's current private
+  address, type random, and the pen's AutoBond address comes from it.
+  duo2-pend reads it from the HCI monitor channel, with a socket filter that
+  lets only LE Set Random Address and Reset through (no traffic, no keys),
+  so its unit starts before bluetoothd (`Type=notify`). The kernel replaces
+  an address older than 15 min only when a scan starts, which a pairing's own
+  scan would do after the pen was told the old one: so a pairing first makes
+  the kernel replace an expired one (a made-up device on its list for a
+  moment), waits until the digitizer has been told, and never starts in an
+  address's last 12 s. The pen goes into the controller's resolving list with
+  both keys, in device privacy mode.
+  A pen with our key (`irk` in autobond.json) that comes into range with its
+  link down gets 4 s to connect. It is paired anew (`AB_REPAIR`: the bond
+  removed through bluetoothd, paired while the pen is near) only when it says
+  it is not paired with this host (Android paired it after a dual boot) or
+  did not connect at two approaches in a row (one during a scan does not
+  count). The bond is removed only when a pairing can follow at once (the
+  host's private address known and lasting). A bond made without our key is
+  made anew once, silently, at the next approach.
+  A link of a pen paired here that fails its authentication also
   drops our bond (at most every 5 minutes, and only while the screen is lit
   and unlocked: any device that connects from the pen's address and refuses
   the key can do that, and the next unlocked approach pairs the pen again).
@@ -123,16 +151,13 @@ modified for duo2-os; how it works and the history: docs/hardware/touch.md.
   started, or since it was removed in Settings) gets a "Pen paired"
   notification (its re-pairings are silent; duo2-pend's sandbox hides
   /home and /root, `ProtectHome=tmpfs`, and binds /run/user back read-only
-  for the session bus). On
-  the phone (2026-12-21) the bond made before this round survived the
-  upgrade's restart of duo2-pend and a reboot: still bonded and trusted, no
-  re-pairing. After review round 2's update (the packages through
-  `duo2-update`, one reboot), duo2-touchd connected to duo2-pend and turned
-  AutoBond on at the unlock; in duo2-pend's namespace /home was empty and
-  the session's bus under /run/user was there, also for a runtime directory
-  mounted after duo2-pend started. **Not tested yet: a real AutoBond pairing
-  on this code** (the pen forgotten in Settings, paired by an approach with
-  the notification, and re-paired after its idle drop).
+  for the session bus).
+  Tested on the phone (2026-12-22): paired in 1.0 s, the pen takes our key;
+  back on pick-up after 4 s and after ~4 min of sleep across a reboot, with
+  the screen dark, and off the Pen Cover; after a round in Android (paired
+  and used there) it had to be held to the unlocked screen once, and
+  connected 0.1 s later on the old bond, not paired anew. A mouse
+  paired with privacy on came back by itself after two reboots.
   The TK is wiped where duo2-pend holds it in a mutable buffer, as soon as
   the attempt ends; the copies Python makes on the way to the kernel and
   duo2-touchd are not (a best effort). When the mgmt socket fails while an

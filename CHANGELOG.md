@@ -15,7 +15,28 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   "Charge the connected device" (USB-C reverse charging, shown while a USB PD
   partner is connected; it ends when the cable is pulled).
 
+- The Surface pen reconnects by itself when it is picked up, as on Android.
+  After using it in Android, hold it to OpenDuo's unlocked screen once.
+  For that the phone uses Bluetooth LE privacy once a pen has been near its
+  screen (`Privacy = off` in `/etc/bluetooth/main.conf` keeps it off).
+  **Other Bluetooth LE devices paired before that (keyboards, mice) stop
+  connecting: forget them in Settings > Bluetooth and pair them once more.**
+  Classic Bluetooth (headphones) is not affected.
+- The pen's top button wakes a dark screen while the phone itself is awake (once
+  the phone has gone to sleep, Bluetooth is off for the pen and a press does
+  nothing). It opens nothing while locked, and does nothing on a closed phone
+  or while the phone cannot tell whether it is closed.
+
+### Changed
+- Settings > Pen says how the pen really pairs and connects; pairing by hand
+  is offered only where the pen cannot pair by itself.
+- A release image is refused when it holds any phone's Bluetooth pairings or
+  identity key.
+
 ### Fixed
+- The notifications of an available or finished update, and "Pen paired",
+  never appeared: `busctl` took their timeout of -1 for an option.
+- A newly paired Surface pen that BlueZ shows late is still marked trusted.
 - Packages and images take a built part (duo-wc, duo2-touchd,
   duo2-fingerprintd, Nibfair, the sensor stack, lpac, 81voltd) only when it
   was built from the sources of the commit they are built from; a release

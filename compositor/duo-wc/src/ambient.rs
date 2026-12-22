@@ -65,6 +65,25 @@ impl Kind {
     }
 }
 
+/// Who told the posture last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Teller {
+    /// The session or the administrator (`duoctl set_posture`).
+    Hand,
+    /// duo-posed, by its process id: its word is good while it runs.
+    Daemon(i32),
+}
+
+/// The posture while it can be trusted: told by hand, or by a duo-posed that
+/// still runs (`alive`) and has its sensors. A dead one's last word may be
+/// from before the phone was closed.
+pub fn trusted(posture: Option<&str>, teller: Option<Teller>, alive: impl Fn(i32) -> bool) -> Option<&str> {
+    match teller? {
+        Teller::Hand => posture,
+        Teller::Daemon(pid) => posture.filter(|_| alive(pid)),
+    }
+}
+
 /// Whether a posture name is the closed phone.
 pub fn is_closed(posture: Option<&str>) -> bool {
     posture == Some("closed")
@@ -138,6 +157,16 @@ pub fn on_power_key(posture: Option<&str>, dark: bool, ambient: Option<Kind>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_posture_is_trusted_while_its_teller_lives() {
+        let open = Some("open_dpm");
+        assert_eq!(trusted(open, Some(Teller::Daemon(7)), |pid| pid == 7), open);
+        assert_eq!(trusted(open, Some(Teller::Daemon(7)), |_| false), None);
+        assert_eq!(trusted(open, Some(Teller::Hand), |_| false), open);
+        assert_eq!(trusted(open, None, |_| true), None);
+        assert_eq!(trusted(None, Some(Teller::Hand), |_| true), None);
+    }
 
     #[test]
     fn the_glance_lights_only_its_panels() {

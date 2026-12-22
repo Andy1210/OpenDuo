@@ -78,10 +78,11 @@ pen. Panel alignment comes from the phone's own `sfpd` partition
   pairing in 0.9-1.0 s on the first approach, an authenticated legacy key,
   the old manual bond removed, one pen in Settings, the button works (duo-wc
   takes it by the HID id: BlueZ names the devices of that first connection
-  "bluez-hog-device"). Not solved: the pen does not come back to us after
-  its idle drop (on Android it does, on pick-up), so the pen is paired anew
-  at every approach with its link down; the Android way (pairing from a
-  private address handed to the digitizer) is next (docs/TODO.md, "Pen").
+  "bluez-hog-device"). Solved 2026-12-22: paired
+  without our identity key the pen does not come back after its idle drop;
+  paired with LE privacy on, from the private address the digitizer was
+  given, it takes the key (initiator key distribution IdKey) and reconnects
+  when picked up, from its own private address (touch/README.md).
   With LE privacy on and our public address in 0x56 it never connected: the
   pen directs its pairing advertisement at the 0x56 address. A Just Works
   attempt (the diagnosis switch, bluetoothd stopped) did not get through:

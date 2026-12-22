@@ -156,7 +156,35 @@ class Bluetooth(unittest.TestCase):
         self.assertEqual(
             penpage.pen_status({"connected": True, "battery": 9}), "Connected · Battery 9 %"
         )
-        self.assertIn("press the top button", penpage.pen_status({"connected": False}))
+        off = {"connected": False}
+        self.assertIn("pick the pen up", penpage.pen_status(off, True, True))
+        self.assertIn("near the unlocked screen", penpage.pen_status(off, True, False))
+        self.assertIn("press the top button", penpage.pen_status(off))
+        self.assertIn("Bluetooth is off", penpage.pen_status(off, True, True, powered=False))
+
+    def test_pairs_by_itself(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ready")
+            no = (False, False)
+            self.assertEqual(penpage.pend_ready(path), no)
+            pid = os.getpid()
+            for text, want in (
+                ("%d\n" % pid, (True, False)),
+                ("%d\ncomes-back\n" % pid, (True, True)),
+                ("", no),
+                ("x", no),
+                ("0\ncomes-back\n", no),
+            ):
+                with open(path, "w") as f:
+                    f.write(text)
+                self.assertEqual(penpage.pend_ready(path), want)
+            with open(path, "w") as f:
+                f.write("1\ncomes-back\n")
+            self.assertEqual(penpage.pend_ready(path, proc=d), no)  # duo2-pend is gone
+        self.assertIn("near the unlocked screen", penpage.unpaired_text(True))
+        self.assertIn("Settings > Bluetooth", penpage.unpaired_text(True))
+        self.assertIn("Bluetooth is off", penpage.unpaired_text(True, powered=False))
+        self.assertIn("Pair the pen", penpage.unpaired_text(False))
 
 
 def dev(path, pen=True, paired=False, connected=False, seen=None, rssi=-60):
@@ -298,7 +326,7 @@ class Firmware(unittest.TestCase):
         self.assertFalse(penpage.fw_view(CACHE, FILES, {"state": "sending"}, True)["can_update"])
         # never read: the pen has to connect first
         v = penpage.fw_view(None, FILES, None, False)
-        self.assertIn("press the pen's top button", v["current"])
+        self.assertIn("pick the pen up", v["current"])
         self.assertFalse(v["can_update"])
         # no files, files not read yet, up to date
         self.assertEqual(
@@ -342,7 +370,7 @@ class Firmware(unittest.TestCase):
 
     def test_status_texts(self):
         t = penpage.fw_status_text
-        self.assertIn("top button", t({"state": "waiting-link"}))
+        self.assertIn("Pick the pen up", t({"state": "waiting-link"}))
         self.assertEqual(
             t(
                 {
@@ -355,7 +383,7 @@ class Firmware(unittest.TestCase):
             ),
             "Sending Bluetooth 5.150: 49 %. Keep the pen near the phone",
         )
-        self.assertIn("Press its top button", t({"state": "interrupted"}))
+        self.assertIn("Pick it up", t({"state": "interrupted"}))
         self.assertIn("restarts", t({"state": "restarting", "label": "BLE-LO"}))
         self.assertEqual(
             t(

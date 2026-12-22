@@ -15,6 +15,7 @@ import struct
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PATH = os.path.join(HERE, "..", "..", "rootfs", "overlay", "usr", "local", "sbin", "duo2-pend")
@@ -285,8 +286,16 @@ class FakePend:
         self.screen = FakeScreen()
         self.paired = []
 
+        self.ready = True
+
     def adapter(self):
         return 0, self.adapters[0]
+
+    def host_ready(self, _now):
+        return self.ready
+
+    def connections(self, _index):
+        return self.m.links
 
     def pen_paired(self, addrs):
         self.paired.append(addrs)
@@ -308,6 +317,9 @@ class FakeBluez:
         self.removed = []
         self.trusted = []
 
+    def devices(self):
+        return list(self.devs)
+
     def find(self, addr_msb):
         want = pend.addr_str(addr_msb)
         return [d for d in self.devs if d[1] == want]
@@ -320,6 +332,9 @@ class FakeBluez:
     def trust(self, path):
         self.trusted.append(path)
         return None
+
+    def restart(self):
+        self.restarts = getattr(self, "restarts", 0) + 1
 
 
 class ManualChores:
@@ -893,6 +908,42 @@ class Engine(unittest.TestCase):
         finally:
             pend.desktop_notify = old
 
+    def test_a_bond_bluetoothd_shows_late_is_trusted_later(self):
+        bluez = FakeBluez()
+        ab, _fp, mgmt = self.engine(bluez=bluez)
+        self.pair_until_sent(ab, mgmt, None)
+        ab.new_ltk(ltk(self.ab))
+        ab.pair_complete(0)
+        self.assertEqual(bluez.trusted, [])
+        when = ab.trust_later[2]
+        ab.tick(when - 1.0)
+        self.assertIsNotNone(ab.trust_later)  # not yet
+        bluez.devs.append(("/org/bluez/hci0/dev_ab", pend.addr_str(self.ab), True, True))
+        ab.tick(when)
+        self.assertEqual(bluez.trusted, ["/org/bluez/hci0/dev_ab"])
+        self.assertIsNone(ab.trust_later)
+
+    def test_a_late_bond_is_not_looked_for_without_end_nor_once_forgotten(self):
+        for forget in (True, False):
+            bluez = FakeBluez()
+            ab, _fp, mgmt = self.engine(bluez=bluez)
+            self.pair_until_sent(ab, mgmt, None)
+            ab.new_ltk(ltk(self.ab))
+            ab.pair_complete(0)
+            if forget:
+                ab.unpaired(self.ab[::-1])
+            looks = 0
+            while ab.trust_later is not None:
+                looks += 1
+                self.assertLessEqual(looks, pend.AB_TRUST_TRIES)
+                ab.tick(ab.trust_later[2])
+            self.assertEqual(looks, 1 if forget else pend.AB_TRUST_TRIES)
+
+    def test_the_timeout_is_no_option_of_busctl(self):
+        argv = pend.notify_argv("Sum", "Body")
+        self.assertEqual(argv[-1], "-1")
+        self.assertLess(argv.index("--"), argv.index("call"))
+
     def test_a_malformed_cache_entry_is_skipped(self):
         good = {"ab": self.ab.hex(), "identity": self.ab.hex()}
         with open(self.cache, "w") as f:
@@ -912,6 +963,198 @@ class Engine(unittest.TestCase):
         ab, _fp, _mgmt = self.engine()
         ab.prune({(self.ab[::-1], 2)})
         self.assertEqual(list(ab.pens), [self.static.hex()])
+
+
+RPA = bytes.fromhex("5a1122334466")  # MSB first: the top bits 01
+
+
+class Privacy(Engine):
+    """LE privacy on: the pen has our IRK and reconnects by itself."""
+
+    def setUp(self):
+        super().setUp()
+        self.ab2 = pend.ab_address(self.static, RPA)
+        self.old_mark = pend.PRIVACY_MARK, pend.STORAGE
+        pend.STORAGE = os.path.join(self.tmp.name, "bluetooth")
+        pend.PRIVACY_MARK = os.path.join(self.tmp.name, "d", "le-privacy")
+        self.old_conf, pend.BT_CONF = pend.BT_CONF, os.path.join(self.tmp.name, "main.conf")
+
+    def tearDown(self):
+        pend.PRIVACY_MARK, pend.STORAGE = self.old_mark
+        pend.BT_CONF = self.old_conf
+        super().tearDown()
+
+    def private(self, cached=None, bluez=None, up=False):
+        ab, fp, mgmt = self.engine(bluez=bluez)
+        fp.adapters[0].update(
+            host=RPA[::-1], settings=0x01 | pend.SETTING_PRIVACY, supported=pend.SETTING_PRIVACY
+        )
+        if cached is not None:
+            ab.pens = {
+                self.static.hex(): {"ab": self.ab2.hex(), "identity": self.ab2.hex(), "irk": cached}
+            }
+        if up:
+            fp.pens_up.add((0, self.ab2[::-1]))
+        return ab, fp, mgmt
+
+    def test_paired_from_the_private_address(self):
+        ab, _fp, mgmt = self.private()
+        ab.in_range(in_range(), 100.0)
+        self.assertEqual(ab.attempt.ab, self.ab2)
+        self.assertEqual(mgmt.sent[-1][2][:6], self.ab2[::-1])
+        ab.new_ltk(ltk(self.ab2))
+        ab.pair_complete(0)
+        self.assertTrue(pend.load_cache(self.cache)[self.static.hex()]["irk"])
+
+    def test_waits_until_the_digitizer_knows_a_lasting_address(self):
+        ab, fp, _m = self.private()
+        fp.ready = False
+        ab.in_range(in_range(), 100.0)
+        ab.tick(101.0)
+        self.assertIsNone(ab.attempt)
+        fp.ready = True
+        ab.tick(102.0)
+        self.assertTrue(ab.attempt.new)
+
+    def test_a_new_address_during_an_attempt_starts_it_again(self):
+        ab, fp, _m = self.private()
+        ab.in_range(in_range(), 100.0)
+        other = bytes.fromhex("6b1122334477")
+        fp.adapters[0]["host"] = other[::-1]
+        ab.tick(101.0)
+        self.assertEqual(ab.attempt.host, other)
+
+    def test_a_sleeping_pen_gets_its_chance(self):
+        bluez = FakeBluez([("/p", pend.addr_str(self.ab2), True, False)])
+        ab, fp, _m = self.private(cached=True, bluez=bluez)
+        ab.in_range(in_range(paired=True), 100.0)
+        ab.tick(100.0 + pend.AB_CHANCE + 0.1)
+        self.assertEqual((bluez.removed, ab.attempt), ([], None))  # one miss: kept
+        ab.in_range(in_range(paired=True), 110.0)
+        fp.pens_up.add((0, self.ab2[::-1]))
+        ab.tick(111.0)  # it came: the misses start anew
+        fp.pens_up.clear()
+        ab.in_range(in_range(paired=True), 120.0)
+        ab.tick(125.0)
+        self.assertEqual(bluez.removed, [])
+        ab.in_range(in_range(paired=True), 130.0)
+        ab.tick(135.0)  # the second miss in a row
+        self.assertEqual(bluez.removed, ["/p"])
+        self.assertIsNotNone(ab.attempt)
+
+    def test_paired_with_another_host_meanwhile(self):
+        bluez = FakeBluez([("/p", pend.addr_str(self.ab2), True, False)])
+        ab, _fp, _m = self.private(cached=True, bluez=bluez)
+        ab.in_range(in_range(paired=False), 100.0)
+        ab.tick(101.0)
+        self.assertEqual(bluez.removed, [])  # a chance even so
+        ab.tick(105.0)
+        self.assertEqual(bluez.removed, ["/p"])
+        self.assertIsNotNone(ab.attempt)
+
+    def test_a_connected_pen_is_never_dropped(self):
+        ab, _fp, _m = self.private(cached=True, up=True)
+        ab.in_range(in_range(paired=False), 100.0)
+        ab.tick(110.0)
+        self.assertIn(self.static.hex(), ab.pens)
+        self.assertIsNone(ab.attempt)
+
+    def test_nothing_is_dropped_when_the_screen_went_dark(self):
+        ab, fp, _m = self.private(cached=True)
+        ab.in_range(in_range(paired=False), 100.0)
+        fp.screen.active = False
+        ab.tick(110.0)
+        self.assertIn(self.static.hex(), ab.pens)
+        fp.screen.active = True
+
+    def test_an_old_bond_is_made_anew_once(self):
+        ab, _fp, _m = self.private(cached=False)
+        ab.in_range(in_range(paired=True), 100.0)
+        ab.tick(100.5)
+        self.assertFalse(ab.attempt.new)  # silent
+        ab.new_ltk(ltk(self.ab2))
+        ab.pair_complete(0)
+        self.assertTrue(ab.pens[self.static.hex()]["irk"])
+
+    def off(self, links=()):
+        bluez = FakeBluez()
+        ab, fp, mgmt = self.engine(bluez=bluez)
+        fp.adapters[0]["supported"] = pend.SETTING_PRIVACY
+        mgmt.links = list(links)
+        return ab, fp, bluez
+
+    def test_privacy_is_turned_on_once(self):
+        ab, _fp, bluez = self.off()
+        ab.in_range(in_range(), 100.0)
+        self.assertEqual(bluez.restarts, 1)
+        self.assertTrue(os.path.exists(pend.PRIVACY_MARK))
+        self.assertEqual(os.listdir(pend.STORAGE), [pend.addr_str(HOST)])
+        self.assertIsNone(ab.attempt)
+        ab.in_range(in_range(), 110.0)  # still off (the user's own setting): the old way
+        self.assertEqual(bluez.restarts, 1)
+        self.assertEqual(ab.attempt.ab, self.ab)
+
+    def test_no_restart_when_bluetoothd_had_a_privacy_setting(self):
+        for text, restarts in (
+            ("[General]\nPrivacy = off\n", 0),
+            ("[General]\nPrivacy = device\n", 0),
+            ("[General]\n#Privacy = off\nName = \xe9\n", 1),
+        ):
+            with open(pend.BT_CONF, "w", encoding="latin-1") as f:
+                f.write(text)
+            ab, _fp, bluez = self.off()  # a new run each time
+            ab.in_range(in_range(), 100.0)
+            self.assertEqual(getattr(bluez, "restarts", 0), restarts, text)
+            self.assertEqual(ab.attempt is None, bool(restarts))
+
+    def test_no_restart_when_the_links_are_not_known(self):
+        ab, fp, bluez = self.off()
+        fp.connections = lambda _i: None
+        ab.in_range(in_range(), 100.0)
+        self.assertFalse(hasattr(bluez, "restarts"))
+        self.assertIsNotNone(ab.attempt)
+
+    def test_a_scan_is_not_the_pens_miss(self):
+        bluez = FakeBluez([("/p", pend.addr_str(self.ab2), True, False)])
+        ab, _fp, _m = self.private(cached=True, bluez=bluez)
+        ab.in_range(in_range(paired=True), 100.0)
+        ab.discovering.add(0)
+        ab.tick(105.0)
+        ab.discovering.clear()
+        ab.in_range(in_range(paired=True), 110.0)
+        ab.tick(115.0)  # the first real miss
+        self.assertEqual(bluez.removed, [])
+        self.assertIn(self.static.hex(), ab.pens)
+
+    def test_the_bond_stays_until_a_pairing_can_follow(self):
+        for irk in (True, False):
+            bluez = FakeBluez([("/p", pend.addr_str(self.ab2), True, False)])
+            ab, fp, _m = self.private(cached=irk, bluez=bluez)
+            fp.ready = False  # the address's last seconds
+            ab.in_range(in_range(paired=not irk), 100.0)
+            ab.tick(105.0)
+            self.assertEqual(bluez.removed, [])
+            ab.tick(120.0)
+            self.assertIn(self.static.hex(), ab.pens)
+            self.assertIsNone(ab.chance)
+            ab.in_range(in_range(paired=not irk), 130.0)
+            ab.tick(135.0)
+            fp.ready = True
+            ab.tick(136.0)
+            self.assertEqual(bluez.removed, ["/p"])
+            self.assertIsNotNone(ab.attempt)
+
+    def test_not_under_someones_headphones(self):
+        ab, _fp, bluez = self.off(links=[(bytes(6), 0)])
+        ab.in_range(in_range(), 100.0)
+        self.assertFalse(hasattr(bluez, "restarts"))
+        self.assertIsNotNone(ab.attempt)
+
+
+# the Engine tests are not to run a second time with the subclass
+for _name in dir(Engine):
+    if _name.startswith("test_"):
+        setattr(Privacy, _name, None)
 
 
 class Quiet(unittest.TestCase):
@@ -1015,10 +1258,188 @@ class Restart(Quiet):
                 pend.STATE_DIR, pend.STATE_FILE, pend.scan_storage, pend.AB_JUSTWORKS = old
 
 
+class HostAddress(Quiet):
+    def setUp(self):
+        super().setUp()
+        self.d = tempfile.TemporaryDirectory()
+        self.old = pend.STATE_DIR, pend.STATE_FILE, pend.RPA_FILE, pend.time.monotonic
+        pend.STATE_DIR, pend.STATE_FILE = self.d.name, os.path.join(self.d.name, "autobond")
+        pend.RPA_FILE = os.path.join(self.d.name, "host-address")
+        self.now = 1000.0
+        pend.time.monotonic = lambda: self.now
+        self.m = FakeMgmt()
+        self.p = pend.Pend(self.m, pend.AutoBond(chores=pend.Chores(threaded=False)), FakeScreen())
+        self.p.adapters[0] = {
+            "addr": HOST[::-1],
+            "powered": True,
+            "settings": 0x01 | pend.SETTING_PRIVACY,
+        }
+
+    def tearDown(self):
+        pend.STATE_DIR, pend.STATE_FILE, pend.RPA_FILE, pend.time.monotonic = self.old
+        self.d.cleanup()
+        super().tearDown()
+
+    def random(self, addr):
+        self.p.saw_address(0, pend.addr_from_str(addr), self.now)
+
+    def state(self):
+        with open(pend.STATE_FILE) as f:
+            return f.read()
+
+    def test_follows_the_kernel(self):
+        self.p.publish()
+        self.assertIn("host ffffffffffff public\n", self.state())  # never the public address
+        self.p.look_host(self.now)
+        self.assertIn(pend.OP_ADD_DEVICE, self.m.ops())  # none yet: one is asked for
+        self.assertIn(pend.OP_REMOVE_DEVICE, self.m.ops())
+        self.now += 1
+        self.random("5A:11:22:33:44:66")
+        self.assertIn("host 5a1122334466 random\n", self.state())
+        self.assertFalse(self.p.host_ready(self.now))  # not told yet
+        self.now += pend.AB_HOST_TOLD
+        self.assertTrue(self.p.host_ready(self.now))
+
+    def test_an_expired_address_is_replaced_before_a_pairing(self):
+        self.random("5A:11:22:33:44:66")
+        self.m.commands.clear()
+        self.now += pend.RPA_TIMEOUT - 5
+        self.assertFalse(self.p.host_ready(self.now))  # it would run out in the attempt
+        self.assertEqual(self.m.commands, [])
+        self.now += 10
+        self.assertFalse(self.p.host_ready(self.now))
+        self.assertIn(pend.OP_ADD_DEVICE, self.m.ops())
+        self.random("6B:11:22:33:44:77")
+        self.now += pend.AB_HOST_TOLD
+        self.assertTrue(self.p.host_ready(self.now))
+
+    def test_a_reset_and_other_addresses(self):
+        self.random("5A:11:22:33:44:66")
+        self.p.saw_address(0, None, self.now)  # the controller was reset
+        self.assertIn("host ffffffffffff public\n", self.state())
+        self.random("3A:11:22:33:44:66")  # not a resolvable one
+        self.assertIn("host ffffffffffff public\n", self.state())
+
+    def test_a_reset_is_not_undone_by_a_restart(self):
+        self.random("5A:11:22:33:44:66")
+        self.p.saw_address(0, None, self.now)
+        self.assertEqual(pend.load_rpas(), {})
+
+    def test_no_answer_is_not_no_connection(self):
+        self.assertEqual(self.p.connections(0), [])
+        self.m.command = lambda *_a: (None, b"")
+        self.assertIsNone(self.p.connections(0))
+        self.p.links_now(0)
+
+    def test_what_settings_is_told(self):
+        old, pend.READY_FILE = pend.READY_FILE, os.path.join(self.d.name, "ready")
+        self.addCleanup(setattr, pend, "READY_FILE", old)
+        ab, a = self.p.autobond, self.p.adapters[0]
+        ab.key, ab.oob, ab.pens = bytes(16), {0: True}, {"00": {"irk": True}}
+
+        def told():
+            self.p.tell_ready(self.now)
+            with open(pend.READY_FILE) as f:
+                return f.read().split()
+
+        pid = str(os.getpid())
+        self.assertEqual(told(), [pid, "comes-back"])
+        ab.pens = {"00": {}}  # a bond without our identity key
+        self.assertEqual(told(), [pid])
+        ab.pens = {"00": {"irk": True}}
+        a["settings"] = 0x01  # Privacy = off
+        self.assertEqual(told(), [pid])
+        ab.oob = {}
+        self.p.tell_ready(self.now)
+        self.assertFalse(os.path.exists(pend.READY_FILE))
+
+    def test_kept_for_a_restart(self):
+        self.random("5A:11:22:33:44:66")
+        self.assertEqual(os.stat(pend.RPA_FILE).st_mode & 0o777, 0o600)
+        self.assertEqual(pend.load_rpas(), {0: (bytes.fromhex("66443322115a"), self.now)})
+        with open(pend.RPA_FILE, "w") as f:
+            f.write("0 zz 1\n")
+        self.assertEqual(pend.load_rpas(), {})
+
+    def test_the_monitor(self):
+        def pkt(kind, opcode, params=b""):
+            body = struct.pack("<HB", opcode, len(params)) + params
+            return struct.pack("<HHH", kind, 0, len(body)) + body
+
+        m = pend.Monitor
+        addr = bytes(range(6))
+        self.assertEqual(m.parse(pkt(2, 0x2005, addr)), (0, addr))
+        self.assertEqual(m.parse(pkt(2, 0x0C03)), (0, None))
+        for other in (pkt(3, 0x2005, addr), pkt(2, 0x2006, addr), pkt(2, 0x2005), b""):
+            self.assertIsNone(m.parse(other))
+        # the filter itself, on a socket pair: only the two commands pass
+        import ctypes
+
+        a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        prog = ctypes.create_string_buffer(m.program())
+        b.setsockopt(
+            socket.SOL_SOCKET, 26, struct.pack("HP", (len(prog) - 1) // 8, ctypes.addressof(prog))
+        )
+        b.setblocking(False)
+        for p in (pkt(3, 0x2005, addr), pkt(2, 0x2005, addr), pkt(2, 0x200D), pkt(2, 0x0C03)):
+            try:
+                a.send(p)
+            except PermissionError:
+                pass  # a unix sender is told of the filter
+        self.assertEqual(b.recv(64), pkt(2, 0x2005, addr))
+        self.assertEqual(b.recv(64), pkt(2, 0x0C03))
+        self.assertRaises(BlockingIOError, b.recv, 64)
+        a.close()
+        b.close()
+
+    def test_flags(self):
+        self.assertEqual(pend.flags_with_resolution(7, 0), 4)
+        self.assertEqual(pend.flags_with_resolution(7, 0, True), 6)
+        self.assertEqual(pend.flags_with_resolution(5, 4, True), None)
+        self.assertEqual(pend.flags_with_resolution(3, 0, True), None)
+
+
+class Main(Quiet):
+    def test_without_the_monitor_the_rest_runs(self):
+        class Over(Exception):
+            pass
+
+        seen = []
+
+        class FakeRun:
+            def __init__(self, m, _autobond, _screen, monitor):
+                seen.append((m, monitor))
+
+            def run(self, _haptics):
+                raise Over
+
+        def no_monitor():
+            raise OSError(errno.EPERM, "HCI monitor")
+
+        class M:
+            def close(self):
+                pass
+
+        m = M()
+        fakes = {
+            "Haptics": lambda: None,
+            "AutoBond": lambda: None,
+            "Screen": lambda: None,
+            "Monitor": no_monitor,
+            "Mgmt": lambda: m,
+            "Pend": FakeRun,
+            "ready": lambda: None,
+        }
+        with unittest.mock.patch.multiple(pend, **fakes):
+            with unittest.mock.patch.object(pend.time, "sleep", side_effect=Over):
+                self.assertRaises(Over, pend.main)
+        self.assertEqual(seen, [(m, None)])
+
+
 class Notify(unittest.TestCase):
     def test_the_call(self):
         argv = pend.notify_argv("Pen paired", "body")
-        self.assertEqual(argv[:3], ["busctl", "--user", "call"])
+        self.assertEqual(argv[:4], ["busctl", "--user", "--", "call"])
         self.assertIn("org.freedesktop.Notifications", argv)
         self.assertEqual(
             argv[argv.index("susssasa{sv}i") + 4 : argv.index("susssasa{sv}i") + 6],

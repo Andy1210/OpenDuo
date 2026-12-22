@@ -211,6 +211,7 @@ depends = ["python3", "systemd", "udev", "bluez"]
 enable = ["duo2-touchd.service", "duo2-pend.service"]
 restart = ["duo2-pend.service"]
 check = ["/etc/systemd/system/duo2-touchd.service", "/usr/local/sbin/duo2-pend",
+         "/usr/local/sbin/duo2-bt-conf", "/etc/systemd/system/bluetooth.service.d/20-duo2-privacy.conf",
          "/usr/local/lib/duo2-touch-tools/pen-fw.py", "/usr/local/lib/duo2-touch/duo2-touchd",
          "/etc/duo2/touch-calibration", "enabled:duo2-touchd.service", "enabled:duo2-pend.service"]
 

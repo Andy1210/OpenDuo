@@ -100,6 +100,7 @@ import json
 import math
 import os
 import queue
+import re
 import select
 import socket
 import struct
@@ -117,6 +118,7 @@ OP_SET_BONDABLE = 0x0009
 OP_GET_CONNECTIONS = 0x0015
 OP_PAIR_DEVICE, OP_CANCEL_PAIR_DEVICE, OP_USER_CONFIRM_REPLY = 0x0019, 0x001A, 0x001C
 OP_ADD_REMOTE_OOB_DATA, OP_REMOVE_REMOTE_OOB_DATA = 0x0021, 0x0022
+OP_ADD_DEVICE, OP_REMOVE_DEVICE = 0x0033, 0x0034
 OP_GET_DEVICE_FLAGS, OP_SET_DEVICE_FLAGS = 0x004F, 0x0050
 EV_CMD_COMPLETE, EV_CMD_STATUS = 0x0001, 0x0002
 EV_INDEX_ADDED, EV_INDEX_REMOVED, EV_NEW_SETTINGS = 0x0004, 0x0005, 0x0006
@@ -126,14 +128,16 @@ EV_USER_CONFIRM_REQUEST, EV_AUTH_FAILED, EV_DISCOVERING = 0x000F, 0x0011, 0x0013
 EV_NEW_IRK, EV_DEVICE_ADDED, EV_DEVICE_UNPAIRED = 0x0018, 0x001A, 0x0016
 EV_DEVICE_FLAGS_CHANGED = 0x002A
 
-SETTING_POWERED, SETTING_BONDABLE = 0x01, 0x10
-FLAG_ADDRESS_RESOLUTION = 0x04
+SETTING_POWERED, SETTING_BONDABLE, SETTING_PRIVACY = 0x01, 0x10, 0x2000
+FLAG_DEVICE_PRIVACY, FLAG_ADDRESS_RESOLUTION = 0x02, 0x04
 BDADDR_LE_PUBLIC, BDADDR_LE_RANDOM = 1, 2
 LTK_AUTHENTICATED = 0x01  # mgmt New Long Term Key: an authenticated legacy key
 
 STORAGE = "/var/lib/bluetooth"
 STATE_DIR = "/run/duo2-pen"
 STATE_FILE = STATE_DIR + "/autobond"
+# 0644, for Duo Settings > Pen (Pend.tell_ready): a pen pairs by itself, and comes back by itself
+READY_FILE = STATE_DIR + "/ready"
 
 
 def log(msg):
@@ -194,17 +198,25 @@ def scan_storage(adapter_addr_le):
     return out
 
 
-def flags_with_resolution(supported, current):
-    """The flags to set, or None when nothing is to be done."""
-    if not supported & FLAG_ADDRESS_RESOLUTION or current & FLAG_ADDRESS_RESOLUTION:
+def flags_with_resolution(supported, current, privacy=False):
+    """The flags to set, or None when nothing is to be done. With LE privacy on, device
+    privacy mode too (as Android; the kernel updates its lists at once only with it)."""
+    want = FLAG_ADDRESS_RESOLUTION | (FLAG_DEVICE_PRIVACY if privacy else 0)
+    new = current | want & supported
+    if not supported & FLAG_ADDRESS_RESOLUTION or new == current:
         return None
-    return current | FLAG_ADDRESS_RESOLUTION
+    return new
 
 
-def autobond_text(host_le, powered, pen_link):
+def is_rpa(addr_le):
+    """A resolvable private address (the top two bits 01). Pure."""
+    return len(addr_le) == 6 and addr_le[5] & 0xC0 == 0x40
+
+
+def autobond_text(host_le, powered, pen_link, random=False):
     lines = ["# duo2-pend -> duo2-touchd: the AutoBond host state (the stock touch-pen HAL's)"]
     if host_le:
-        lines.append("host %s public" % host_le[::-1].hex())
+        lines.append("host %s %s" % (host_le[::-1].hex(), "random" if random else "public"))
     lines.append("adapter %s" % ("on" if powered else "off"))
     lines.append("pen-link %s" % ("up" if pen_link else "down"))
     return "\n".join(lines) + "\n"
@@ -1401,8 +1413,8 @@ def write_state(text):
 # AutoBond address. bluetoothd stores the keys from the kernel's events and connects the
 # pen's HID as for any bonded LE device. The rules are the stock app's:
 #  - cached here and the pen says it is paired with this host (bit 1): nothing (the pen
-#    reconnects by itself when its button is pressed; it does not for coming into range,
-#    measured); but when a link of it fails its authentication (a key the pen no longer
+#    reconnects by itself when it is picked up, if it has our identity key: LE privacy on,
+#    want_privacy); but when a link of it fails its authentication (a key the pen no longer
 #    has: Android re-paired it after a dual boot), our bond is dropped (at most every
 #    AB_DROP_GAP s) and the next approach pairs;
 #  - cached and the pen says it is not paired: its bond is gone: ours is dropped too, and
@@ -1430,10 +1442,26 @@ AB_TIMEOUT = 10.0  # s an attempt may take (stock: 5 s, then cancelBondProcess)
 AB_RETRY = 30.0  # s from a failed attempt to the next one
 AB_SETTLE = 10.0  # s after a pairing in which a report says nothing about it (it may predate it)
 AB_DROP_GAP = 300.0  # s: a failed authentication drops a bond at most this often
-# The fallback while the pen does not reconnect through its AutoBond bond (measured on
-# 2026-12-21: after its idle drop it advertised to us for neither a press nor an approach):
-# a pen paired here that comes into range with its link down is paired anew at once.
+# A pen paired without our identity key never comes back after its idle drop (measured on
+# 2026-12-21): when it comes into range with its link down it is paired anew at once.
+# With LE privacy on, the pen holds our IRK and connects by itself when it is picked up:
+# such a bond ("irk" in the cache) first gets AB_CHANCE s at an approach, and is paired anew
+# only when the pen says it is not paired with this host, or did not come AB_MISSES times.
 AB_REPAIR = True
+AB_CHANCE = 4.0
+AB_MISSES = 2
+AB_HOST_TOLD = 1.5  # s from a new host address to a pairing: duo2-touchd reads it every second
+AB_HOST_MARGIN = AB_TIMEOUT + 2.0  # s: an address with less left to live starts no pairing
+AB_POKE_GAP = 3.0  # s: the kernel is asked for a new address at most this often
+AB_POKE_ADDR = bytes([0x02, 0, 0, 0, 0, 0xC0])  # LSB first: a made-up device (Pend.poke)
+RPA_TIMEOUT = 900  # s a private address of the host lasts (the kernel's default)
+RPA_FILE = STATE_DIR + "/host-address"  # 0600: the current one, for this daemon's restart
+# duo2-bt-conf: LE privacy on from now on (it looks for this path in this file, too: a
+# duo2-pend that does not know it, after a rollback, gets no privacy)
+PRIVACY_MARK = "/var/lib/duo2-pen/le-privacy"
+BT_CONF = "/run/duo2-bt/main.conf"  # what bluetoothd was started with (duo2-bt-conf)
+AB_TRUST_GAP = 15.0  # s: bluetoothd had no device for a new bond yet: looked for again
+AB_TRUST_TRIES = 8
 AB_REPAIR_GAP = 20.0  # s: at most one such re-pairing this often
 AB_REPAIR_WINDOW = 6.0  # s after the report: the pen is still near enough for its key
 DISCONN_AUTH_FAILURE = 0x04  # mgmt Device Disconnected's reason
@@ -1634,6 +1662,7 @@ def notify_argv(summary, body):
     return [
         "busctl",
         "--user",
+        "--",  # the timeout, -1, is no option
         "call",
         "org.freedesktop.Notifications",
         "/org/freedesktop/Notifications",
@@ -1761,6 +1790,18 @@ class BlueZ:
             ["call", "org.bluez", adapter, "org.bluez.Adapter1", "RemoveDevice", "o", path]
         )
         return None if rc == 0 else (err or "rc %d" % rc)
+
+    @staticmethod
+    def restart():
+        try:
+            r = subprocess.run(
+                ["systemctl", "restart", "bluetooth.service"], capture_output=True, timeout=60
+            )
+            err = "exit %d" % r.returncode if r.returncode else None
+        except (OSError, subprocess.SubprocessError) as e:
+            err = str(e)
+        if err:
+            log("AutoBond: starting bluetoothd again: %s" % err)
 
     def trust(self, path):
         rc, _out, err = self.run(
@@ -1946,6 +1987,7 @@ class Attempt:
         self.deadline = now + AB_TIMEOUT
         self.bondable_was = None  # False: we made the adapter bondable for the attempt
         self.bondable_now = None  # what the adapter is as far as we know (during it)
+        self.privacy = False  # our IRK was offered to the pen (LE privacy on)
         self.irk_identity = None  # (addr LSB first, type) from a New IRK for the AB address
         self.identity = None  # (addr LSB first, type) from New LTK
         self.ltk_types = set()
@@ -1984,7 +2026,12 @@ class AutoBond:
         self.paired_at = {}  # static hex -> monotonic time of the pairing
         self.known = set(self.pens)  # static hex of the pens paired here (this run's too)
         self.last_drop = None
-        self.repair = None  # (index, static, pen id, report time, addrs): pair after removal
+        # (index, static, pen id, report time, addrs, a re-pairing): paired once the old
+        # bond is removed and the digitizer knows a host address that lasts
+        self.repair = None
+        self.chance = None  # (static hex, index, static, pen id, report time, says paired)
+        self.misses = collections.Counter()  # static hex -> approaches it did not connect at
+        self.privacy_tried = False
         self.last_repair = -1e9
         self.last_report = (None, -1e9)
         self.discovering = set()  # adapter indexes
@@ -1994,6 +2041,8 @@ class AutoBond:
         self.removing = collections.Counter()
         self.removing_lock = threading.Lock()
         self.chore_seq = 0  # each chore its own name: a second one is never dropped
+        # (identity, static address, when, tries left): a new bond still to be trusted
+        self.trust_later = None
 
     def attach(self, pend):
         """A new mgmt socket (Pend): what the kernel was asked before is not known any more.
@@ -2187,6 +2236,15 @@ class AutoBond:
                 }[rule],
             ),
         )
+        if cached and rule != "settle" and self.pens[sk].get("irk"):
+            # It has our IRK: it comes by itself. Asleep is not lost: a chance first (tick).
+            if self.pen_link_up(sk):
+                self.misses.pop(sk, None)
+            elif AB_REPAIR and self.repair is None and self.chance is None:
+                self.chance = (sk, index, static, r["pen_id"], now, r["paired"])
+            return
+        if rule != "settle" and self.want_privacy(index, adapter):
+            return  # bluetoothd starts again; the next approach goes on
         if rule == "watch":
             if (
                 AB_REPAIR
@@ -2195,13 +2253,16 @@ class AutoBond:
                 and now - self.last_repair >= AB_REPAIR_GAP
                 and self.attempt is None
             ):
-                self.start_repair(index, sk, static, r["pen_id"], now)
+                if self.pend.host_ready(now):
+                    self.start_repair(index, sk, static, r["pen_id"], now)
+                else:  # its bond stays until a pairing can follow (take_chance)
+                    self.chance = (sk, index, static, r["pen_id"], now - AB_CHANCE, False)
             return
         if rule == "forget":
             self.forget(sk, "the pen says it is not paired with this host")
             return
         if rule == "pair":
-            ab = ab_address(static, adapter["addr"][::-1])
+            ab = ab_address(static, self.host_msb(adapter))
             why = ab_gate(
                 self.pend.screen.active,
                 adapter["powered"],
@@ -2216,7 +2277,60 @@ class AutoBond:
                 self.say_once("pair-gate", "AutoBond: not pairing now: %s" % why)
                 return
             self.said.pop("pair-gate", None)
+            if not self.pend.host_ready(now):
+                self.repair = (index, static, r["pen_id"], now, [], False)
+                return
             self.pair(index, adapter, static, r["pen_id"], now)
+
+    @staticmethod
+    def host_msb(adapter):
+        """The host's address as the digitizer is told it (MSB first): the adapter's current
+        private address with LE privacy on, else its public one."""
+        return (adapter.get("host") or adapter["addr"])[::-1]
+
+    def want_privacy(self, index, adapter):
+        """A pen is here and LE privacy is off: turn it on, once (the pen reconnects only to a
+        host whose IRK it has). It can only change while the adapter is off, so bluetoothd
+        is started again with its Privacy setting (duo2-bt-conf), but not under someone's
+        headphones or keyboard: then the pen is paired the old way for now. True: started."""
+        if (
+            self.privacy_tried
+            or adapter["settings"] & SETTING_PRIVACY
+            or not adapter.get("supported", 0) & SETTING_PRIVACY
+        ):
+            return False
+        if privacy_asked():
+            self.say_once(
+                "privacy",
+                "AutoBond: LE privacy is off although bluetoothd was started with a Privacy "
+                "setting (main.conf's own, or no identity key): left so",
+            )
+            return False
+        links = self.pend.connections(index)
+        if links is None:
+            return False  # not known who is connected
+        pens = self.pen_addrs() | {a for _i, a in self.pend.pens_up}
+        if any(a not in pens for a, _t in links):
+            self.say_once(
+                "privacy",
+                "AutoBond: LE privacy is off; turned on when no other device is connected",
+            )
+            return False
+        self.privacy_tried = True
+        try:
+            # duo2-bt-conf puts the phone's identity key there: an adapter never used has none
+            os.makedirs(
+                os.path.join(STORAGE, addr_str(adapter["addr"][::-1])), mode=0o700, exist_ok=True
+            )
+            os.makedirs(os.path.dirname(PRIVACY_MARK), mode=0o755, exist_ok=True)
+            with open(PRIVACY_MARK, "w"):
+                pass
+        except OSError as e:
+            log("AutoBond: LE privacy: %s" % e)
+            return False
+        log("AutoBond: a pen is here: LE privacy on (bluetoothd starts again)")
+        self.chores.submit("LE privacy", self.bluez.restart)
+        return True
 
     def self_check(self, static):
         """The key against a bonded pen (pen-ab-check's rule): its static address (a manual
@@ -2231,8 +2345,9 @@ class AutoBond:
         ]
         if not pens or adapter is None:
             return
-        ab = ab_address(static, adapter["addr"][::-1])
-        hit = static[::-1] in pens or ab[::-1] in pens
+        ab = ab_address(static, self.host_msb(adapter))
+        ours = [a[::-1] for a in self.entry_addrs(self.pens.get(static.hex(), {}))]
+        hit = any(a in pens for a in [static[::-1], ab[::-1]] + ours)
         self.say_once(
             "selfcheck",
             "AutoBond: the key gives %s"
@@ -2253,12 +2368,13 @@ class AutoBond:
 
     # -- pairing -------------------------------------------------------------------------------
     def pair(self, index, adapter, static, pen_id, now, repair=False):
-        host_msb = adapter["addr"][::-1]
+        host_msb = self.host_msb(adapter)
         ab = ab_address(static, host_msb)
         method = self.method(index)
         tk = bytearray(os.urandom(16)) if method == "oob" else bytearray(16)
         new = not repair and static.hex() not in self.known
         a = Attempt(index, host_msb, static, ab, pen_id, tk, method, now, new)
+        a.privacy = bool(adapter.get("settings", 0) & SETTING_PRIVACY)
         m = self.pend.m
         try:
             if method == "oob":
@@ -2359,12 +2475,37 @@ class AutoBond:
             if on != a.bondable_now:
                 a.bondable_now = a.bondable_was = on
 
+    def trust_again(self, now):
+        """A new bond bluetoothd did not show at once: looked for again, while it is ours."""
+        if self.trust_later is None or now < self.trust_later[2] or self.attempt is not None:
+            return
+        ident, static, _when, left = self.trust_later
+        self.trust_later = None
+        if ident[::-1] not in self.pen_addrs():
+            return
+        self.chore_seq += 1
+        self.chores.submit(
+            "trust the pen (%d)" % self.chore_seq,
+            lambda: self.after_pairing(ident, static, left=left),
+        )
+
     def tick(self, now):
+        self.trust_again(now)
         a = self.attempt
         if a is not None and now >= a.deadline:
             self.finish(False, "no pairing within %.0f s" % AB_TIMEOUT)
-        if self.repair is not None and not self.removal_pending(self.repair[4]):
-            index, static, pen_id, since, _addrs = self.repair
+        elif a is not None and a.index in self.pend.adapters:
+            if self.host_msb(self.pend.adapters[a.index]) != a.host:
+                # the pen aims at the address it was told: again with the new one
+                self.finish(False, "the host's private address changed")
+                self.repair = (a.index, a.static, a.pen_id, now, [a.ab], not a.new)
+        self.take_chance(now)
+        if (
+            self.repair is not None
+            and not self.removal_pending(self.repair[4])
+            and (self.pend.host_ready(now) or now - self.repair[3] > AB_REPAIR_WINDOW)
+        ):
+            index, static, pen_id, since, _addrs, again = self.repair
             self.repair = None
             _i, adapter = self.pend.adapter()
             why = ab_gate(
@@ -2381,7 +2522,42 @@ class AutoBond:
             if why:
                 log("AutoBond: the pen is paired anew at its next approach: %s" % why)
             else:
-                self.pair(index, adapter, static, pen_id, now, repair=True)
+                self.pair(index, adapter, static, pen_id, now, repair=again)
+
+    def take_chance(self, now):
+        """A pen that has our IRK came into range with its link down: it had AB_CHANCE s to
+        connect. Paired anew only when it says it is not paired with this host (Android
+        paired it meanwhile), or missed AB_MISSES approaches in a row."""
+        if self.chance is None:
+            return
+        sk, index, static, pen_id, since, paired = self.chance
+        if sk not in self.pens or not self.pend.screen.active or self.attempt is not None:
+            self.chance = None
+        elif self.pen_link_up(sk):
+            self.chance = None
+            self.misses.pop(sk, None)
+        elif now - since >= AB_CHANCE:
+            if index in self.discovering or self.method(index) is None:
+                self.chance = None  # a scan keeps the pen from connecting: not its miss
+                return
+            missed = self.misses[sk] + 1
+            keep = None
+            if paired and missed < AB_MISSES:
+                keep = "the pen in range did not connect"
+            elif now - self.last_repair < AB_REPAIR_GAP:
+                keep = "the pen was paired anew just now"
+            elif not self.pend.host_ready(now):
+                # the bond goes only when a pairing can follow at once
+                if now - since < AB_CHANCE + AB_REPAIR_WINDOW:
+                    return
+                keep = "no lasting private address yet"
+            self.chance = None
+            if keep:
+                self.misses[sk] = missed
+                log("AutoBond: %s: its bond is kept for now" % keep)
+                return
+            self.misses.pop(sk, None)
+            self.start_repair(index, sk, static, pen_id, now)
 
     def start_repair(self, index, sk, static, pen_id, now):
         """AB_REPAIR: our bond of a pen that did not come back by itself is removed (the
@@ -2391,7 +2567,7 @@ class AutoBond:
         self.save()
         self.last_repair = now
         addrs = self.entry_addrs(v or {})
-        self.repair = (index, static, pen_id, now, addrs)
+        self.repair = (index, static, pen_id, now, addrs, True)
         log("AutoBond: the pen is in range, paired, but not connected: pairing it anew")
         self.drop_bond(addrs, "remove the bond to pair anew")
 
@@ -2453,7 +2629,9 @@ class AutoBond:
             "host": a.host.hex(),
             "time": int(time.time()),
             "method": a.method,
+            "irk": a.privacy,
         }
+        self.misses.pop(sk, None)
         self.known.add(sk)
         self.paired_at[sk] = time.monotonic()
         self.save()
@@ -2510,7 +2688,7 @@ class AutoBond:
             a.bondable_was = None
 
     # -- BlueZ's devices (the worker thread) ------------------------------------------------
-    def after_pairing(self, ident, static, new=False):
+    def after_pairing(self, ident, static, new=False, left=AB_TRUST_TRIES):
         """A pen new here: the notification. Trust the new bond; remove an older manual bond
         of the same pen."""
         if new:
@@ -2531,7 +2709,22 @@ class AutoBond:
                 break
             time.sleep(1.0)
         if path is None:
-            log("AutoBond: bluetoothd has no device for the new bond (yet): not trusted")
+            # What it does show, without addresses: the reason is not known (2026-12-21,
+            # the first pairing after the pen was forgotten while Settings was scanning).
+            seen = self.bluez.devices()
+            more = left > 0
+            log(
+                "AutoBond: bluetoothd has no device for the new bond among its %d (%d paired, "
+                "%d connected): %s"
+                % (
+                    len(seen),
+                    sum(1 for d in seen if d[2]),
+                    sum(1 for d in seen if d[3]),
+                    "looking again" if more else "not trusted",
+                )
+            )
+            if more:
+                self.trust_later = (ident, static, time.monotonic() + AB_TRUST_GAP, left - 1)
             return
         err = self.bluez.trust(path)
         log("AutoBond: the pen trusted" if err is None else "AutoBond: trusting the pen: %s" % err)
@@ -2658,9 +2851,136 @@ class Mgmt:
         return None, b""
 
 
+class Monitor:
+    """The HCI monitor channel (btmon's), for the one thing nothing else tells: the random
+    address the kernel gives the controller. A socket filter in the kernel lets only two
+    commands through (LE Set Random Address, Reset): no traffic, no keys come here."""
+
+    COMMAND, RESET, SET_RANDOM = 2, 0x0C03, 0x2005  # the monitor's packet type; HCI opcodes
+
+    @staticmethod
+    def program():
+        """Classic BPF, big-endian loads of little-endian fields: the packet type at 0, the
+        HCI opcode at 6 (after the monitor's header: type, index, length). Pure."""
+
+        def swap(v):
+            return (v & 0xFF) << 8 | v >> 8
+
+        ld, jeq, ret = 0x28, 0x15, 0x06
+        code = (
+            (ld, 0, 0, 0),
+            (jeq, 0, 4, swap(Monitor.COMMAND)),
+            (ld, 0, 0, 6),
+            (jeq, 1, 0, swap(Monitor.RESET)),
+            (jeq, 0, 1, swap(Monitor.SET_RANDOM)),
+            (ret, 0, 0, 64),
+            (ret, 0, 0, 0),
+        )
+        return b"".join(struct.pack("HBBI", *c) for c in code)
+
+    @staticmethod
+    def parse(pkt):
+        """-> (adapter index, the address LSB first, None for a reset), or None. Pure."""
+        if len(pkt) < 9:
+            return None
+        kind, index, _len, opcode = struct.unpack("<HHHH", pkt[:8])
+        if kind != Monitor.COMMAND:
+            return None
+        if opcode == Monitor.RESET:
+            return index, None
+        if opcode == Monitor.SET_RANDOM and len(pkt) >= 15:
+            return index, bytes(pkt[9:15])
+        return None
+
+    def __init__(self):
+        libc = ctypes.CDLL(None, use_errno=True)
+        self.fd = libc.socket(
+            AF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC | socket.SOCK_NONBLOCK, BTPROTO_HCI
+        )
+        if self.fd < 0:
+            raise OSError(ctypes.get_errno(), "HCI monitor socket")
+        prog = ctypes.create_string_buffer(self.program())
+        fprog = struct.pack("HP", (len(prog) - 1) // 8, ctypes.addressof(prog))
+        so_attach_filter = 26
+        sa = struct.pack("<HHH", AF_BLUETOOTH, HCI_DEV_NONE, 2)  # HCI_CHANNEL_MONITOR
+        if (
+            libc.setsockopt(self.fd, socket.SOL_SOCKET, so_attach_filter, fprog, len(fprog)) < 0
+            or libc.bind(self.fd, sa, len(sa)) < 0
+        ):
+            err = ctypes.get_errno()
+            os.close(self.fd)
+            raise OSError(err, "HCI monitor")
+
+    def events(self):
+        out = []
+        while True:
+            try:
+                e = self.parse(os.read(self.fd, 256))
+            except BlockingIOError:
+                return out
+            if e is not None:
+                out.append(e)
+
+
+def privacy_asked(path=None):
+    """Whether bluetoothd was started with a Privacy setting (duo2-bt-conf's or the user's):
+    starting it again would change nothing."""
+    try:
+        with open(path or BT_CONF, encoding="utf-8", errors="surrogateescape") as f:
+            return re.search(r"^\s*Privacy\s*=", f.read(), re.M) is not None
+    except OSError:
+        return False
+
+
+def save_rpa(index, addr, now, path=None):
+    """The host's current private address and since when (this boot's monotonic clock);
+    addr None: it has none any more."""
+    rpas = load_rpas(path)
+    if addr is None:
+        if rpas.pop(index, None) is None:
+            return
+    else:
+        rpas[index] = (addr, now)
+    path = RPA_FILE if path is None else path
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            for i, (a, t) in rpas.items():
+                f.write("%d %s %.1f\n" % (i, a.hex(), t))
+    except OSError as e:
+        log("AutoBond: %s: %s" % (path, e))
+
+
+def load_rpas(path=None):
+    """{index: (address LSB first, since when)}; what is not as save_rpa writes it: left out."""
+    out = {}
+    try:
+        for line in read_text(RPA_FILE if path is None else path).splitlines():
+            i, a, t = line.split()
+            if is_rpa(bytes.fromhex(a)):
+                out[int(i)] = (bytes.fromhex(a), float(t))
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def ready():
+    """systemd: up (Type=notify): the monitor is open before bluetoothd starts."""
+    path = os.environ.get("NOTIFY_SOCKET")
+    if not path:
+        return
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto(b"READY=1", "\0" + path[1:] if path[0] == "@" else path)
+    except OSError as e:
+        log("systemd: %s" % e)
+
+
 class Pend:
-    def __init__(self, mgmt, autobond=None, screen=None):
+    def __init__(self, mgmt, autobond=None, screen=None, monitor=None):
         self.m = mgmt
+        self.monitor = monitor
         self.adapters = {}  # index -> {"addr": bytes LE, "powered": bool}
         self.devices = {}  # index -> {(addr, type): (name, irk)}
         self.irks = set()  # (index, addr, type) learned from New IRK
@@ -2672,6 +2992,67 @@ class Pend:
         self.screen = screen if screen is not None else Screen()
         self.autobond = autobond if autobond is not None else AutoBond()
         self.autobond.attach(self)
+        self.rpas = {}  # index -> (the controller's private address or None, since when)
+        if monitor is not None:
+            self.rpas.update(load_rpas())
+        self.host_told = -1e9  # when the host address last changed for the digitizer
+        self.host_line = None
+        self.told_ready = None
+        self.poked = -1e9
+
+    # -- the host's address: the controller's current private one with LE privacy on ------------
+    def saw_address(self, index, addr, now):
+        """The kernel gave the controller a random address (None: the controller was reset,
+        and has none)."""
+        host = addr if addr is not None and is_rpa(addr) else None
+        self.rpas[index] = (host, now)
+        save_rpa(index, host, now)
+        self.look_host(now)
+
+    def look_host(self, now):
+        """The adapters' host addresses: the current private one with LE privacy on."""
+        changed = False
+        for i, a in self.adapters.items():
+            host = self.rpas.get(i, (None, now))[0] if self.private(a) else None
+            if host != a.get("host"):
+                a["host"] = host
+                changed = True
+        if changed:
+            self.publish()
+        i, a = self.adapter()
+        if a is not None and self.screen.active and self.private(a) and not a.get("host"):
+            self.poke(i, now)  # none since the power-on: the digitizer needs one
+
+    @staticmethod
+    def private(a):
+        return bool(a["powered"] and a["settings"] & SETTING_PRIVACY)
+
+    def poke(self, index, now):
+        """Make the kernel start its passive scan again, which replaces a private address that
+        is missing or expired: a made-up device on its list for a moment."""
+        if now - self.poked < AB_POKE_GAP or index in self.autobond.discovering:
+            return
+        self.poked = now
+        dev = AB_POKE_ADDR + bytes([BDADDR_LE_RANDOM])
+        self.m.command(OP_ADD_DEVICE, index, dev + b"\x00")
+        self.m.command(OP_REMOVE_DEVICE, index, dev)
+
+    def host_ready(self, now):
+        """May a pairing start now: has the digitizer been told the host's address, and does
+        that last for the attempt? The kernel replaces an expired private address when the
+        pairing's scan starts, and the pen would aim at the old one: so it is replaced
+        first."""
+        i, a = self.adapter()
+        if a is None or not self.private(a):
+            return True
+        if not a.get("host"):
+            self.poke(i, now)
+            return False
+        age = now - self.rpas[i][1]
+        if age >= RPA_TIMEOUT + 1:
+            self.poke(i, now)
+            return False
+        return age < RPA_TIMEOUT - AB_HOST_MARGIN and now - self.host_told >= AB_HOST_TOLD
 
     def refresh_adapter(self, index):
         st, rp = self.m.command(OP_READ_INFO, index)
@@ -2680,8 +3061,10 @@ class Pend:
             return
         # bdaddr(6) version(1) manufacturer(2) supported(4) current(4) ...
         addr = rp[:6]
-        current = struct.unpack("<I", rp[13:17])[0]
+        supported, current = struct.unpack("<II", rp[9:17])
         self.adapters[index] = {
+            "host": self.adapters.get(index, {}).get("host"),
+            "supported": supported,
             "addr": addr,
             "powered": bool(current & SETTING_POWERED),
             "settings": current,
@@ -2735,7 +3118,8 @@ class Pend:
             if st != 0 or len(rp) < 15:
                 return  # not in the kernel's device list (yet): Device Added comes later
             supported, current = struct.unpack("<II", rp[7:15])
-        new = flags_with_resolution(supported, current)
+        privacy = bool(self.adapters.get(index, {}).get("settings", 0) & SETTING_PRIVACY)
+        new = flags_with_resolution(supported, current, privacy)
         if new is None:
             return
         st, _ = self.m.command(
@@ -2759,8 +3143,15 @@ class Pend:
     def publish(self):
         _i, a = self.adapter()
         active = self.screen.active
-        host = (a["addr"] if active else AB_OFF) if a else None
-        text = autobond_text(host, bool(a and a["powered"]), bool(self.pens_up))
+        host, random = (a["addr"] if a else None), False
+        if a and self.private(a):
+            host, random = a.get("host") or AB_OFF, bool(a.get("host"))
+        if a and not active:
+            host, random = AB_OFF, False
+        if (host, random) != self.host_line:
+            self.host_line = (host, random)
+            self.host_told = time.monotonic()
+        text = autobond_text(host, bool(a and a["powered"]), bool(self.pens_up), random)
         if write_state(text):
             log(
                 "AutoBond state: Bluetooth %s, pen link %s, AutoBond %s"
@@ -2771,11 +3162,41 @@ class Pend:
                 )
             )
 
+    def tell_ready(self, now):
+        """For Duo Settings: can a pen pair by itself (the key, the kernel)? This daemon's
+        pid while it can (a stale file names a process that is gone), no file otherwise. A
+        second line, "comes-back", when the pen paired here has our identity key and LE
+        privacy is on: only then does it connect when it is picked up."""
+        i, a = self.adapter()
+        ready = (
+            i is not None and bool(self.autobond.load_key(now)) and bool(self.autobond.oob.get(i))
+        )
+        text = None
+        if ready:
+            text = "%d\n" % os.getpid()
+            if a["settings"] & SETTING_PRIVACY and any(
+                v.get("irk") for v in self.autobond.pens.values()
+            ):
+                text += "comes-back\n"
+        if self.told_ready == (text,):
+            return
+        self.told_ready = (text,)
+        try:
+            if ready:
+                with open(READY_FILE + ".tmp", "w") as f:
+                    f.write(text)
+                os.chmod(READY_FILE + ".tmp", 0o644)
+                os.replace(READY_FILE + ".tmp", READY_FILE)
+            elif os.path.exists(READY_FILE):
+                os.unlink(READY_FILE)
+        except OSError as e:
+            log("%s: %s" % (READY_FILE, e))
+
     def connections(self, index):
-        """mgmt Get Connections: [(addr LSB first, type)] of the links up now."""
+        """mgmt Get Connections: [(addr LSB first, type)] of the links up now; None: no answer."""
         st, rp = self.m.command(OP_GET_CONNECTIONS, index)
         if st != 0 or len(rp) < 2:
-            return []
+            return None
         n = struct.unpack("<H", rp[:2])[0]
         out = []
         for i in range(n):
@@ -2787,7 +3208,7 @@ class Pend:
     def links_now(self, index):
         """The LE links up at the start (no Device Connected for them is coming): a pen that
         stayed connected across a restart of this daemon is up, not to be paired anew."""
-        for addr, t in self.connections(index):
+        for addr, t in self.connections(index) or []:
             if t not in (BDADDR_LE_PUBLIC, BDADDR_LE_RANDOM):
                 continue
             self.connected.add((index, addr))
@@ -2903,7 +3324,7 @@ class Pend:
     def run(self, haptics):
         self.haptics = haptics
         self.start()
-        last_tick = 0.0
+        last_tick = last_look = 0.0
         ab = self.autobond
         while True:
             while self.m.backlog:
@@ -2912,6 +3333,10 @@ class Pend:
             if self.screen.look(now):
                 self.publish()
             ab.link.open(now)
+            if now - last_look >= 0.9:
+                last_look = now
+                self.look_host(now)
+                self.tell_ready(now)
             ab.tick(now)
             app_fd = haptics.apps.fileno(time.monotonic())
             screen_fd = self.screen.fileno()
@@ -2923,11 +3348,16 @@ class Pend:
                 + ([app_fd] if app_fd is not None else [])
                 + ([screen_fd] if screen_fd is not None else [])
                 + link_fds
+                + ([self.monitor.fd] if self.monitor is not None else [])
             )
             # Fast for 8 s after a connection: its HID device is found within
             # 50 ms (the pen reconnects each time it comes near the screen).
             fast = time.monotonic() < self.fast_until
-            r, _, _ = select.select(fds, [], [], 0.05 if fast else 1.0)
+            wait = 0.05 if fast else 0.25 if ab.repair is not None else 1.0
+            r, _, _ = select.select(fds, [], [], wait)
+            if self.monitor is not None and self.monitor.fd in r:
+                for i, addr in self.monitor.events():
+                    self.saw_address(i, addr, time.monotonic())
             if haptics.keys is not None and haptics.keys in r:
                 haptics.key_events()
             if app_fd is not None and app_fd in r:
@@ -2973,15 +3403,24 @@ def main():
     haptics = Haptics()  # across mgmt reopenings (its thread, its devices)
     autobond = AutoBond()  # its socket, its thread, its cache
     screen = Screen()
+    monitor = None
     while True:
+        if monitor is None:
+            try:
+                monitor = Monitor()  # open across mgmt reopenings: it misses nothing
+            except OSError as e:  # the haptics and the address resolution work without it
+                log("HCI monitor: %s: with LE privacy on no pen is paired" % e)
         try:
             m = Mgmt()
         except OSError as e:
             log("mgmt: %s; again in 10 s" % e)
+            ready()
             time.sleep(10)
             continue
         try:
-            Pend(m, autobond, screen).run(haptics)
+            p = Pend(m, autobond, screen, monitor)
+            ready()
+            p.run(haptics)
         except OSError as e:
             log("mgmt: %s; reopening" % e)
             time.sleep(2)

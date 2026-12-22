@@ -17,9 +17,9 @@ writes it, the shell reads it at every press), `key = value`:
     hold = quick_menu        # the quick menu on that panel
     # or: off
 
-Nothing happens while the screen is dark or locked (the button does not wake
-the phone, and a note app or a screenshot over the lock screen would get
-round it).
+Nothing of this happens while the screen is dark or locked (on a dark screen a
+press only wakes it, which duo-wc does; a note app or a screenshot over the
+lock screen would get round it).
 
 The battery: BlueZ shows the pen's GATT battery as org.bluez.Battery1; at or
 below LOW per cent the shell says so once, and again only after the pen was

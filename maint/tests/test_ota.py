@@ -481,7 +481,7 @@ class Jobs(unittest.TestCase):
 class Notify(unittest.TestCase):
     def test_argv(self):
         a = notify.notify_argv("Updates", "icon", "Sum", "Body", action="default")
-        self.assertEqual(a[:3], ["busctl", "--user", "call"])
+        self.assertEqual(a[:4], ["busctl", "--user", "--", "call"])  # -1 is no option
         self.assertIn("susssasa{sv}i", a)
         self.assertEqual(a[a.index("Body") + 1 : a.index("Body") + 4], ["2", "default", "Open"])
         self.assertEqual(notify.notify_argv("U", "i", "S", "B")[a.index("Body") + 1], "0")

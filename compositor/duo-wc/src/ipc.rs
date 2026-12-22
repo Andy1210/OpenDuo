@@ -30,6 +30,7 @@
 //! -> {"id":14,"request":"unsplit","output":"DSI-1"}
 //! -> {"id":15,"request":"focus_output","output":"DSI-2"}
 //! -> {"id":16,"request":"set_posture","posture":"closed"}      (duo-posed)
+//! -> {"id":16,"request":"posture_lost"}      (duo-posed: its sensors are gone, the last one may be old)
 //! -> {"id":17,"request":"ambient","action":"glance"}            (peek | glance | off)
 //! -> {"id":18,"request":"home","output":"DSI-2"}
 //! -> {"id":19,"request":"toggle_span","window":3}
@@ -254,6 +255,9 @@ pub enum Request {
         /// The posture.
         posture: String,
     },
+    /// duo-posed lost its sensors: the last posture may be old. The pen's
+    /// button does not wake the screen until the next `set_posture`.
+    PostureLost,
     /// Show or end an ambient screen by hand (testing): `peek`, `glance`
     /// (ends by itself after 5 s) or `off` (the panels as they were).
     Ambient {
@@ -552,6 +556,7 @@ pub fn class(request: &Request) -> Class {
         Request::ExpectWindow { .. } => Class::Hint,
         Request::Confirm { .. } => Class::Confirm,
         Request::SetPosture { .. }
+        | Request::PostureLost
         | Request::SetPose { .. }
         | Request::SetRotation { .. }
         | Request::SetPower { .. } => Class::Sensors,
@@ -840,6 +845,14 @@ fn handle_line(state: &mut DuoWc, line: &[u8], stream: &UnixStream, role: Role) 
             }),
             None,
         );
+    }
+    if matches!(envelope.request, Request::SetPosture { .. }) {
+        state.posture_teller = match role {
+            Role::Sensors => {
+                crate::trust::peer_cred(stream).ok().map(|(pid, _, _)| crate::ambient::Teller::Daemon(pid))
+            }
+            _ => Some(crate::ambient::Teller::Hand),
+        };
     }
     if let Request::TrustedSocket { kind } = &envelope.request {
         return match trusted_socket(state, kind) {
@@ -1322,6 +1335,11 @@ fn dispatch(state: &mut DuoWc, request: Request) -> Result<serde_json::Value> {
                 "posture": state.posture,
                 "ambient": state.ambient.map(|k| k.name()),
             }))
+        }
+        Request::PostureLost => {
+            tracing::info!("the posture is not known any more (no sensors)");
+            state.posture_teller = None;
+            Ok(serde_json::json!({}))
         }
         Request::Ambient { action } => {
             match action.as_str() {
@@ -1903,6 +1921,7 @@ mod tests {
     fn the_sensors_drive_posture_pose_rotation_power() {
         for line in [
             r#"{"request":"set_posture","posture":"closed"}"#,
+            r#"{"request":"posture_lost"}"#,
             r#"{"request":"set_pose","pose":"single","output":"DSI-1"}"#,
             r#"{"request":"set_rotation","output":"DSI-1","rotation":90}"#,
             r#"{"request":"set_power","output":"all","power":"off"}"#,

@@ -1326,7 +1326,10 @@ the udev rule; touch/README.md) and does the palm rejection itself.
   `{"event":"pen_button","press":"click|double_click|hold","output":"DSI-2","locked":false}`;
   `output` is the panel the pen is over, or left less than 5 s ago, else the
   active one (only a lit one: `button_output`), `null` while the screen is
-  dark (the button does not wake it, as the tip does not). duo-shell does
+  dark: a press then only wakes the screen, as on Android; on a closed phone it
+  does nothing, nor when the posture is not known or not to be trusted
+  (duo-posed not running, or `posture_lost`: its sensors are gone), as the
+  phone may be closed in a bag then. duo-shell does
   what Duo Settings set for the press (`shell/duo-shell` README). The first
   12 keys of each connection are logged with their codes (`journalctl -t
   duo-wc | grep "pen key"`).
@@ -1911,7 +1914,7 @@ decides nothing; trust is a capability (`src/trust.rs`, docs/hardware/security.m
 | the session: duo-shell, duo-lock, the on-screen keyboard (phosh-osk-stub or squeekboard), the session hooks | the trust factory (fd 3, `DUO_WC_TRUST_FD`): SOCK_SEQPACKET, a packet `control` / `wayland` comes back as `ok` + a fresh connection (SCM_RIGHTS) | everything | also the guarded ones |
 | the screen-cast portal (xdg-desktop-portal-wlr) and its screenshot gate | a capture factory (`capture-factory` from a full factory or the admin socket): it answers only `capture` and `capture-factory` | - | the screen-capture globals, none of the other guarded ones |
 | root, `admin_users` (duo2admin) | `admin.sock` (0666 in the 0711 runtime directory, answered by SO_PEERCRED) | everything; `trusted_socket` hands out a trusted Wayland connection or a factory (or their capture-only kinds) | through `duoctl exec-trusted --wayland` |
-| `sensor_users` (duo-posed) | `admin.sock` | the state, `set_posture`, `set_pose`, `set_rotation`, `set_power` | - |
+| `sensor_users` (duo-posed) | `admin.sock` | the state, `set_posture`, `posture_lost`, `set_pose`, `set_rotation`, `set_power` | - |
 | `confirm_users` (polkitd) | `admin.sock` | `confirm` only (a question to the user, answered by the shell) | - |
 | anyone else | `admin.sock` | refused at once | - |
 

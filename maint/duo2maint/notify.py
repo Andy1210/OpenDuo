@@ -34,6 +34,7 @@ def notify_argv(app, icon, summary, body, action=None, timeout_ms=-1):
     return [
         "busctl",
         "--user",
+        "--",  # the timeout, -1, is no option
         "call",
         "org.freedesktop.Notifications",
         "/org/freedesktop/Notifications",

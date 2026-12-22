@@ -507,7 +507,10 @@ package list with versions, the manually installed and held packages, `/etc`,
 the ESP as a tarball (for repairs by hand only), the sha256 of the ESP, the
 firmware and the running kernel's modules, and the packages repacked before an
 update. About 300 MB; 3 are kept. **It contains secrets** (WiFi passwords, ssh
-host keys, the lock PIN's hash, Bluetooth keys): only root reads it. The
+host keys, the lock PIN's hash, Bluetooth's keys: the pairings' and the phone's
+own identity key, `/var/lib/bluetooth/<adapter>/identity`, which a restore needs
+for LE devices such as the pen to stay paired): only root reads it, and
+`duo2-backup` copies the same to the owner's own target. The
 fingerprint reader's state (`/var/lib/duo2-fingerprint`: the TA's template
 database, fprintd's records, gatekeeper's secret and handle) is never in it,
 and a restore never writes it, not even from a snapshot made before this rule:
@@ -522,7 +525,9 @@ files), `prune`.
 The ways back, layer by layer:
 
 1. **A package is wrong:** `sudo duo2-update rollback`, or one package from the
-   snapshot's `debs/`.
+   snapshot's `debs/`. Restart the phone after it: files that only the newer
+   packages had stay, and Bluetooth's privacy setting for the pen, for one,
+   follows the older packages at Bluetooth's next start.
 2. **A setting is wrong:** `sudo duo2-snapshot diff NAME`, then `restore NAME etc`.
 3. **A packaged kernel is wrong:** it falls back by itself (boot counting); by
    hand: `sudo duo2-boot bad`, or the previous entry in the boot menu. A

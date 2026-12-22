@@ -245,12 +245,49 @@ def device_subtitle(dev):
     return text
 
 
-def pen_status(pen):
-    """The Pen page's line for a paired pen (bluetooth.Bluez.devices' dict). Pure."""
+PEND_READY = "/run/duo2-pen/ready"
+
+
+def pend_ready(path=None, proc="/proc"):
+    """duo2-pend's word (its pid, while it runs, then "comes-back" or nothing) ->
+    (auto, back). auto: a pen near the unlocked screen pairs by itself (the pen key and a
+    kernel that can): no pairing by hand. back: the pen paired so connects when it is
+    picked up (it has the phone's identity key)."""
+    try:
+        with open(path or PEND_READY) as f:
+            lines = f.read().split()
+        pid = int(lines[0])
+    except (OSError, ValueError, IndexError):
+        return False, False
+    auto = pid > 0 and os.path.exists(os.path.join(proc, str(pid)))
+    return auto, auto and "comes-back" in lines[1:]
+
+
+def unpaired_text(auto, powered=True):
+    """The Pen page's line while no pen is paired. Pure."""
+    if auto and not powered:
+        return _("Bluetooth is off: turn it on, then hold the pen near the unlocked screen")
+    if auto:
+        return _(
+            "Hold the pen near the unlocked screen: it pairs by itself. "
+            "If it does not, pair it in Settings > Bluetooth."
+        )
+    return _("Pair the pen to use its top button")
+
+
+def pen_status(pen, auto=False, back=False, powered=True):
+    """The Pen page's line for a paired pen (bluetooth.Bluez.devices' dict). auto, back:
+    pend_ready's. Pure."""
     if pen.get("connected"):
         if pen.get("battery") is not None:
             return _("Connected · %s") % battery_text(pen["battery"])
         return _("Connected")
+    if not powered:
+        return _("Not connected: Bluetooth is off")
+    if back:
+        return _("Not connected: pick the pen up and it connects by itself")
+    if auto:
+        return _("Not connected: hold it near the unlocked screen or press its top button")
     return _("Not connected: press the top button to connect it")
 
 
@@ -329,7 +366,7 @@ REFUSALS = {
     "charger": _("put the phone on its charger"),
     "battery": _("charge the pen to at least 50 %"),
     "battery-unknown": _("the pen's battery level is not known yet: try again in a moment"),
-    "no-pen": _("press the pen's top button to connect it"),
+    "no-pen": _("pick the pen up to connect it"),
     "other-devices": _("disconnect the other Bluetooth devices"),
     "busy": _("another program is using the pen: try again in a moment"),
     "bluez": _("Bluetooth did not answer"),
@@ -400,7 +437,7 @@ def fw_status_text(status):
     if state in ("starting", "checking"):
         return _("Checking the pen...")
     if state == "waiting-link":
-        return _("Press the pen's top button to connect it")
+        return _("Pick the pen up to connect it")
     if state == "sending":
         total = status.get("total") or 0
         pct = int(100 * (status.get("sent") or 0) / total) if total else 0
@@ -410,11 +447,11 @@ def fw_status_text(status):
             "pct": pct,
         }
     if state == "interrupted":
-        return _("The pen disconnected. Press its top button: the update goes on")
+        return _("The pen disconnected. Pick it up: the update goes on")
     if state == "restarting":
         return _(
             "The pen restarts with its new firmware. If it does not come back within a minute, "
-            "press its top button"
+            "pick it up"
         )
     if state == "refused":
         reasons = [
@@ -429,7 +466,7 @@ def fw_status_text(status):
         return _("The pen's firmware is up to date")
     if state == "failed":
         if status.get("code") == "no-link":
-            return _("Stopped: the pen did not connect. Press its top button and start again")
+            return _("Stopped: the pen did not connect. Pick it up and start again")
         return _(
             "The update stopped. The pen keeps working with its previous firmware; "
             "start again to finish it"
@@ -465,7 +502,7 @@ def fw_view(cache, available, status, running):
     helper's fw-available answer (None: not read yet; {} : no files). Pure."""
     components = pen_components(cache, status)
     current = versions_text(components)
-    view = {"current": current or _("Not read yet: press the pen's top button to connect it")}
+    view = {"current": current or _("Not read yet: pick the pen up to connect it")}
     parts = (available or {}).get("parts") or []
     if available is None:
         view["available"] = ""

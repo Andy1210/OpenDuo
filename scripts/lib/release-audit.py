@@ -10,6 +10,8 @@ it is not set up the way a published image must be:
 
 - no stock firmware, touch runtime, sensor configuration, camera table or
   power profile (duo2-stock-import brings the phone's own at its first boot);
+- no Bluetooth adapter's storage (the phone's identity key, bonds) and no trace
+  of a pen used with it;
 - no ssh key anywhere, no ssh host key, an empty machine-id (D-Bus's copy
   a link to it), developer mode off and sshd not enabled;
 - every password locked, the GUI user USER without sudo rights beyond the
@@ -40,6 +42,10 @@ STOCK = (
     re.compile(r"^var/lib/duo2-pen/autobond\.key"),  # the pen's key, from the stock HAL
     re.compile(r"^usr/share/qcom/"),
     re.compile(r"libsurfacetouch|com\.qti\.sensormodule|sns_reg|imx48\d-|imx563-"),
+)
+# one phone's Bluetooth: its identity key (IRK), its bonds; every install would share them
+PHONE_BT = re.compile(
+    r"^var/lib/(bluetooth/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}|duo2-pen/(le-privacy|autobond\.json)$)"
 )
 SCAN = ("etc/", "home/", "root/", "var/lib/", "usr/local/", "opt/")
 # a key, not the example "ssh-ed25519 AAAA..." of a hint text
@@ -96,6 +102,8 @@ def main(argv):
             # files only: an empty directory (a mount or install point) is harmless
             if not m.isdir() and any(rx.search(name) for rx in STOCK):
                 bad.append("stock file in the image: %s" % name)
+            if PHONE_BT.search(name):
+                bad.append("a phone's Bluetooth state in the image: %s" % name)
             if m.isfile() and name.startswith(SCAN) and m.size < (1 << 20):
                 data = t.extractfile(m).read()
                 if b"\0" in data[:4096]:

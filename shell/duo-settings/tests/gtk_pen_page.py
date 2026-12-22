@@ -488,7 +488,7 @@ def main():
     with open(fw_status, "w") as f:
         json.dump({"state": "waiting-link", "pid": os.getpid()}, f)
     page.refresh_fw()
-    if page.fw_status.get_subtitle() != "Press the pen's top button to connect it":
+    if page.fw_status.get_subtitle() != "Pick the pen up to connect it":
         failures.append("firmware waiting: %r" % page.fw_status.get_subtitle())
     ran.clear()
     page.fw_clicked()  # Stop
@@ -639,6 +639,30 @@ def main():
             del sw.add_tick_callback, sw.remove_tick_callback
             ps.reset()
             adj.set_value(0)
+
+    # A pen that pairs by itself (duo2-pend is ready): no pairing by hand, and the page
+    # says what to do instead.
+    module = sys.modules[type(page).__module__]
+    real_ready, devs = module.pend_ready, list(fake.devs)
+    module.pend_ready = lambda: (True, True)
+    page.update_bt()
+    if page.pair_row.get_visible():
+        failures.append("the Pair row shows although the pen pairs by itself")
+    fake.devs[:] = []
+    page.update_bt()
+    if "near the unlocked screen" not in page.paired_row.get_subtitle():
+        failures.append("no pen paired: %r" % page.paired_row.get_subtitle())
+    fake.powered = lambda: False
+    page.update_bt()
+    if "Bluetooth is off" not in page.paired_row.get_subtitle():
+        failures.append("Bluetooth off, no pen paired: %r" % page.paired_row.get_subtitle())
+    del fake.powered
+    fake.devs[:] = devs
+    module.pend_ready = lambda: (False, False)
+    page.update_bt()
+    if not page.pair_row.get_visible():
+        failures.append("no Pair row although the pen cannot pair by itself")
+    module.pend_ready = real_ready
 
     # Pairing: the walk with the stand-in BlueZ.
     page.pair_pen()
