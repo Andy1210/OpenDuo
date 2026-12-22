@@ -37,6 +37,8 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - The notifications of an available or finished update, and "Pen paired",
   never appeared: `busctl` took their timeout of -1 for an option.
 - A newly paired Surface pen that BlueZ shows late is still marked trusted.
+- An answered call has sound at once. `duo2-callaudio` could miss the answer
+  and open the voice path only when the call ended.
 - Packages and images take a built part (duo-wc, duo2-touchd,
   duo2-fingerprintd, Nibfair, the sensor stack, lpac, 81voltd) only when it
   was built from the sources of the commit they are built from; a release

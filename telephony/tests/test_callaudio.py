@@ -145,6 +145,38 @@ class Reopen(unittest.TestCase):
         self.assertEqual(self.opens(), 2)
         self.assertFalse(any(e[0] == "close" for e in self.events))
 
+    def test_answered_call_opens_at_once(self):
+        """ModemManager sends StateChanged before the State property changes."""
+        from gi.repository import GObject
+
+        class Call(GObject.Object):
+            __gsignals__ = {
+                "state-changed": (GObject.SignalFlags.RUN_LAST, None, (int, int, int)),
+            }
+            state = GObject.Property(type=int, default=ca.Mm.CallState.RINGING_IN)
+
+            def get_path(self):
+                return "/c/1"
+
+            def get_state(self):
+                return self.state
+
+            def change(self, new):
+                self.emit("state-changed", self.state, new, 0)
+                self.state = new
+
+        call = Call()
+        voice = types.SimpleNamespace(
+            list_calls_finish=lambda res: [call], get_object_path=lambda: "/m/0"
+        )
+        self.app.calls = {}
+        self.app.on_calls(voice, None, None)
+        self.assertEqual(self.opens(), 0)  # still ringing
+        call.change(ca.Mm.CallState.ACTIVE)
+        self.assertEqual(self.opens(), 2)
+        call.change(ca.Mm.CallState.TERMINATED)
+        self.assertEqual(self.app.open_handles, {})
+
 
 if __name__ == "__main__":
     unittest.main()
