@@ -232,6 +232,7 @@ pub fn run(options: cli::Options) -> Result<()> {
         touch_frame_delivered: false,
         pending_focus: Default::default(),
         posture: None,
+        posture_teller: None,
         ambient: None,
         ambient_fresh: Default::default(),
         ambient_started: None,

@@ -86,6 +86,16 @@ class Audit(unittest.TestCase):
             env=env,
         )
 
+    def test_a_phones_bluetooth(self):
+        adapter = "var/lib/bluetooth/" + ":".join(["0A"] * 6)
+        for name in (
+            adapter + "/identity",
+            adapter + "/settings",
+            "var/lib/duo2-pen/le-privacy",
+            "var/lib/duo2-pen/autobond.json",
+        ):
+            self.bad({name: "x\n"}, "a phone's Bluetooth state in the image: " + name)
+
     def bad(self, change, want, esp=None):
         files = dict(GOOD)
         files.update(change)

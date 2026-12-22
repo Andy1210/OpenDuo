@@ -1027,7 +1027,7 @@ def cmd_find(a):
         for role, (rid, n) in sorted(reports.items()):
             print(f"    {role:12} report 0x{rid:02X}, {n} bytes")
     if not pens:
-        print("no pen: pair it, press the top button (it connects), then try again")
+        print("no pen: pair it, pick it up or press its top button (it connects), then try again")
     return 0 if pens else 1
 
 
@@ -1225,7 +1225,7 @@ def run_until_done(
         pens = find()
         if not pens:
             status.set(state="waiting-link")
-            log("waiting for the pen's link (its top button connects it)")
+            log("waiting for the pen's link (pick it up or press its top button)")
             pens = wait_for(find, wait_link, sleep, now)
             if not pens:
                 status.set(state="failed", message="no pen link", code="no-link")

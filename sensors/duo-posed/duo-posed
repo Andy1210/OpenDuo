@@ -175,6 +175,17 @@ class DuoWc:
             return None
 
 
+def posture_lost(path, dry_run):
+    """The sensors are gone for now: duo-wc's last posture may be old (the pen's button does
+    not wake the screen on it). The next set_posture makes it good again."""
+    if dry_run:
+        return
+    try:
+        DuoWc(path, dry_run).call("posture_lost")
+    except (OSError, ValueError, RuntimeError):
+        pass  # no duo-wc, or one that does not know the request
+
+
 class StateStream(threading.Thread):
     """duo-wc's event stream (`subscribe`): the state as soon as it changes
     (power, pose, rotation, focus), instead of polling get_state. `state` is
@@ -908,6 +919,7 @@ def main():
             # logged once; the sensors come back by themselves
             if not waiting:
                 log("SSC: %s; asking again every %.0f s" % (e, SENSORS_RETRY_S))
+                posture_lost(cfg["socket"], args.dry_run or args.monitor or not on(cfg["enabled"]))
             waiting = True
             if pause(SENSORS_RETRY_S):
                 cfg = read_config(args.config)
@@ -916,6 +928,7 @@ def main():
             log("SSC: %s; again in %.0f s" % (e, delay))
         except OSError as e:
             log("error: %s; again in %.0f s" % (e, delay))
+        posture_lost(cfg["socket"], args.dry_run or args.monitor or not on(cfg["enabled"]))
         waiting = False
         if time.monotonic() - started > 60:
             delay = 2.0  # it had been running: the backoff starts anew

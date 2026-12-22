@@ -132,6 +132,7 @@ for c in "$@"; do
             usr/lib/systemd/system-sleep/duo2-touchd usr/local/sbin/duo2-touch-calibration \
             etc/duo2/touch-calibration etc/duo2/touch-mode etc/duo2/pen.conf \
             usr/share/libinput/90-duo2-pen.quirks usr/local/sbin/duo2-pend etc/systemd/system/duo2-pend.service \
+            usr/local/sbin/duo2-bt-conf etc/systemd/system/bluetooth.service.d/20-duo2-privacy.conf \
             "$d/files/")
         # The daemon and the liblog shim the runtime loads beside it (one
         # build): without them the phone would keep an older daemon.

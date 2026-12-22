@@ -21,10 +21,11 @@
 //! `output` is the panel the button is for ([`button_output`]): the one the pen
 //! is over, or was over in the last [`RECENT`] (the button is pressed with the
 //! pen lifted), else the active panel; `null` while the screen is dark (the
-//! ambient screen counts as dark): the button does not wake the screen, as the
-//! tip does not. What a press does is the shell's (`shell/duo-shell`,
-//! `penmodel.py`: Rnote, a screenshot of that panel, the quick menu), set in
-//! Duo Settings > Pen.
+//! ambient screen counts as dark) or the phone closed. On a dark screen a
+//! press only wakes it, as on Android, unless the phone is closed or may be
+//! ([`wakes`]); locked, the shell does nothing with it either. What a press
+//! does is the shell's (`shell/duo-shell`, `penmodel.py`: Rnote, a screenshot
+//! of that panel, the quick menu), set in Duo Settings > Pen.
 //!
 //! Every key of the device is logged (its evdev code), the first
 //! [`LOG_KEYS`] of each connection at info level: which codes a pen sends is
@@ -144,6 +145,15 @@ pub fn button_output(
     [over, recent, active].into_iter().flatten().find(|o| lit(o)).map(str::to_owned)
 }
 
+/// Whether a press wakes the screen: when it is dark (the ambient screen
+/// too) and the phone is known to be open. `posture` is the trusted one
+/// ([`crate::ambient::trusted`]): not known, the phone may be closed (in a
+/// pocket, on the Pen Cover, in a bag with the pen), so nothing wakes. The
+/// power key does wake it then: nothing presses that by itself.
+pub fn wakes(posture: Option<&str>, dark: bool) -> bool {
+    dark && posture.is_some() && !crate::ambient::is_closed(posture)
+}
+
 /// The event-stream line for a press.
 pub fn event(press: Press, output: Option<&str>, locked: bool) -> serde_json::Value {
     serde_json::json!({
@@ -230,11 +240,13 @@ pub fn key(state: &mut DuoWc, sysname: &str, keycode: u32, key_state: KeyState) 
     let Some(press) = press_of(code) else {
         return;
     };
+    // Closed, a press does nothing at all, as on a dark screen.
+    let closed = crate::ambient::is_closed(state.posture.as_deref());
     let dark = state.screen_dark() || state.ambient.is_some();
     let (over, left) = crate::tablet::whereabouts();
     let active = state.active_output().map(|o| o.name());
     let output = button_output(
-        dark,
+        dark || closed,
         over.as_deref(),
         left.as_ref().map(|(o, ago)| (o.as_str(), *ago)),
         active.as_deref(),
@@ -242,6 +254,12 @@ pub fn key(state: &mut DuoWc, sysname: &str, keycode: u32, key_state: KeyState) 
     );
     if output.is_some() {
         state.note_activity();
+    } else {
+        let alive = |pid: i32| std::path::Path::new(&format!("/proc/{pid}")).exists();
+        let posture = crate::ambient::trusted(state.posture.as_deref(), state.posture_teller, alive);
+        if wakes(posture, dark) {
+            state.wake_from_ambient("pen button");
+        }
     }
     info!(press = press.name(), ?output, locked = state.lock.locked, "pen button");
     let line = event(press, output.as_deref(), state.lock.locked);
@@ -321,6 +339,19 @@ mod tests {
         assert_eq!(button_output(false, None, None, Some("DSI-2"), left_only), None);
         // Dark: for nobody.
         assert_eq!(button_output(true, Some("DSI-2"), None, Some("DSI-1"), both), None);
+    }
+
+    #[test]
+    fn a_press_wakes_a_dark_screen_unless_closed() {
+        // duo-posed's names: Microsoft's postures, and the hinge classes.
+        for open in ["open_dpm", "read", "compose", "tent_left", "flip_p_right", "peek_left", "open", "peek"]
+        {
+            assert!(wakes(Some(open), true), "{open}");
+            assert!(!wakes(Some(open), false), "{open}"); // lit: the press is for the shell
+        }
+        assert!(!wakes(None, true)); // not known: it may be closed, in a bag
+        assert!(!wakes(Some("closed"), true));
+        assert!(!wakes(Some("closed"), false));
     }
 
     #[test]

@@ -1,9 +1,13 @@
 [Unit]
 Description=Surface pen over Bluetooth: address resolution, AutoBond state, haptics
 Documentation=file:/usr/local/sbin/duo2-pend
-After=bluetooth.service
+# before bluetoothd: with LE privacy on, the phone's private address is told only
+# once, when the kernel gives it to the controller at the power-on (Monitor)
+Before=bluetooth.service
 
 [Service]
+Type=notify
+TimeoutStartSec=20
 ExecStart=/usr/bin/python3 -I /usr/local/sbin/duo2-pend
 Restart=on-failure
 RestartSec=5

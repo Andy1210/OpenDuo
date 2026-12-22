@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""duo2-bt-conf: bluetoothd's settings, with LE privacy on for a phone with a Surface pen.
+
+The Slim Pen 2 reconnects when it is picked up only to a host whose identity key (IRK) it
+got at the pairing, and the kernel gives that away only with LE privacy on. bluetoothd
+turns it on itself (main.conf: Privacy) and keeps the phone's IRK across reboots
+(/var/lib/bluetooth/<adapter>/identity), but it cannot make that key here (it asks the
+kernel's crypto sockets, AF_ALG, which this kernel does not have; then it leaves privacy
+off), so this makes it, once, never replacing one. And it has no main.conf.d: so before each start of
+bluetooth.service (its drop-in 20-duo2-privacy.conf) this copies /etc/bluetooth/main.conf
+to /run/duo2-bt/main.conf, which bluetoothd reads, and adds `Privacy = device` when
+duo2-pend has seen a pen (/var/lib/duo2-pen/le-privacy) and main.conf has no Privacy of its
+own: `Privacy = off` in /etc/bluetooth/main.conf keeps it off. A phone without a pen has
+bluetoothd's own settings, unchanged; so has one whose duo2-pend does not know LE privacy
+(an older package after a rollback, which leaves this file here): with privacy on, that one
+would tell the pen the wrong address and lose its bond.
+"""
+
+import os
+import re
+import sys
+
+SOURCE = "/etc/bluetooth/main.conf"
+TARGET = "/run/duo2-bt/main.conf"
+MARK = "/var/lib/duo2-pen/le-privacy"
+PEND = "/usr/local/sbin/duo2-pend"
+STORAGE = "/var/lib/bluetooth"
+
+
+def with_privacy(text):
+    """main.conf's text with `Privacy = device` in [General], unless it sets Privacy. Pure."""
+    lines, section, at = text.splitlines(), None, None
+    for i, line in enumerate(lines):
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+            if section == "General" and at is None:
+                at = i + 1
+        elif section == "General" and line.split("=", 1)[0].strip() == "Privacy":
+            return text
+    new = ["# duo2-bt-conf: a Surface pen is used with this phone", "Privacy = device"]
+    if at is None:
+        lines += ["[General]"] + new
+    else:
+        lines[at:at] = new
+    return "\n".join(lines) + "\n"
+
+
+def pend_knows():
+    """Whether the installed duo2-pend works with LE privacy: it names the mark."""
+    try:
+        with open(PEND, "rb") as f:
+            return MARK.encode() in f.read()
+    except OSError:
+        return False
+
+
+def has_irk(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return re.search(r"^IdentityResolvingKey=[0-9A-Fa-f]{32}$", f.read(), re.M) is not None
+
+
+def make_irks(storage):
+    """An identity key (IRK) for every adapter in bluetoothd's storage that has none, as
+    bluetoothd writes it. Never printed. -> how many were made."""
+    made = 0
+    for name in sorted(os.listdir(storage)):
+        path = os.path.join(storage, name, "identity")
+        if not re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", name):
+            continue
+        if os.path.exists(path):
+            if not has_irk(path):
+                print(
+                    "duo2-bt-conf: the adapter's identity file holds no key: LE privacy stays off "
+                    "(remove the file to get a new one; LE devices are then paired again)",
+                    file=sys.stderr,
+                )
+            continue
+        fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write("[General]\nIdentityResolvingKey=%s\n" % os.urandom(16).hex())
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(path + ".tmp", path)
+        made += 1
+    return made
+
+
+def main():
+    try:
+        # any other bytes (a Latin-1 name) go through as they are
+        with open(SOURCE, encoding="utf-8", errors="surrogateescape") as f:
+            text = f.read()
+    except OSError as e:
+        print("duo2-bt-conf: %s: bluetoothd's defaults" % e, file=sys.stderr)
+        text = ""
+    if os.path.exists(MARK) and pend_knows():
+        text = with_privacy(text)
+        try:
+            if make_irks(STORAGE):
+                print("duo2-bt-conf: made this phone's Bluetooth identity key")
+        except OSError as e:
+            print("duo2-bt-conf: the identity key: %s" % e, file=sys.stderr)
+    os.makedirs(os.path.dirname(TARGET), mode=0o755, exist_ok=True)
+    with open(TARGET + ".tmp", "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(text)
+    os.replace(TARGET + ".tmp", TARGET)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

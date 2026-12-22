@@ -10,7 +10,8 @@
 #
 #   duo2-touchd.service, the udev rule, the system-sleep hook (the digitizer
 #   off across a suspend), duo2-touch-calibration, the libinput pen quirk,
-#   duo2-pend + its unit (the pen's Bluetooth side), the pen and touch tools
+#   duo2-pend + its unit (the pen's Bluetooth side), duo2-bt-conf + bluetoothd's
+#   drop-in (LE privacy for the pen), the pen and touch tools
 #   (/usr/local/lib/duo2-touch-tools); /etc/duo2/touch-calibration,
 #   touch-mode and pen.conf only if the phone has none (they may hold this
 #   unit's own refined numbers and choices).
@@ -45,6 +46,11 @@ install -D -m 0644 usr/share/libinput/90-duo2-pen.quirks /usr/share/libinput/90-
 # the pen over Bluetooth (address resolution, AutoBond state, haptics): no runtime needed
 install -m 0755 usr/local/sbin/duo2-pend /usr/local/sbin/
 install -m 0644 etc/systemd/system/duo2-pend.service /etc/systemd/system/
+# LE privacy for the pen: used from bluetoothd's next start (duo2-pend starts it again
+# when it first sees a pen; never here: someone's headphones)
+install -m 0755 usr/local/sbin/duo2-bt-conf /usr/local/sbin/
+install -D -m 0644 etc/systemd/system/bluetooth.service.d/20-duo2-privacy.conf \
+    /etc/systemd/system/bluetooth.service.d/20-duo2-privacy.conf
 if [ -f ../duo2-touchd ]; then
     install -D -m 0755 ../duo2-touchd /usr/local/lib/duo2-touch/duo2-touchd
     # the liblog shim beside it: duo2-stock-import builds the runtime from both

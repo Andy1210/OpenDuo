@@ -439,6 +439,9 @@ pub struct DuoWc {
     /// Microsoft's posture name (closed, peek_left, open_dpm, ...), or a
     /// hinge class (closed, peek, open...) from the other sources.
     pub posture: Option<String>,
+    /// Who said so ([`crate::ambient::Teller`]): whether it can be trusted
+    /// still. None: nobody, or duo-posed lost its sensors (`posture_lost`).
+    pub posture_teller: Option<crate::ambient::Teller>,
     /// The ambient screen shown now (peek or glance, [`crate::ambient`]).
     pub ambient: Option<crate::ambient::Kind>,
     /// The panels whose ambient surface has drawn since the ambient screen
@@ -1043,6 +1046,22 @@ impl DuoWc {
         self.apply_power();
     }
 
+    /// The screen properly on, from the dark or from the peek screen: the
+    /// power key's and the pen button's way.
+    pub fn wake_from_ambient(&mut self, reason: &str) {
+        self.ambient_end(reason);
+        if self.screen_dark() {
+            self.wake(reason);
+        } else {
+            // The panels the ambient screen left dark come back, the lit one
+            // (the peek strip) waiting for them: the picture on both at once.
+            self.note_activity();
+            self.wake_whole_screen = true;
+            self.apply_power();
+            self.queue_redraw_all();
+        }
+    }
+
     /// Input: the idle timer starts again (and ext-idle-notify's clients
     /// hear of it).
     pub fn note_activity(&mut self) {
@@ -1072,19 +1091,7 @@ impl DuoWc {
         use crate::ambient::OnPowerKey;
         match crate::ambient::on_power_key(self.posture.as_deref(), self.screen_dark(), self.ambient) {
             OnPowerKey::Glance => self.ambient_start(crate::ambient::Kind::Glance),
-            OnPowerKey::Wake => {
-                self.ambient_end("power key");
-                if self.screen_dark() {
-                    self.wake("power key");
-                } else {
-                    // The panels the ambient screen left dark come back,
-                    // the lit one (the peek strip) waiting for them: the
-                    // picture on both at once.
-                    self.wake_whole_screen = true;
-                    self.apply_power();
-                    self.queue_redraw_all();
-                }
-            }
+            OnPowerKey::Wake => self.wake_from_ambient("power key"),
             OnPowerKey::Blank => {
                 let was_ambient = self.ambient.is_some();
                 self.blank("power key");

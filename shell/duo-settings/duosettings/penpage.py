@@ -16,7 +16,9 @@ hand and the side button do, and opens a test canvas.
   power/duo2-pen-charger's: `duo-settings-helper pen charge on|off`; on by
   default, the row only where the kernel has the pen charger.
 - The pen over Bluetooth: BlueZ, through the window's one bluetooth.Bluez (the
-  Bluetooth page's too, and its agent's dialogs). "Pair" walks the owner
+  Bluetooth page's too, and its agent's dialogs). A pen near the unlocked
+  screen pairs by itself and connects when picked up (duo2-pend). Only where
+  that cannot work (pen.pend_ready) is there a "Pair" row: it walks the owner
   through it (hold the top button until the light flashes) and pairs the
   first Surface pen heard advertising (pen.PairFlow), LE only while it looks.
 - The pen's haptics are duo2-pend's (rootfs/overlay/usr/local/sbin/duo2-pend):
@@ -74,11 +76,13 @@ from .pen import (
     paired_pens,
     pen_apps_value,
     pen_status,
+    pend_ready,
     read_buttons,
     read_haptics,
     read_json,
     read_palm,
     set_button,
+    unpaired_text,
 )
 
 
@@ -98,7 +102,7 @@ class PenPage(Page):
                 "A Surface Pen works on both screens with no pairing: write with the tip, rub with the "
                 "eraser end, and keep the side button for menus. Drawing apps get pressure and tilt; "
                 "everywhere else the pen works like a finger: it scrolls, taps and long-presses. The top "
-                "button needs the pen paired over Bluetooth."
+                "button comes over Bluetooth, from a paired pen."
             ),
         )
         self.now = Adw.ActionRow(use_markup=False, title=_("Now"))
@@ -117,7 +121,7 @@ class PenPage(Page):
         self.paired_row = Adw.ActionRow(
             use_markup=False,
             title=_("No pen paired"),
-            subtitle=_("Pair the pen to use its top button"),
+            subtitle=unpaired_text(pend_ready()[0]),
         )
         self.paired_row.add_prefix(Gtk.Image.new_from_icon_name("input-tablet-symbolic"))
         g.add(self.paired_row)
@@ -135,7 +139,8 @@ class PenPage(Page):
         g = self.group(
             _("Top button"),
             _(
-                "Nothing happens while the screen is off or locked. A screenshot is of the screen the "
+                "While the screen is off a press only turns it on, and nothing on a closed phone; "
+                "locked, it does nothing. A screenshot is of the screen the "
                 "pen was last over, in Pictures/Screenshots."
             ),
         )
@@ -341,6 +346,9 @@ class PenPage(Page):
 
     def update_bt(self):
         bt = self.bluez()
+        # by hand only when the pen cannot pair by itself (or while that walk is on)
+        auto, back = pend_ready()
+        self.pair_row.set_visible(not auto or self.flow is not None)
         if not bt.available():
             self.paired_row.set_title(_("No Bluetooth adapter"))
             self.paired_row.set_subtitle("")
@@ -350,12 +358,12 @@ class PenPage(Page):
         pens = paired_pens(bt.devices())
         if pens:
             self.paired_row.set_title(pens[0]["alias"])
-            self.paired_row.set_subtitle(pen_status(pens[0]))
+            self.paired_row.set_subtitle(pen_status(pens[0], auto, back, bt.powered()))
             self.pair_button.set_label(_("Pair again"))
             self.pair_button.remove_css_class("suggested-action")
         else:
             self.paired_row.set_title(_("No pen paired"))
-            self.paired_row.set_subtitle(_("Pair the pen to use its top button"))
+            self.paired_row.set_subtitle(unpaired_text(auto, bt.powered()))
             self.pair_button.set_label(_("Pair"))
             self.pair_button.add_css_class("suggested-action")
 
@@ -423,9 +431,9 @@ class PenPage(Page):
             _("Update the pen?"),
             _(
                 "Put the phone on its charger, keep the pen near it, and disconnect other Bluetooth "
-                "devices; the pen needs at least 50 % battery. Press the pen's top button now so that it "
+                "devices; the pen needs at least 50 % battery. Pick the pen up now so that it "
                 "connects. Each part takes a few minutes and the pen restarts in between: if it "
-                "disconnects, press its top button again and the update goes on. You can leave this page."
+                "disconnects, pick it up again and the update goes on. You can leave this page."
             ),
             _("Update"),
             go,
