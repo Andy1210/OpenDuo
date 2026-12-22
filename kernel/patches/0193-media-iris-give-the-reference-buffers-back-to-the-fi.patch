@@ -1,0 +1,34 @@
+From c853bbef0f0c77b10a96f6fc5398f165e641c8bd Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:21:47 -0500
+Subject: [PATCH 193/197] media: iris: give the reference buffers back to the
+ firmware after a flush
+
+A flush returns the internal reference (DPB) buffers of a split mode
+decoder, too. If the bitstream queue is then started again with the
+capture queue still running, nothing queued them: only buffers that had
+been deferred were. The firmware went on to consume the bitstream, with
+nothing to decode into, and no frame ever came. Queue the returned ones as
+well.
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/media/platform/qcom/iris/iris_buffer.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+index 60b5a41fc..d0e0e1939 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -608,7 +608,9 @@ int iris_queue_internal_deferred_buffers(struct iris_inst *inst, enum iris_buffe
+ 		if (buffer->attr & BUF_ATTR_QUEUED)
+ 			continue;
+ 
+-		if (buffer->attr & BUF_ATTR_DEFERRED) {
++		/* deferred, or returned by a flush: the firmware decodes into it */
++		if (buffer->attr & (BUF_ATTR_DEFERRED | BUF_ATTR_DEQUEUED)) {
++			buffer->attr &= ~(BUF_ATTR_DEQUEUED | BUF_ATTR_BUFFER_DONE);
+ 			ret = iris_queue_buffer(inst, buffer);
+ 			if (ret)
+ 				return ret;

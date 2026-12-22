@@ -1,0 +1,87 @@
+From b556676741916467151be99af5db28e7e03f1417 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:21:47 -0500
+Subject: [PATCH 191/197] media: iris: gen1: drop an unread source change when
+ the session is unloaded
+
+A client that seeks right after a start may not have read the source change
+event of that start yet. It then finds it after the restart, takes it for
+the new stream's, and starts the capture queue before the firmware has
+reported the format again. That start is refused (or stopped the firmware)
+and playback ends. GStreamer ran into this in VP9 after a few quick seeks.
+
+The firmware reports the format again after a load: take the event out when
+the session is unloaded. When only the bitstream queue stops the session is
+merely flushed and nothing is reported again, so the event stays.
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ .../qcom/iris/iris_hfi_gen1_command.c         |  2 ++
+ drivers/media/platform/qcom/iris/iris_vdec.c  | 20 +++++++++++++++++++
+ drivers/media/platform/qcom/iris/iris_vdec.h  |  1 +
+ 3 files changed, 23 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index fae6ec727..f88d92c67 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -6,6 +6,7 @@
+ #include "iris_hfi_gen1.h"
+ #include "iris_hfi_gen1_defines.h"
+ #include "iris_instance.h"
++#include "iris_vdec.h"
+ #include "iris_vpu_buffer.h"
+ 
+ static u32 iris_hfi_gen1_buf_type_from_driver(enum iris_buffer_type buffer_type)
+@@ -240,6 +241,7 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 				ret = iris_wait_for_session_response(inst, false);
+ 
+ 			iris_inst_change_sub_state(inst, IRIS_INST_SUB_LOAD_RESOURCES, 0);
++			iris_vdec_drop_src_change(inst);
+ 
+ 			iris_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+ 						 VB2_BUF_STATE_ERROR);
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index 7f89e745a..d45c19050 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -348,6 +348,26 @@ void iris_vdec_src_change(struct iris_inst *inst)
+ 	v4l2_event_queue_fh(&inst->fh, &event);
+ }
+ 
++/*
++ * The session is unloaded: a source change the client has not read yet belongs
++ * to what it threw away. Read after the restart it would be taken for the new
++ * stream's, and the capture queue be started too early. The firmware reports
++ * the format again after a load. It does not after a mere flush: the event has
++ * to stay then, or the client never answers the firmware.
++ */
++void iris_vdec_drop_src_change(struct iris_inst *inst)
++{
++	struct v4l2_event event;
++	int pending;
++
++	for (pending = v4l2_event_pending(&inst->fh); pending > 0; pending--) {
++		if (v4l2_event_dequeue(&inst->fh, &event, true))
++			break;
++		if (event.type != V4L2_EVENT_SOURCE_CHANGE)
++			v4l2_event_queue_fh(&inst->fh, &event);
++	}
++}
++
+ int iris_vdec_streamon_input(struct iris_inst *inst)
+ {
+ 	int ret;
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.h b/drivers/media/platform/qcom/iris/iris_vdec.h
+index 5123d2a34..473ceac45 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.h
++++ b/drivers/media/platform/qcom/iris/iris_vdec.h
+@@ -15,6 +15,7 @@ int iris_vdec_s_fmt(struct iris_inst *inst, struct v4l2_format *f);
+ int iris_vdec_validate_format(struct iris_inst *inst, u32 pixelformat);
+ int iris_vdec_subscribe_event(struct iris_inst *inst, const struct v4l2_event_subscription *sub);
+ void iris_vdec_src_change(struct iris_inst *inst);
++void iris_vdec_drop_src_change(struct iris_inst *inst);
+ int iris_vdec_streamon_input(struct iris_inst *inst);
+ int iris_vdec_streamon_output(struct iris_inst *inst);
+ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf);

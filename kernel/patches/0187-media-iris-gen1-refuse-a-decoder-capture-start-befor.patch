@@ -1,0 +1,100 @@
+From 255e0200d6df4fb6a416962eac244184cc9ad60d Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 19:40:26 -0500
+Subject: [PATCH 187/197] media: iris: gen1: refuse a decoder capture start
+ before the first sequence event
+
+Starting the capture queue of a decoder whose input is already streaming,
+before the firmware has reported the stream's format, stops the SM8350
+firmware within 2 ms (watchdog, session lost): the output properties and
+buffers are sent to a running session that has no sequence yet. ffmpeg does
+this after its first packet; it usually loses the race against the sequence
+event, but not when the first buffer holds only SPS and PPS (the first
+sample of an MP4 written by its own V4L2 encoder).
+
+Remember whether the session has reported a sequence, and return -EBUSY
+from that start without touching the session. ffmpeg then queues the next
+packet and starts the queue after the event.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ .../platform/qcom/iris/iris_hfi_gen1_command.c   |  2 ++
+ .../platform/qcom/iris/iris_hfi_gen1_response.c  |  2 ++
+ drivers/media/platform/qcom/iris/iris_instance.h |  2 ++
+ drivers/media/platform/qcom/iris/iris_vb2.c      | 16 ++++++++++++++++
+ 4 files changed, 22 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index ce93f654b..1889eca9b 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -160,6 +160,8 @@ static int iris_hfi_gen1_session_start(struct iris_inst *inst, u32 plane)
+ 	if (inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES)
+ 		return 0;
+ 
++	inst->sequence_known = false;
++
+ 	reinit_completion(&inst->completion);
+ 	iris_hfi_gen1_packet_session_cmd(inst, &packet, HFI_CMD_SESSION_LOAD_RESOURCES);
+ 
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index c5fc7ec56..08c184fac 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -201,6 +201,8 @@ static void iris_hfi_gen1_event_seq_changed(struct iris_inst *inst,
+ 
+ 	iris_hfi_gen1_read_changed_params(inst, pkt);
+ 
++	inst->sequence_known = true;
++
+ 	if (inst->state != IRIS_INST_ERROR && !(inst->sub_state & IRIS_INST_SUB_FIRST_IPSC)) {
+ 
+ 		flush_pkt.shdr.hdr.size = sizeof(struct hfi_session_flush_pkt);
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index a770331d1..85b764f98 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -67,6 +67,7 @@ enum iris_fmt_type_cap {
+  * @metadata_idx: index for metadata buffer
+  * @codec: codec type
+  * @last_buffer_dequeued: a flag to indicate that last buffer is sent by driver
++ * @sequence_known: the firmware has reported the stream's format since the session was started
+  * @last_buf_ns: start time of received input buffer for current one second FPS window
+  * @frame_counter: input buffer counter for current one second FPS window
+  * @frame_rate: frame rate of current instance
+@@ -114,6 +115,7 @@ struct iris_inst {
+ 	u32				metadata_idx;
+ 	u32				codec;
+ 	bool				last_buffer_dequeued;
++	bool				sequence_known;
+ 	u64				last_buf_ns;
+ 	u32				frame_counter;
+ 	u32				frame_rate;
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index 0af3ffd87..b59562bed 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -170,6 +170,22 @@ int iris_vb2_start_streaming(struct vb2_queue *q, unsigned int count)
+ 		goto error;
+ 	}
+ 
++	/*
++	 * A gen1 decoder session that is already running, and has not yet
++	 * reported the format of its stream, cannot have its output set up:
++	 * the firmware stops (a watchdog) within milliseconds. That is the
++	 * case when the client starts the capture queue before the source
++	 * change event, for example after a first buffer with nothing but
++	 * parameter sets in it. Refuse, and leave the session as it is, so
++	 * that the client can start the queue once the event has come.
++	 */
++	if (inst->domain == DECODER && V4L2_TYPE_IS_CAPTURE(q->type) &&
++	    inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES && !inst->sequence_known) {
++		iris_helper_buffers_done(inst, q->type, VB2_BUF_STATE_QUEUED);
++		mutex_unlock(&inst->lock);
++		return -EBUSY;
++	}
++
+ 	iris_scale_power(inst);
+ 
+ 	ret = iris_check_session_supported(inst);

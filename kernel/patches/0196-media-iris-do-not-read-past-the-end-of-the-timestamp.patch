@@ -1,0 +1,42 @@
+From 4927c509e446e6f7c92ba567b283a65fe6b89a8a Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:21:48 -0500
+Subject: [PATCH 196/197] media: iris: do not read past the end of the
+ timestamp table
+
+metadata_idx was wrapped at its next use for writing. In between it can be
+ARRAY_SIZE(tss), and iris_get_ts_metadata() reads the flags and time code
+of a buffer without a match, such as one returned by a flush, from there:
+memory behind the table. A random V4L2_BUF_FLAG_LAST in it ended playback
+after a seek, about once in 100. Wrap it when it is advanced.
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/media/platform/qcom/iris/iris_common.c | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_common.c b/drivers/media/platform/qcom/iris/iris_common.c
+index 25836561b..d3195f2da 100644
+--- a/drivers/media/platform/qcom/iris/iris_common.c
++++ b/drivers/media/platform/qcom/iris/iris_common.c
+@@ -33,9 +33,6 @@ void iris_set_ts_metadata(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
+ 	struct vb2_buffer *vb = &vbuf->vb2_buf;
+ 	u64 ts_us = vb->timestamp;
+ 
+-	if (inst->metadata_idx >= ARRAY_SIZE(inst->tss))
+-		inst->metadata_idx = 0;
+-
+ 	do_div(ts_us, NSEC_PER_USEC);
+ 
+ 	inst->tss[inst->metadata_idx].flags = vbuf->flags & mask;
+@@ -43,7 +40,8 @@ void iris_set_ts_metadata(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
+ 	inst->tss[inst->metadata_idx].ts_us = ts_us;
+ 	inst->tss[inst->metadata_idx].ts_ns = vb->timestamp;
+ 
+-	inst->metadata_idx++;
++	/* wrapped here, not at the next use: a buffer without a match is looked up at this index */
++	inst->metadata_idx = (inst->metadata_idx + 1) % ARRAY_SIZE(inst->tss);
+ }
+ 
+ int iris_process_streamon_input(struct iris_inst *inst)

@@ -1,0 +1,31 @@
+From 9b82fea7d918c6427cbc5abe86577c3e2e832abf Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 16:53:19 -0500
+Subject: [PATCH 185/197] media: iris: gen1: do not send stack contents in the
+ frame commands
+
+The empty-buffer packets are built on the stack and extradata_buffer and
+data of the uncompressed one are never set: the firmware is handed whatever
+was there as an extradata address and size. Zero both packets.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index f6e9cbfcc..ce93f654b 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -273,8 +273,8 @@ static int iris_hfi_gen1_session_continue(struct iris_inst *inst, u32 plane)
+ 
+ static int iris_hfi_gen1_queue_input_buffer(struct iris_inst *inst, struct iris_buffer *buf)
+ {
+-	struct hfi_session_empty_buffer_compressed_pkt com_ip_pkt;
+-	struct hfi_session_empty_buffer_uncompressed_pkt uncom_ip_pkt;
++	struct hfi_session_empty_buffer_compressed_pkt com_ip_pkt = {};
++	struct hfi_session_empty_buffer_uncompressed_pkt uncom_ip_pkt = {};
+ 
+ 	if (inst->domain == DECODER) {
+ 		com_ip_pkt.shdr.hdr.size = sizeof(struct hfi_session_empty_buffer_compressed_pkt);

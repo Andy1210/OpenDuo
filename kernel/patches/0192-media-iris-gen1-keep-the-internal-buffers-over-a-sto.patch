@@ -1,0 +1,62 @@
+From 8ac0a6285e64aa454039c2869988274f110cba43 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:21:47 -0500
+Subject: [PATCH 192/197] media: iris: gen1: keep the internal buffers over a
+ stop of the bitstream queue
+
+When only the bitstream queue is stopped and started (a seek as described
+in the stateful decoder documentation), the gen1 session is flushed but
+stays loaded, and so do its bin and scratch buffers. The start allocated
+and set a second set next to them; the firmware crashed when the first one
+was released at the next format change.
+
+Allocate them only for a session that is not loaded.
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/media/platform/qcom/iris/iris_vdec.c | 28 +++++++++++++-------
+ 1 file changed, 18 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index d45c19050..95366482a 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -380,19 +380,27 @@ int iris_vdec_streamon_input(struct iris_inst *inst)
+ 	if (ret)
+ 		return ret;
+ 
+-	iris_get_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++	/*
++	 * After a stop of only the bitstream queue (a seek) the gen1 session is
++	 * still loaded and holds its internal buffers: a second set next to
++	 * them ends in a firmware crash.
++	 */
++	if (!(inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES)) {
++		iris_get_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+ 
+-	ret = iris_destroy_dequeued_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+-	if (ret)
+-		return ret;
++		ret = iris_destroy_dequeued_internal_buffers(inst,
++							     V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++		if (ret)
++			return ret;
+ 
+-	ret = iris_create_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+-	if (ret)
+-		return ret;
++		ret = iris_create_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++		if (ret)
++			return ret;
+ 
+-	ret = iris_queue_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+-	if (ret)
+-		return ret;
++		ret = iris_queue_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++		if (ret)
++			return ret;
++	}
+ 
+ 	inst->frame_counter = 0;
+ 

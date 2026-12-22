@@ -1,0 +1,25 @@
+From d550d88fefba29d26568c94481298cfc463a45ef Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 19:20:53 -0500
+Subject: [PATCH 186/197] media: iris: gen1: print the firmware's last messages
+ on a watchdog
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 68e8703c9..c5fc7ec56 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -704,6 +704,8 @@ void iris_hfi_gen1_response_handler(struct iris_core *core)
+ 	 * power collapse of a CPU that never reaches WFI, forever.
+ 	 */
+ 	if (iris_vpu_watchdog(core, core->intr_status)) {
++		/* What the firmware said last is the only clue to why it stopped */
++		iris_hfi_gen1_flush_debug_queue(core, core->response_packet);
+ 		iris_hfi_gen1_sys_error(core);
+ 		return;
+ 	}
