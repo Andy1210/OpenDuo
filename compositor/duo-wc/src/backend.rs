@@ -22,7 +22,7 @@ use smithay::backend::drm::exporter::gbm::{GbmFramebufferExporter, NodeFilter};
 use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType};
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::backend::renderer::{ImportDma, ImportEgl};
+use smithay::backend::renderer::{ImportDma, ImportEgl, Renderer};
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::Session;
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel};
@@ -483,6 +483,11 @@ impl Tty {
     /// Check that a client's dmabuf is renderable.
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> Result<()> {
         let device = self.device.as_mut().ok_or_else(|| anyhow!("no device opened"))?;
+        // The textures of buffers that are gone are only freed when something is drawn: with every output dark nothing is,
+        // and a client that goes on (Xwayland with a full-screen program: 32 MB a buffer at 4K) filled the memory.
+        if let Err(err) = device.renderer.cleanup_texture_cache() {
+            debug!(?err, "no texture clean-up");
+        }
         device.renderer.import_dmabuf(dmabuf, None).map(|_| ()).context("the renderer refused the dmabuf")
     }
 

@@ -50,6 +50,8 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - The fingerprint identify path reports a hardware error when a stale session
   cannot be closed; Settings' PIN change takes an older, longer current PIN
   and the pad takes the focus back on a tap (hardware keyboard).
+- duo-wc frees the textures of closed buffers also while every display is
+  dark: a full-screen X11 program behind dark screens filled the memory.
 
 ### Hardware
 - Mainline Linux 7.3 on the Surface Duo 2 (SM8350) with Debian 13 (trixie).
