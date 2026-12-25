@@ -514,7 +514,9 @@ class CallAudio:
                 del self.calls[p]
         for p, call in listed.items():
             if p not in self.calls:
-                hid = call.connect("state-changed", lambda *_: self.update())
+                # not "state-changed": that signal comes before the property
+                # changes, so get_state() would still give the state before
+                hid = call.connect("notify::state", lambda *_: self.update())
                 self.calls[p] = (call, hid, modem)
         self.update()
 

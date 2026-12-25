@@ -37,6 +37,8 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - The notifications of an available or finished update, and "Pen paired",
   never appeared: `busctl` took their timeout of -1 for an option.
 - A newly paired Surface pen that BlueZ shows late is still marked trusted.
+- An answered call has sound at once. `duo2-callaudio` could miss the answer
+  and open the voice path only when the call ended.
 - Seeking in hardware decoded video (VP9, H.264, HEVC, up to 4K) no longer hangs,
   crashes the video firmware or shows broken pictures, also while the phone is busy.
 - The video decoder's driver can be unloaded and loaded again (it hung for good
