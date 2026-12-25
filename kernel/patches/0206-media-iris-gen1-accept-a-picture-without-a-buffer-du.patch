@@ -1,0 +1,47 @@
+From ee9c1fa2021bec2e2f1c2a2cdc8dc219bf8e84a0 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 01:05:39 +0100
+Subject: [PATCH] media: iris: gen1: accept a picture without a buffer during a
+ flush
+
+When a flush finds the firmware with a decoded picture that waits for a
+capture buffer, and the client holds all of them, the firmware reports the
+picture in a buffer it does not own (index 0). The driver found no such
+buffer queued, logged "error in ftb done" and put the session into the
+error state: the client's next call failed with -EBUSY.
+
+GStreamer holds all capture buffers whenever it converts slower than the
+hardware decodes, and flushes on every seek: on a Surface Duo 2 each of
+three runs of 40 random seeks in a 1080p VP9 file ended this way, and none
+of eight does now.
+
+There is nothing to give back then: ignore such a report while a flush is
+pending.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../media/platform/qcom/iris/iris_hfi_gen1_response.c  | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 8789eda36d38..420fc7cb44e8 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -537,8 +537,16 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
+ 				break;
+ 		}
+ 	}
+-	if (!found)
++	if (!found) {
++		/*
++		 * A flush can find the firmware with a picture that waits for a
++		 * capture buffer while the client holds them all: it reports the
++		 * picture in a buffer it does not own. Nothing to give back.
++		 */
++		if (inst->domain == DECODER && inst->flush_responses_pending)
++			return;
+ 		goto error;
++	}
+ 
+ 	buf->data_offset = offset;
+ 	buf->data_size = filled_len;

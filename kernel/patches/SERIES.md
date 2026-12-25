@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 197 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 207 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -485,9 +485,9 @@ What is left, and why:
 | 0183 | 1 | clk | Do not disable a parent that could not be enabled for a parent switch | first | CLK_OPS_PARENT_ENABLE: a failed enable of the old or new parent was ignored and the parent disabled afterwards; at every boot "dsi0_phy_pll_out_dsiclk already disabled / unprepared" (twice per DSI PHY) and a tainted kernel. A failed clk_core_prepare_enable() holds nothing, so skipping its disable keeps the counts balanced. Contributed (pull request #12) |
 | 0184 | 1 | Bluetooth: SMP | Support LE legacy pairing with an out-of-band TK | first | Add Remote OOB Data takes a TK for an LE address (the P-192 randomizer, the P-192 hash zero); build_pairing_cmd() sets the OOB flag and leaves SC out for it, tk_request() uses it when both flags are set (MITM, no user confirmation), the TK is consumed by one pairing; a P-256 entry is used for SC only; never in SC Only mode; removed entries freed with kfree_sensitive(). Tried: AutoBond pairing of the Slim Pen 2, authenticated legacy LTK. Upstream: with a BlueZ mgmt-api.txt note |
 | 0185 | 1 | media: iris | gen1: do not send stack contents in the frame commands | first | the empty-buffer packets were built on the stack with extradata address and size left unset: zeroed |
-| 0186 | 1 | media: iris | gen1: print the firmware's last messages on a watchdog | first | on a firmware watchdog the last lines of the firmware's debug queue are logged, so a crash says why |
-| 0187 | 1 | media: iris | gen1: refuse a decoder capture start before the first sequence event | first | a capture STREAMON before the firmware's first sequence-changed event is refused instead of starting with unknown buffer requirements |
-| 0188 | 1 | media: iris | fix a deadlock between core deinit and the interrupt thread | first | iris_core_deinit() held core->lock across disable_irq() while the IRQ thread waited for that lock: rmmod qcom_iris never returned on SM8350 |
+| 0186 | 1 | media: iris | gen1: print the firmware's last messages on a watchdog | first | on a firmware watchdog the firmware's debug queue is read before the core goes into the error state; printed with dev_dbg(), so nothing shows in this kernel (no DYNAMIC_DEBUG) without 0201. Contributed (0185-0197: pull request #17) |
+| 0187 | 1 | media: iris | gen1: refuse a decoder capture start before the first sequence event | first | a capture STREAMON before the firmware's first sequence-changed event is refused instead of starting with unknown buffer requirements. A client that stops both queues and starts OUTPUT, then CAPTURE without waiting for the source change event (the documentation allows it; Chromium's V4L2VideoDecoder does so on a reset) gets -EBUSY; before, that order crashed the firmware. Not supported on purpose: the output set-up would have to move into the event handler. GStreamer starts CAPTURE first, and Chromium's V4L2StatefulVideoDecoder, which it uses for stateful decoders like this one, opens the device anew on every seek (both read in their sources, not tried) |
+| 0188 | 1 | media: iris | fix a deadlock between core deinit and the interrupt thread | first | iris_core_deinit() held core->lock across disable_irq() while the IRQ thread waited for that lock: rmmod qcom_iris never returned on SM8350. 0202 does it without dropping the lock |
 | 0189 | 1 | media: iris | gen1: keep frames that are not shown from user space | first | hidden VP9 frames (alt-ref) used a capture buffer and came out as extra broken pictures: the buffer goes back to the firmware |
 | 0190 | 1 | media: iris | gen1: release the internal buffers when a decoder stops | first | the bin and scratch buffers were never released at a stop; the second set at the next start crashed the firmware on a seek |
 | 0191 | 1 | media: iris | gen1: drop an unread source change when the session is unloaded | first | an unread source change of the old position was taken for the new stream's; dropped when the session is unloaded, kept over a mere flush |
@@ -496,4 +496,76 @@ What is left, and why:
 | 0194 | 1 | media: iris | gen1: flush both sides when the capture queue stops | first | an output flush alone in the middle of decoding crashed the firmware: both sides are flushed unless a format change or drain is pending |
 | 0195 | 1 | media: iris | no last buffer mark while the capture queue is being started | first | a buffer queued before the capture STREAMON was returned as the last one: the client got EPIPE for good |
 | 0196 | 1 | media: iris | do not read past the end of the timestamp table | first | metadata_idx could be one past the table when a flushed buffer was looked up: random flags, sometimes the last buffer's |
-| 0197 | 1 | media: iris | ask for a peak bandwidth, too | first | only an average was voted; with busy CPUs 4K VP9 was starved and the session lost: peak of twice the average |
+| 0197 | 1 | media: iris | ask for a peak bandwidth, too | first | only an average was voted; with busy CPUs 4K VP9 was starved and the session lost: peak of twice the average. For every iris chip and the encoder too; no extra battery draw measured at 1080p30 |
+| 0198 | 1 | media: iris | gen1: take back the format of a dropped source change | series | after 0191: the event was dropped, its format stayed, so the client's old capture buffers could be too small for a change it never saw (GStreamer queues them again right after a seek). The old format comes back with the drop. Also for a client that has read the event but still has its old buffers |
+| 0199 | 1 | media: iris | gen1: forget the sub-states of an unloaded session | series | after 0191: a seek during a size change left DRC set, the next source change was ignored, and with 0187 every capture start was refused until the session was closed; started the other way round, a second set of internal buffers went to the firmware |
+| 0200 | 1 | media: iris | gen1: end a drain when the bitstream queue stops | first | DRAIN stayed set after a seek of only the bitstream queue, and the next V4L2_DEC_CMD_STOP was refused. Kept once the firmware has reported the end: V4L2_DEC_CMD_START needs it |
+| 0201 | 1 | media: iris | gen1: really print the last messages of a crashed firmware | series | after 0186: first the reason the firmware writes down itself (SFR: source file and line, at most 512 characters); then the messages as errors, on a watchdog and on a system error; at most 32 messages of 200 characters, never more than the packet holds, unprintable bytes escaped, no endless loop on a corrupt packet size |
+| 0202 | 1 | media: iris | keep core->lock over the whole core deinit | series | replaces 0188's gap in the lock, in which an open() met a core without firmware that still counted as running: disable_irq() before the lock, enable_irq() after it |
+| 0203 | 1 | media: iris | do not wait for the interrupt thread under core->lock | first | 0188's deadlock in the other callers of the power off: runtime and system suspend, a failed resume, a failed core init. A runtime suspend that finds the thread at work returns -EBUSY. Found by review, not seen to happen |
+| 0204 | 1 | media: iris | gen1: start an unloaded decoder session afresh | first | H.264 and HEVC: after both queues stopped, a client that starts OUTPUT first and waits for the source change event waited for ever (the firmware reports only a format that differs), and 0187 refuses CAPTURE without the event. The firmware session is closed and opened again in that order. Started the other way round, CAPTURE could then not be restarted alone: a decoded picture now counts as the format being known |
+| 0205 | 1 | media: iris | gen1: do not flush twice at a source change or a drain's end | series | after 0194, 0200: the firmware crashed on a second flush once the driver had flushed the output itself (a pending change of size, the end of a drain), and on an output flush alone in an unfinished drain. The session is unloaded (after the answer to the driver's own flush), or both sides are flushed |
+| 0206 | 1 | media: iris | gen1: accept a picture without a buffer during a flush | first | with all capture buffers at the client, a flush made the firmware report its waiting picture in a buffer it does not own: "error in ftb done", the session lost. It ended nearly every run of 40 VP9 seeks in GStreamer; also with `0185`-`0197` alone |
+| 0207 | 1 | media: iris | gen1: open a new session after a source change was dropped | first | a session unloaded with a source change still open was used again: VP9 then crashed the firmware now and then at the next flush (vpx_decoder.c:5655), H.264 and HEVC waited for ever at a change of size when CAPTURE was started first. Older than `0198`: also with `0185`-`0197` + 0206 |
+
+`0198`-`0207` on a Surface Duo 2 (2026-12-25, program and clips not in the
+repository): random jumps straight on the driver, every picture and its time
+compared with a software decoder, in H.264, HEVC and VP9: only OUTPUT stopped,
+only CAPTURE stopped, or both and either started first; jumps during and after
+a drain; jumps right at a change of size with both queues stopped (720p, 1080p,
+2160p, all three codecs). Then GStreamer (all three codecs) and mpv (H.264,
+HEVC), ten suspends during a playback, loading and unloading the driver. The
+**encoder resets the phone**, as it did before this series, so what `0195`-`0197`,
+`0202` and `0203` change for it is untested; only root can open it.
+
+The firmware crash at a VP9 seek (GStreamer, 1080p, runs of 40 seeks):
+
+| Driver | Runs | With a crash |
+|---|---|---|
+| none of these (the kernel before them) | 8 | 5; the other 3 ended with an error |
+| `0185`-`0197` + 0206 | 4 | 2 |
+| `0185`-`0206` | 88 | 28 |
+| `0185`-`0207` | 68 | 0; 2 ended with an error |
+
+Its reason, printed since 0201, was the same each time: an assertion in the
+firmware's `vpx_decoder.c:5655`. Waiting for the picture in work before the
+flush, decoding in a single stage and cleaning the CPU caches did not help;
+a new session after a dropped source change (0207) did.
+
+Known and left alone:
+
+- **VP9: now and then the firmware refuses a good packet as an "unsupported
+  stream"** and the session ends with an error, without a crash; the log has no
+  line about it, or "error in ftb done": 6 of 45 runs of 30 jumps at changes of
+  size. Most likely also behind the 2 errors in the 68 runs above and 1 of 51
+  runs of 40 jumps straight on the driver, where the report was not logged; the
+  same run (2160p) had failed in the pass before too, so it may be repeatable.
+  Also with `0185`-`0197` + 0206 (2 of 20 runs of 100 jumps with a single
+  capture buffer). Going on after the report hangs, and a new firmware session
+  for every start does not prevent it (3 of 45 runs).
+- **GStreamer at a change of size (VP9)**: a seek right there
+  fails in every run. In one log GStreamer sized its buffers by the format from
+  before the seek, and the report of the new size came before it queued them, so
+  the driver refused them as too small. In other runs it shows a wrong picture;
+  why was not found. The same jumps straight on the driver, waiting for the
+  report, give the right pictures.
+- **OUTPUT alone stopped while a change of size is pending**: 6 of 12 runs
+  failed (a last picture of the dropped change still reaches the client). No
+  player tried does it.
+- With busy CPUs a 2160p VP9 seek in GStreamer now and then ends with an error,
+  without one in the kernel's log. Whether GStreamer or a refused packet (above)
+  is the cause is not known.
+- 0207 does not renew a session that was unloaded with its *first* report still
+  open. It matters only to a client that starts OUTPUT first at one seek and
+  CAPTURE first at the next. Found by review, not tried.
+- H.264, HEVC: OUTPUT alone stopped before the first picture after both queues
+  were restarted crashes the firmware.
+- After a drain has ended, OUTPUT alone off and on is not enough to go on: the
+  client has to send V4L2_DEC_CMD_START, as the API says.
+- After a seek onto an open GOP in HEVC (a CRA with leading pictures) GStreamer
+  shows the right pictures with the time of the one before; the driver's times
+  are right.
+- An `open()` in the 10 ms between a firmware crash and its recovery turns the
+  error state into "not initialised": the recovery then starts the core without
+  having taken the old one down, so its queues and power are taken twice and
+  its interrupt is enabled once too often.

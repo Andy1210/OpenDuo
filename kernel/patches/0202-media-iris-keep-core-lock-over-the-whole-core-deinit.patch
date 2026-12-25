@@ -1,0 +1,70 @@
+From 3d807bc456c0620136874d69fc4f63a7abc7e361 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Thu, 24 Dec 2026 22:55:39 +0100
+Subject: [PATCH] media: iris: keep core->lock over the whole core deinit
+
+To let the interrupt thread finish, iris_core_deinit() drops core->lock
+after the firmware has been unloaded, while core->state still says that
+the core is running or in error. An open() that gets the lock then either
+takes the dead core for an initialised one, or, after a firmware crash,
+resets the state, so that yet another open() starts the core again: the
+deinit goes on to power off that new core and frees its queues.
+
+Disable the interrupt before taking the lock instead. disable_irq() waits
+for a running thread while nothing is held that the thread needs, no other
+one can start, and the disable_irq() of the power off has nothing left to
+wait for. Disabling nests, so enabling it again after the unlock leaves
+the interrupt as the power off, or the interrupt handler after a watchdog,
+has left it: disabled until the next power on.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_core.c | 24 ++++++++++----------
+ 1 file changed, 12 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_core.c b/drivers/media/platform/qcom/iris/iris_core.c
+index c88afcd90db8..2e8bfc846eee 100644
+--- a/drivers/media/platform/qcom/iris/iris_core.c
++++ b/drivers/media/platform/qcom/iris/iris_core.c
+@@ -17,22 +17,19 @@ void iris_core_deinit(struct iris_core *core)
+ 
+ 	ret = pm_runtime_resume_and_get(core->dev);
+ 
++	/*
++	 * The power off below waits for the interrupt thread, and the thread
++	 * takes core->lock: a handler that is already on its way (the
++	 * firmware's idle message, say) would wait for this function while
++	 * this function waits for it. Let it finish, and let no other one
++	 * start, before taking the lock.
++	 */
++	disable_irq(core->irq);
++
+ 	mutex_lock(&core->lock);
+ 	if (core->state != IRIS_CORE_DEINIT) {
+ 		iris_fw_unload(core);
+ 
+-		/*
+-		 * The power off below waits for the interrupt thread, and the
+-		 * thread takes core->lock: a handler that is already on its
+-		 * way (the firmware's idle message, say) would wait for this
+-		 * function while this function waits for it. The firmware is
+-		 * stopped now and raises nothing more, so let that handler
+-		 * finish first.
+-		 */
+-		mutex_unlock(&core->lock);
+-		synchronize_irq(core->irq);
+-		mutex_lock(&core->lock);
+-
+ 		if (!ret)
+ 			iris_vpu_power_off(core);
+ 
+@@ -41,6 +38,9 @@ void iris_core_deinit(struct iris_core *core)
+ 	}
+ 	mutex_unlock(&core->lock);
+ 
++	/* Balances the above: the one of the power off keeps it disabled */
++	enable_irq(core->irq);
++
+ 	if (!ret)
+ 		pm_runtime_put_sync(core->dev);
+ }

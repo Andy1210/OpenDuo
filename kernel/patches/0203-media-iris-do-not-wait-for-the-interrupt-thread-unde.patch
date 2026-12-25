@@ -1,0 +1,127 @@
+From 292507ff79d94fc9ffb4756d4c96aa4ef589835f Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Thu, 24 Dec 2026 22:55:57 +0100
+Subject: [PATCH] media: iris: do not wait for the interrupt thread under
+ core->lock
+
+iris_vpu_power_off() disables the interrupt and so waits for the interrupt
+thread, which takes core->lock. Its callers hold that lock: if a message
+of the firmware arrives in that moment, both wait for ever. This was fixed
+for the core deinit, where it happened every time on SM8350, but the
+runtime and system suspend and the error paths of the resume and of the
+core init have the same problem.
+
+Disable the interrupt before taking core->lock in all of them, and enable
+it after the unlock; disabling nests, so the depth stays what the power on
+or power off has made it. None of the code in between needs the interrupt:
+the boot and the power collapse poll registers, and the wait for the init
+response comes after the unlock.
+
+A suspend can find the thread running. A system suspend waits for it. A
+runtime suspend must not: the thread may be sending a command and wait in
+pm_runtime_resume_and_get() for that same suspend to end. A core with a
+message to handle is not idle, so return -EBUSY and let autosuspend try
+again.
+
+Found by review; the suspend deadlock has not been seen to happen.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_core.c  |  9 ++++++++
+ drivers/media/platform/qcom/iris/iris_probe.c | 21 +++++++++++++++++++
+ 2 files changed, 30 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_core.c b/drivers/media/platform/qcom/iris/iris_core.c
+index 2e8bfc846eee..180daf7a244d 100644
+--- a/drivers/media/platform/qcom/iris/iris_core.c
++++ b/drivers/media/platform/qcom/iris/iris_core.c
+@@ -66,6 +66,13 @@ int iris_core_init(struct iris_core *core)
+ {
+ 	int ret;
+ 
++	/*
++	 * A failure below powers off, which waits for the interrupt thread,
++	 * which takes core->lock: hold the first interrupt back until the lock
++	 * is released.
++	 */
++	disable_irq_nosync(core->irq);
++
+ 	mutex_lock(&core->lock);
+ 	if (core->state == IRIS_CORE_INIT) {
+ 		ret = 0;
+@@ -104,6 +111,7 @@ int iris_core_init(struct iris_core *core)
+ 		goto error_unload_fw;
+ 
+ 	mutex_unlock(&core->lock);
++	enable_irq(core->irq);
+ 
+ 	return iris_wait_for_system_response(core);
+ 
+@@ -117,6 +125,7 @@ int iris_core_init(struct iris_core *core)
+ 	core->state = IRIS_CORE_DEINIT;
+ exit:
+ 	mutex_unlock(&core->lock);
++	enable_irq(core->irq);
+ 
+ 	return ret;
+ }
+diff --git a/drivers/media/platform/qcom/iris/iris_probe.c b/drivers/media/platform/qcom/iris/iris_probe.c
+index c4b8b4be339d..702afde72ed7 100644
+--- a/drivers/media/platform/qcom/iris/iris_probe.c
++++ b/drivers/media/platform/qcom/iris/iris_probe.c
+@@ -5,6 +5,7 @@
+ 
+ #include <linux/clk.h>
+ #include <linux/interconnect.h>
++#include <linux/interrupt.h>
+ #include <linux/module.h>
+ #include <linux/pm_domain.h>
+ #include <linux/pm_opp.h>
+@@ -379,6 +380,21 @@ static int __maybe_unused iris_pm_suspend(struct device *dev)
+ 
+ 	core = dev_get_drvdata(dev);
+ 
++	/*
++	 * The power off waits for the interrupt thread, and the thread takes
++	 * core->lock: keep it out before taking the lock. The thread may also
++	 * be waiting for a runtime suspend to end, to send a command, so do
++	 * not wait for it in one: the core is not idle then. In a system
++	 * suspend runtime PM is disabled and the thread waits for nothing.
++	 */
++	if (!pm_runtime_enabled(dev)) {
++		disable_irq(core->irq);
++	} else if (!disable_hardirq(core->irq)) {
++		enable_irq(core->irq);
++		pm_runtime_mark_last_busy(dev);
++		return -EBUSY;
++	}
++
+ 	mutex_lock(&core->lock);
+ 	if (core->state != IRIS_CORE_INIT)
+ 		goto exit;
+@@ -387,6 +403,7 @@ static int __maybe_unused iris_pm_suspend(struct device *dev)
+ 
+ exit:
+ 	mutex_unlock(&core->lock);
++	enable_irq(core->irq);
+ 
+ 	return ret;
+ }
+@@ -398,6 +415,9 @@ static int __maybe_unused iris_pm_resume(struct device *dev)
+ 
+ 	core = dev_get_drvdata(dev);
+ 
++	/* A failed resume powers off again: no interrupt thread until then */
++	disable_irq_nosync(core->irq);
++
+ 	mutex_lock(&core->lock);
+ 	if (core->state != IRIS_CORE_INIT)
+ 		goto exit;
+@@ -407,6 +427,7 @@ static int __maybe_unused iris_pm_resume(struct device *dev)
+ 
+ exit:
+ 	mutex_unlock(&core->lock);
++	enable_irq(core->irq);
+ 
+ 	return ret;
+ }

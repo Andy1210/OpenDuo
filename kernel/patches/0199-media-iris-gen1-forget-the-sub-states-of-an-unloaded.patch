@@ -1,0 +1,51 @@
+From e54c4e846fb6efc6bd8efc12da699442f89ad50a Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Thu, 24 Dec 2026 22:55:09 +0100
+Subject: [PATCH] media: iris: gen1: forget the sub-states of an unloaded
+ session
+
+Stopping both queues of a decoder unloads the session, but only the
+LOAD_RESOURCES sub-state was cleared. If the client seeks after the
+firmware has reported a new size and before the capture queue has been
+restarted for it, DRC stays set. The firmware reports the format again
+after the next load, but iris_inst_sub_state_change_drc() refuses a source
+change while DRC is set, so iris_hfi_gen1_event_seq_changed() returns
+early: no event is sent, sequence_known stays false, and every start of
+the capture queue is answered with -EBUSY. The session hangs until it is
+closed.
+
+If the capture queue is started first, the leftover DRC and DRC_LAST make
+iris_process_streamon_output() set the internal buffers for a session that
+is not loaded, and the start of the bitstream queue sets a second set.
+
+A leftover DRAIN has the next V4L2_DEC_CMD_STOP refused.
+
+All of these describe the session that is gone: clear them all. The next
+start then begins like the first one.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 96b56f09bb36..ef7fb5958d05 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -247,9 +247,15 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 			if (!ret)
+ 				ret = iris_wait_for_session_response(inst, false);
+ 
+-			iris_inst_change_sub_state(inst, IRIS_INST_SUB_LOAD_RESOURCES, 0);
+ 			iris_vdec_drop_src_change(inst);
+ 
++			/*
++			 * A source change or a drain that was still pending is
++			 * gone with the session. A leftover DRC would make the
++			 * next source change event look like a repeated one.
++			 */
++			iris_inst_change_sub_state(inst, IRIS_INST_MAX_SUB_STATE_VALUE, 0);
++
+ 			iris_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+ 						 VB2_BUF_STATE_ERROR);
+ 			iris_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,

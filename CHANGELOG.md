@@ -34,16 +34,33 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   identity key.
 
 ### Fixed
+- Settings > Bluetooth and Settings > Pen say in plain words why a pairing or a
+  connection failed and what to do (the device is not in pairing mode, not
+  reachable, its pairing is lost...) instead of BlueZ's error text, and say
+  nothing when you refused the pairing yourself.
+- `duo2-update rollback` says to restart the phone afterwards.
+- Settings > Pen says "pick the pen up and it connects by itself" only for a pen
+  that does, also when several pens are paired.
+- Bluetooth LE privacy is not turned on for the pen when the phone cannot learn
+  its own private address (no HCI monitor): no pen could be paired then.
+- After duo-posed was reloaded and found its sensors gone, the pen's button
+  still trusted the last posture.
 - The notifications of an available or finished update, and "Pen paired",
   never appeared: `busctl` took their timeout of -1 for an option.
 - A newly paired Surface pen that BlueZ shows late is still marked trusted.
 - An answered call has sound at once. `duo2-callaudio` could miss the answer
   and open the voice path only when the call ended.
-- Seeking in hardware decoded video (VP9, H.264, HEVC, up to 4K) no longer hangs,
-  crashes the video firmware or shows broken pictures, also while the phone is busy.
+- Seeking in hardware decoded video (VP9, H.264, HEVC, up to 4K) no longer hangs
+  or crashes the video firmware in our tests with GStreamer and mpv. A VP9 seek can still end a
+  GStreamer player with an error: rarely, more often while the phone is busy,
+  and always right where a video changes its size.
 - The video decoder's driver can be unloaded and loaded again (it hung for good
-  before), refuses a start it cannot serve yet, sends the video firmware no
-  leftover memory contents, and logs the firmware's last words if it crashes.
+  before), refuses a start it cannot serve yet, and sends the video firmware no
+  leftover memory contents.
+- Hardware video decoding: a seek after the end of a video no longer crashes the
+  video firmware; when it does crash, its own reason is in the kernel log; and a
+  possible deadlock is gone when the video core goes to
+  sleep just as its firmware sends a message.
 - Packages and images take a built part (duo-wc, duo2-touchd,
   duo2-fingerprintd, Nibfair, the sensor stack, lpac, 81voltd) only when it
   was built from the sources of the commit they are built from; a release
