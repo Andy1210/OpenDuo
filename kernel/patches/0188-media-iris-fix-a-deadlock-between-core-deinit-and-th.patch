@@ -1,0 +1,53 @@
+From 7dc988c3f43ba601459b07e5021864594a7e9e9e Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 19:51:25 -0500
+Subject: [PATCH 188/197] media: iris: fix a deadlock between core deinit and
+ the interrupt thread
+
+iris_core_deinit() holds core->lock across iris_vpu_power_off(), which
+calls disable_irq() and so waits for the interrupt thread. The thread takes
+core->lock first thing. Resuming the core to shut it down makes the
+firmware send a message, so on SM8350 the two met every time: rmmod
+qcom_iris never returned (rmmod in __synchronize_irq, irq/211-iris in
+mutex_lock).
+
+Once the firmware is unloaded nothing more is raised: drop the lock and let
+a handler that is already on its way finish before powering off.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/media/platform/qcom/iris/iris_core.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_core.c b/drivers/media/platform/qcom/iris/iris_core.c
+index 8c335dbfc..c88afcd90 100644
+--- a/drivers/media/platform/qcom/iris/iris_core.c
++++ b/drivers/media/platform/qcom/iris/iris_core.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+  */
+ 
++#include <linux/interrupt.h>
+ #include <linux/pm_runtime.h>
+ 
+ #include "iris_core.h"
+@@ -20,6 +21,18 @@ void iris_core_deinit(struct iris_core *core)
+ 	if (core->state != IRIS_CORE_DEINIT) {
+ 		iris_fw_unload(core);
+ 
++		/*
++		 * The power off below waits for the interrupt thread, and the
++		 * thread takes core->lock: a handler that is already on its
++		 * way (the firmware's idle message, say) would wait for this
++		 * function while this function waits for it. The firmware is
++		 * stopped now and raises nothing more, so let that handler
++		 * finish first.
++		 */
++		mutex_unlock(&core->lock);
++		synchronize_irq(core->irq);
++		mutex_lock(&core->lock);
++
+ 		if (!ret)
+ 			iris_vpu_power_off(core);
+ 

@@ -39,6 +39,11 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - A newly paired Surface pen that BlueZ shows late is still marked trusted.
 - An answered call has sound at once. `duo2-callaudio` could miss the answer
   and open the voice path only when the call ended.
+- Seeking in hardware decoded video (VP9, H.264, HEVC, up to 4K) no longer hangs,
+  crashes the video firmware or shows broken pictures, also while the phone is busy.
+- The video decoder's driver can be unloaded and loaded again (it hung for good
+  before), refuses a start it cannot serve yet, sends the video firmware no
+  leftover memory contents, and logs the firmware's last words if it crashes.
 - Packages and images take a built part (duo-wc, duo2-touchd,
   duo2-fingerprintd, Nibfair, the sensor stack, lpac, 81voltd) only when it
   was built from the sources of the commit they are built from; a release

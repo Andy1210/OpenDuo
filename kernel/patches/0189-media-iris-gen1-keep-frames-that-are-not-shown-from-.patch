@@ -1,0 +1,41 @@
+From 469002fbb6e15925eaf6427d0bc32376d9f0c0d6 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 20:46:13 -0500
+Subject: [PATCH 189/197] media: iris: gen1: keep frames that are not shown
+ from user space
+
+A VP9 stream has frames that are only references (alt-ref). The firmware
+returns their buffer with the drop flag set; the driver gave it to user
+space as a failed buffer, so players showed an extra, stale picture.
+Queue the buffer to the firmware again.
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ .../platform/qcom/iris/iris_hfi_gen1_response.c     | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 08c184fac..fc8453cfc 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -521,6 +521,19 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
+ 		break;
+ 	}
+ 
++	/*
++	 * A frame that is not to be shown (a VP9 alt-ref frame) uses no capture
++	 * buffer: the firmware gets it back, user space must not see it.
++	 */
++	if (inst->domain == DECODER && buf->type == BUF_OUTPUT && filled_len &&
++	    (hfi_flags & HFI_BUFFERFLAG_DROP_FRAME) &&
++	    !(hfi_flags & (HFI_BUFFERFLAG_EOS | HFI_BUFFERFLAG_DATACORRUPT)) &&
++	    !inst->flush_responses_pending && inst->state == IRIS_INST_STREAMING) {
++		buf->data_size = 0;
++		if (!iris_queue_buffer(inst, buf))
++			return;
++	}
++
+ 	buf->attr &= ~BUF_ATTR_QUEUED;
+ 	buf->attr |= BUF_ATTR_DEQUEUED;
+ 	buf->attr |= BUF_ATTR_BUFFER_DONE;
