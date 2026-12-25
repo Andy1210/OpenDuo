@@ -1,0 +1,1237 @@
+From 6f3dcb34fd5d770abeaa553e172751e788962037 Mon Sep 17 00:00:00 2001
+From: duo2 <duo2@localhost>
+Date: Fri, 25 Dec 2026 09:27:33 +0100
+Subject: [PATCH 6/7] hexagonrpcd: apps_std: guard the stock registry from what
+ the DSP saves
+
+The stock registry holds the phone's factory calibration, and a saved file
+is served in its place. So:
+
+- Only files below the registry directory can be written (and its twin
+  /persist/..., now the same file); the overlay took any absolute path, the
+  sensors' configuration too.
+- A file gets its name when it is closed or renamed, and only when every
+  write to it succeeded. An empty one is never served: the stock file is.
+- At most 64 KiB a file, 1024 files, 8 MiB. There was no limit, and a seek
+  and one byte made a file of 4 GB.
+- An append to a file only the stock tree has is refused (it began an empty
+  copy that hid the stock one); so is removing one (it reported success).
+- The reason of a failed open, write or save is in the log, at most ten
+  lines a minute; "refused, read-only" is only said when that is why.
+- Before the first open, the overlay's first descriptor was taken for the
+  daemon's own descriptor 0, and a close closed that.
+- Method 31 is another method only when the number in its buffer is above 31.
+
+tests/test_apps_std_rw.c calls all this as the DSP does.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ hexagonrpcd/apps_std.c    |  40 ++-
+ hexagonrpcd/apps_std_rw.c | 387 ++++++++++++++++++++++++-----
+ hexagonrpcd/apps_std_rw.h |  11 +-
+ hexagonrpcd/listener.c    |   6 +-
+ tests/meson.build         |  18 ++
+ tests/test_apps_std_rw.c  | 496 ++++++++++++++++++++++++++++++++++++++
+ 6 files changed, 887 insertions(+), 71 deletions(-)
+ mode change 100755 => 100644 hexagonrpcd/apps_std_rw.c
+ mode change 100755 => 100644 hexagonrpcd/apps_std_rw.h
+ create mode 100644 tests/test_apps_std_rw.c
+
+diff --git a/hexagonrpcd/apps_std.c b/hexagonrpcd/apps_std.c
+index bdf790b..f63784f 100644
+--- a/hexagonrpcd/apps_std.c
++++ b/hexagonrpcd/apps_std.c
+@@ -75,9 +75,9 @@ static uint32_t apps_std_fclose(void *data,
+ 	int ret;
+ 
+ 	if (rw_is_fd(*first_in))
+-		ret = rw_close(*first_in);
+-	else
+-		ret = hexagonfs_close(ctx->fds, *first_in);
++		return rw_close(*first_in) ? AEE_EFAILED : 0;
++
++	ret = hexagonfs_close(ctx->fds, *first_in);
+ 	if (ret) {
+ 		fprintf(stderr, "Could not close: %s\n", strerror(-ret));
+ 		return AEE_EFAILED;
+@@ -160,6 +160,19 @@ static uint32_t apps_std_fseek(void *data,
+ 	return 0;
+ }
+ 
++/* Whether the read-only tree has a file of this name. */
++static bool is_served(struct apps_std_ctx *ctx, const char *name)
++{
++	int fd = hexagonfs_openat(ctx->fds, ctx->rootfd, ctx->rootfd, name);
++
++	if (fd < 0)
++		return false;
++
++	hexagonfs_close(ctx->fds, fd);
++
++	return true;
++}
++
+ static uint32_t apps_std_fopen_with_env(void *data,
+ 					const struct fastrpc_io_buffer *inbufs,
+ 					struct fastrpc_io_buffer *outbufs)
+@@ -176,12 +189,19 @@ static uint32_t apps_std_fopen_with_env(void *data,
+ 		return AEE_EBADPARM;
+ 
+ 	rw_mode = ((const char *) inbufs[4].p)[0];
+-	if (rw_enabled() && (rw_mode == 'w' || rw_mode == 'a' || rw_has(inbufs[3].p))) {
++	/*
++	 * An append to a file only the read-only tree has is refused below: the
++	 * overlay's copy would begin empty and hide it.
++	 */
++	if (rw_has(inbufs[3].p)
++	 || (rw_mode == 'w' && rw_covers(inbufs[3].p))
++	 || (rw_mode == 'a' && rw_covers(inbufs[3].p) && !is_served(ctx, inbufs[3].p))) {
+ 		fd = rw_open(inbufs[3].p, rw_mode);
+-		if (fd >= 0) {
+-			*out = fd;
+-			return 0;
+-		}
++		if (fd < 0)
++			return AEE_EFAILED;
++
++		*out = fd;
++		return 0;
+ 	}
+ 	if (rw_mode == 'w' || rw_mode == 'a') {
+ 		/*
+@@ -403,10 +423,8 @@ static uint32_t apps_std_fwrite(void *data,
+ 		return AEE_EBADPARM;
+ 
+ 	ret = rw_write(first_in->fd, first_in->buf_size, inbufs[1].p);
+-	if (ret < 0) {
+-		fprintf(stderr, "Could not write file: %s\n", strerror(-ret));
++	if (ret < 0)
+ 		return AEE_EFAILED;
+-	}
+ 
+ 	first_out->written = ret;
+ 	first_out->is_eof = 0;
+diff --git a/hexagonrpcd/apps_std_rw.c b/hexagonrpcd/apps_std_rw.c
+old mode 100755
+new mode 100644
+index 95fbfe5..2501903
+--- a/hexagonrpcd/apps_std_rw.c
++++ b/hexagonrpcd/apps_std_rw.c
+@@ -7,13 +7,20 @@
+  * it tries each group again and again (about 2,800 times, 57 s on a Surface
+  * Duo 2) before it offers its sensors. The vendor tree stays read-only: a
+  * written file is kept in the overlay under its whole path, '/' as '%'.
++ *
++ * The stock registry holds the factory calibration, so a saved file must not
++ * take its place unless it was saved whole: a file being written has a name
++ * of its own (".N", N its slot) and gets the real one when it is closed (or
++ * renamed) and no write to it failed. An empty file is never served.
+  */
++#include <dirent.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <limits.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
+ #include <unistd.h>
+ 
+ #include "apps_std_rw.h"
+@@ -22,7 +29,35 @@
+ #define RW_MAX_FD 32
+ #define RW_LOG_LINES 6
+ 
+-static int rw_fds[RW_MAX_FD];
++/*
++ * Limits for a DSP that misbehaves; the overlay may be in RAM. A Surface Duo 2
++ * saves 272 groups, the largest file of its stock registry has 6.5 KB. The
++ * total is checked when a file is opened, so the files open at that moment
++ * (RW_MAX_FD at most) can go over it by RW_MAX_FILE each.
++ */
++#define RW_MAX_FILE (64 * 1024)
++#define RW_MAX_FILES 1024
++#define RW_MAX_TOTAL (8 * 1024 * 1024)
++
++#define RW_WARN_LINES 10
++#define RW_WARN_SECONDS 60
++
++/* All that may be written; /persist is the same directory (rpcd_builder.c). */
++#define RW_REGISTRY "%mnt%vendor%persist%sensors%registry%"
++#define RW_TWIN "%persist%"
++#define RW_TWIN_PARENT "%mnt%vendor"
++
++struct rw_file {
++	bool used;
++	bool writable;
++	bool append;
++	bool pending;	/* still has its slot's name */
++	bool failed;	/* a write failed: not to be served */
++	int fd;
++	char name[NAME_MAX + 1];
++};
++
++static struct rw_file rw_files[RW_MAX_FD];
+ static int rw_dirfd = -2;
+ 
+ static void rw_log(const char *what, const char *name, long value)
+@@ -33,38 +68,70 @@ static void rw_log(const char *what, const char *name, long value)
+ 		fprintf(stderr, "rw: %s %s (%ld)\n", what, name, value);
+ }
+ 
++/* Failures: the DSP may repeat them thousands of times. */
++static void rw_warn(const char *what, const char *name, int err)
++{
++	static unsigned int lines, dropped;
++	static time_t since;
++	struct timespec now;
++
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	if (!lines || now.tv_sec - since >= RW_WARN_SECONDS) {
++		if (dropped)
++			fprintf(stderr, "rw: %u more failures not logged\n", dropped);
++		since = now.tv_sec;
++		lines = 0;
++		dropped = 0;
++	}
++
++	if (lines < RW_WARN_LINES) {
++		lines++;
++		fprintf(stderr, "rw: could not %s %s: %s\n", what, name, strerror(-err));
++	} else {
++		dropped++;
++	}
++}
++
++static void rw_slot_name(int slot, char out[16])
++{
++	snprintf(out, 16, ".%d", slot);
++}
++
+ static int rw_dir(void)
+ {
+ 	const char *path;
++	char tmp[16];
+ 	int i;
+ 
+ 	if (rw_dirfd != -2)
+ 		return rw_dirfd;
+ 
+-	for (i = 0; i < RW_MAX_FD; i++)
+-		rw_fds[i] = -1;
+-
+ 	path = getenv("HEXAGONRPCD_RW_DIR");
+ 	rw_dirfd = path ? open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
+ 	if (path && rw_dirfd < 0)
+ 		fprintf(stderr, "rw: cannot open %s: %s\n", path, strerror(errno));
+ 
+-	return rw_dirfd;
+-}
++	/* What an earlier process left half-written. */
++	for (i = 0; rw_dirfd >= 0 && i < RW_MAX_FD; i++) {
++		rw_slot_name(i, tmp);
++		unlinkat(rw_dirfd, tmp, 0);
++	}
+ 
+-bool rw_enabled(void)
+-{
+-	return rw_dir() >= 0;
++	return rw_dirfd;
+ }
+ 
+-/* "/a/b/../c" -> "%a%c": one flat name, "." and ".." resolved as text. */
++/*
++ * "/a/b/../c" -> "%a%c": one flat name, "." and ".." resolved as text. Only
++ * names below the registry directory have one.
++ */
+ static int rw_flat(const char *name, char *out, size_t size)
+ {
++	const size_t parent = strlen(RW_TWIN_PARENT);
+ 	size_t len = 0;
+ 	const char *seg = name, *end;
+ 
+ 	if (name[0] != '/')
+-		return -EINVAL;
++		return -EROFS;
+ 
+ 	while (*seg) {
+ 		while (*seg == '/')
+@@ -74,7 +141,9 @@ static int rw_flat(const char *name, char *out, size_t size)
+ 			while (len > 0 && out[--len] != '%')
+ 				;
+ 		} else if (end != seg && !(end - seg == 1 && seg[0] == '.')) {
+-			if (len + (end - seg) + 2 > size || memchr(seg, '%', end - seg))
++			if (memchr(seg, '%', end - seg))
++				return -EINVAL;
++			if (len + (end - seg) + 2 > size)
+ 				return -ENAMETOOLONG;
+ 			out[len++] = '%';
+ 			memcpy(out + len, seg, end - seg);
+@@ -82,90 +151,274 @@ static int rw_flat(const char *name, char *out, size_t size)
+ 		}
+ 		seg = end;
+ 	}
+-
+-	if (!len)
+-		return -EINVAL;
+ 	out[len] = 0;
+ 
+-	return 0;
++	if (!strncmp(out, RW_TWIN, strlen(RW_TWIN))) {
++		if (len + parent + 1 > size)
++			return -ENAMETOOLONG;
++		memmove(out + parent, out, len + 1);
++		memcpy(out, RW_TWIN_PARENT, parent);
++	}
++
++	return strncmp(out, RW_REGISTRY, strlen(RW_REGISTRY)) ? -EROFS : 0;
++}
++
++static struct rw_file *rw_get(uint32_t fd)
++{
++	return &rw_files[fd - RW_FD_BASE];
+ }
+ 
+ bool rw_is_fd(uint32_t fd)
+ {
+-	return fd >= RW_FD_BASE && fd < RW_FD_BASE + RW_MAX_FD && rw_fds[fd - RW_FD_BASE] >= 0;
++	return fd >= RW_FD_BASE && fd < RW_FD_BASE + RW_MAX_FD && rw_get(fd)->used;
+ }
+ 
+-bool rw_has(const char *name)
++bool rw_covers(const char *name)
+ {
+ 	char flat[NAME_MAX + 1];
+ 
+-	return rw_enabled() && !rw_flat(name, flat, sizeof(flat)) && !faccessat(rw_dirfd, flat, F_OK, 0);
++	return rw_dir() >= 0 && !rw_flat(name, flat, sizeof(flat));
+ }
+ 
+-int rw_open(const char *name, char mode)
++bool rw_has(const char *name)
+ {
+-	char flat[NAME_MAX + 1];
+-	int flags, i, ret;
++	struct stat stats;
+ 
+-	if (!rw_enabled())
+-		return -EROFS;
++	return rw_covers(name) && !rw_stat(name, &stats) && stats.st_size > 0;
++}
+ 
+-	ret = rw_flat(name, flat, sizeof(flat));
+-	if (ret)
++/* Whether one more file may be written. */
++static int rw_room(void)
++{
++	struct dirent *ent;
++	struct stat stats;
++	unsigned int files = 0;
++	off_t total = 0;
++	DIR *dir;
++	int fd;
++
++	fd = openat(rw_dirfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++	if (fd < 0)
++		return -errno;
++	dir = fdopendir(fd);
++	if (dir == NULL) {
++		close(fd);
++		return -ENOMEM;
++	}
++
++	while ((ent = readdir(dir)) != NULL) {
++		if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
++			continue;
++		if (fstatat(rw_dirfd, ent->d_name, &stats, AT_SYMLINK_NOFOLLOW))
++			continue;
++		files++;
++		total += stats.st_size;
++	}
++	closedir(dir);
++
++	return files < RW_MAX_FILES && total + RW_MAX_FILE <= RW_MAX_TOTAL ? 0 : -EDQUOT;
++}
++
++/* The file being written under this name, if any. */
++static struct rw_file *rw_pending(const char *flat)
++{
++	int i;
++
++	for (i = 0; i < RW_MAX_FD; i++)
++		if (rw_files[i].used && rw_files[i].pending && !strcmp(rw_files[i].name, flat))
++			return &rw_files[i];
++
++	return NULL;
++}
++
++static int rw_discard(struct rw_file *file)
++{
++	char tmp[16];
++
++	rw_slot_name(file - rw_files, tmp);
++	file->pending = false;
++
++	return unlinkat(rw_dirfd, tmp, 0) ? -errno : 0;
++}
++
++/* Give a written file its real name. */
++static int rw_commit(struct rw_file *file, const char *flat)
++{
++	char tmp[16];
++
++	if (file->failed) {
++		rw_discard(file);
++		return -EIO;
++	}
++
++	rw_slot_name(file - rw_files, tmp);
++	if (renameat(rw_dirfd, tmp, rw_dirfd, flat)) {
++		int ret = -errno;
++
++		rw_discard(file);
+ 		return ret;
++	}
++	file->pending = false;
++
++	return 0;
++}
++
++/* Begin an append with what is saved already. */
++static int rw_copy(const char *flat, int to)
++{
++	char buf[4096];
++	ssize_t n;
++	int ret = 0;
++	int from = openat(rw_dirfd, flat, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++
++	if (from < 0)
++		return errno == ENOENT ? 0 : -errno;
++
++	while (!ret && (n = read(from, buf, sizeof(buf))) != 0) {
++		if (n < 0)
++			ret = -errno;
++		else if (write(to, buf, n) != n)
++			ret = -ENOSPC;
++	}
++	close(from);
++
++	return ret;
++}
++
++static int rw_open_flat(const char *flat, char mode)
++{
++	const bool writable = mode == 'w' || mode == 'a';
++	struct rw_file *file, *old;
++	char tmp[16];
++	int i, ret;
+ 
+-	for (i = 0; i < RW_MAX_FD && rw_fds[i] >= 0; i++)
++	for (i = 0; i < RW_MAX_FD && rw_files[i].used; i++)
+ 		;
+ 	if (i == RW_MAX_FD)
+ 		return -EMFILE;
++	file = &rw_files[i];
++	memset(file, 0, sizeof(*file));
++
++	if (!writable) {
++		file->fd = openat(rw_dirfd, flat, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++		if (file->fd < 0)
++			return -errno;
++		file->used = true;
++		return RW_FD_BASE + i;
++	}
+ 
+-	if (mode == 'w')
+-		flags = O_RDWR | O_CREAT | O_TRUNC;
+-	else if (mode == 'a')
+-		flags = O_RDWR | O_CREAT | O_APPEND;
+-	else
+-		flags = O_RDONLY;
++	ret = rw_room();
++	if (ret)
++		return ret;
+ 
+-	rw_fds[i] = openat(rw_dirfd, flat, flags | O_CLOEXEC, 0600);
+-	if (rw_fds[i] < 0)
++	rw_slot_name(i, tmp);
++	file->fd = openat(rw_dirfd, tmp, O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC
++				       | (mode == 'a' ? O_APPEND : 0), 0600);
++	if (file->fd < 0)
+ 		return -errno;
+-	if (mode != 'r')
+-		rw_log("open for writing", flat, i);
++
++	ret = mode == 'a' ? rw_copy(flat, file->fd) : 0;
++	if (ret) {
++		close(file->fd);
++		unlinkat(rw_dirfd, tmp, 0);
++		return ret;
++	}
++
++	/* One writer a name: an earlier one that never closed has lost. */
++	old = rw_pending(flat);
++	if (old)
++		rw_discard(old);
++
++	file->used = true;
++	file->writable = true;
++	file->append = mode == 'a';
++	file->pending = true;
++	strcpy(file->name, flat);
++	rw_log("open for writing", flat, i);
+ 
+ 	return RW_FD_BASE + i;
+ }
+ 
++int rw_open(const char *name, char mode)
++{
++	char flat[NAME_MAX + 1];
++	int ret;
++
++	if (rw_dir() < 0)
++		return -EROFS;
++
++	ret = rw_flat(name, flat, sizeof(flat));
++	if (!ret)
++		ret = rw_open_flat(flat, mode);
++	if (ret < 0)
++		rw_warn(mode == 'r' ? "open" : "open for writing", name, ret);
++
++	return ret;
++}
++
+ int rw_close(uint32_t fd)
+ {
+-	int ret = close(rw_fds[fd - RW_FD_BASE]);
++	struct rw_file *file = rw_get(fd);
++	int ret = 0;
+ 
+-	rw_fds[fd - RW_FD_BASE] = -1;
++	if (file->pending) {
++		ret = rw_commit(file, file->name);
++		if (ret)
++			rw_warn("save", file->name, ret);
++	}
+ 
+-	return ret ? -errno : 0;
++	close(file->fd);
++	file->used = false;
++
++	return ret;
+ }
+ 
+ ssize_t rw_read(uint32_t fd, size_t size, void *ptr)
+ {
+-	ssize_t ret = read(rw_fds[fd - RW_FD_BASE], ptr, size);
++	ssize_t ret = read(rw_get(fd)->fd, ptr, size);
+ 
+ 	return ret < 0 ? -errno : ret;
+ }
+ 
++/* All or nothing: after a failure the file is not served (rw_commit). */
+ ssize_t rw_write(uint32_t fd, size_t size, const void *ptr)
+ {
+-	ssize_t ret = write(rw_fds[fd - RW_FD_BASE], ptr, size);
++	struct rw_file *file = rw_get(fd);
++	ssize_t ret;
++	off_t pos;
+ 
+-	return ret < 0 ? -errno : ret;
++	if (!file->writable)
++		return -EBADF;
++
++	pos = lseek(file->fd, 0, file->append ? SEEK_END : SEEK_CUR);
++	if (pos < 0) {
++		ret = -errno;
++	} else if (pos > RW_MAX_FILE || size > (size_t) (RW_MAX_FILE - pos)) {
++		ret = -EFBIG;
++	} else {
++		ret = write(file->fd, ptr, size);
++		if (ret < 0)
++			ret = -errno;
++		else if ((size_t) ret != size)
++			ret = -ENOSPC;
++	}
++
++	if (ret < 0) {
++		file->failed = true;
++		rw_warn("write", file->name, ret);
++	}
++
++	return ret;
+ }
+ 
+ int rw_seek(uint32_t fd, off_t pos, int whence)
+ {
+-	return lseek(rw_fds[fd - RW_FD_BASE], pos, whence) < 0 ? -errno : 0;
++	return lseek(rw_get(fd)->fd, pos, whence) < 0 ? -errno : 0;
+ }
+ 
+ int rw_sync(uint32_t fd)
+ {
+-	return fsync(rw_fds[fd - RW_FD_BASE]) ? -errno : 0;
++	return fsync(rw_get(fd)->fd) ? -errno : 0;
+ }
+ 
+ int rw_stat(const char *name, struct stat *stats)
+@@ -176,39 +429,65 @@ int rw_stat(const char *name, struct stat *stats)
+ 	if (ret)
+ 		return ret;
+ 
+-	return fstatat(rw_dirfd, flat, stats, 0) ? -errno : 0;
++	return fstatat(rw_dirfd, flat, stats, AT_SYMLINK_NOFOLLOW) ? -errno : 0;
+ }
+ 
+ int rw_rename(const char *from, const char *to)
+ {
+ 	char a[NAME_MAX + 1], b[NAME_MAX + 1];
++	struct rw_file *file;
+ 	int ret;
+ 
+-	if (!rw_enabled())
++	if (rw_dir() < 0)
+ 		return -EROFS;
+ 
+ 	ret = rw_flat(from, a, sizeof(a));
+ 	if (!ret)
+ 		ret = rw_flat(to, b, sizeof(b));
+-	if (!ret && renameat(rw_dirfd, a, rw_dirfd, b))
+-		ret = -errno;
+-	rw_log("rename to", ret ? to : b, ret);
++	if (!ret) {
++		/* Renamed before it is closed: that is when it is complete. */
++		file = rw_pending(a);
++		if (file)
++			ret = rw_commit(file, b);
++		else if (renameat(rw_dirfd, a, rw_dirfd, b))
++			ret = -errno;
++	}
++
++	if (ret)
++		rw_warn("rename to", to, ret);
++	else
++		rw_log("rename to", b, 0);
+ 
+ 	return ret;
+ }
+ 
++/*
++ * Only what was saved can go; the stock file of that name, if there is one, is
++ * served again. A file only the stock tree has stays, and the DSP is told.
++ */
+ int rw_remove(const char *name)
+ {
+ 	char flat[NAME_MAX + 1];
++	struct rw_file *file;
+ 	int ret;
+ 
+-	if (!rw_enabled())
++	if (rw_dir() < 0)
+ 		return -EROFS;
+ 
+ 	ret = rw_flat(name, flat, sizeof(flat));
+-	if (!ret && unlinkat(rw_dirfd, flat, 0) && errno != ENOENT)
+-		ret = -errno;
+-	rw_log("remove", name, ret);
++	if (!ret) {
++		file = rw_pending(flat);
++		if (file)
++			rw_discard(file);
++		if (unlinkat(rw_dirfd, flat, 0) && !(errno == ENOENT && file))
++			ret = -errno;
++	}
++
++	/* Removing what is not there is common before a save. */
++	if (ret && ret != -ENOENT)
++		rw_warn("remove", name, ret);
++	else
++		rw_log("remove", flat, ret);
+ 
+ 	return ret;
+ }
+diff --git a/hexagonrpcd/apps_std_rw.h b/hexagonrpcd/apps_std_rw.h
+old mode 100755
+new mode 100644
+index 146af61..85d772a
+--- a/hexagonrpcd/apps_std_rw.h
++++ b/hexagonrpcd/apps_std_rw.h
+@@ -1,8 +1,9 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later */
+ /*
+- * A writable overlay for apps_std: files the DSP writes land in one flat
+- * directory (HEXAGONRPCD_RW_DIR) and are served from there afterwards.
+- * Without that variable nothing is writable, as before.
++ * A writable overlay for apps_std: files the DSP writes below its registry
++ * directory land in one flat directory (HEXAGONRPCD_RW_DIR) and are served
++ * from there afterwards. Everything else, and everything without that
++ * variable, stays read-only, as before.
+  */
+ #ifndef APPS_STD_RW_H
+ #define APPS_STD_RW_H
+@@ -12,8 +13,10 @@
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ 
+-bool rw_enabled(void);
+ bool rw_is_fd(uint32_t fd);
++/* Whether a file of this name may be written. */
++bool rw_covers(const char *name);
++/* Whether a saved copy is to be served in place of the stock file. */
+ bool rw_has(const char *name);
+ int rw_open(const char *name, char mode);
+ int rw_close(uint32_t fd);
+diff --git a/hexagonrpcd/listener.c b/hexagonrpcd/listener.c
+index a8036f1..855e577 100644
+--- a/hexagonrpcd/listener.c
++++ b/hexagonrpcd/listener.c
+@@ -115,7 +115,7 @@ static int check_inbuf_sizes(const struct fastrpc_function_def_interp2 *def,
+ 	uint8_t i;
+ 	const uint32_t *sizes = &((const uint32_t *) inbufs[0].p)[def->in_nums];
+ 
+-	if (inbufs[0].s != 4 * (def->in_nums
++	if (inbufs[0].s != 4u * (def->in_nums
+ 			      + def->in_bufs
+ 			      + def->out_bufs)) {
+ 		fprintf(stderr, "Invalid number of input numbers: %" PRIu32 " (expected %u)\n",
+@@ -236,7 +236,9 @@ static int invoke_requested_procedure(size_t n_ifaces,
+ 		return 1;
+ 	}
+ 
+-	if (method == LISTENER_METHOD_EXT && REMOTE_SCALARS_INBUFS(sc) && decoded[0].s >= 4)
++	/* The real number of a method that does not fit in the scalars' 5 bits. */
++	if (method == LISTENER_METHOD_EXT && REMOTE_SCALARS_INBUFS(sc) && decoded[0].s >= 4
++	 && *(const uint32_t *) decoded[0].p > LISTENER_METHOD_EXT)
+ 		method = *(const uint32_t *) decoded[0].p;
+ 
+ 	if (method >= ifaces[handle]->n_procs) {
+diff --git a/tests/meson.build b/tests/meson.build
+index e7303c7..eda177c 100644
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -24,5 +24,23 @@ test_hexagonfs = executable('test_hexagonfs',
+   include_directories : include,
+ )
+ 
++test_apps_std_rw = executable('test_apps_std_rw',
++  'test_apps_std_rw.c',
++  '../hexagonrpcd/apps_std.c',
++  '../hexagonrpcd/apps_std_rw.c',
++  '../hexagonrpcd/hexagonfs.c',
++  '../hexagonrpcd/hexagonfs_mapped.c',
++  '../hexagonrpcd/hexagonfs_plat_subtype_name.c',
++  '../hexagonrpcd/hexagonfs_virt_dir.c',
++  '../hexagonrpcd/interfaces.c',
++  '../hexagonrpcd/iobuffer.c',
++  '../hexagonrpcd/rpcd_builder.c',
++  c_args : cflags,
++  include_directories : include,
++  link_with : libhexagonrpc,
++)
++
+ test('iobuffer', test_iobuffer)
+ test('hexagonfs', test_hexagonfs, args : [sample_file])
++# (many small system calls: slow under an emulator)
++test('apps_std_rw', test_apps_std_rw, timeout : 300)
+diff --git a/tests/test_apps_std_rw.c b/tests/test_apps_std_rw.c
+new file mode 100644
+index 0000000..4549023
+--- /dev/null
++++ b/tests/test_apps_std_rw.c
+@@ -0,0 +1,496 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++/*
++ * The writable overlay (apps_std_rw.c), called as the DSP calls it: encoded
++ * method numbers and buffers through the listener's dispatcher, against a small
++ * served tree with one "factory" group.
++ *
++ * It must hold that what was saved is served, that the stock file is served
++ * whenever nothing whole was saved, that nothing outside the registry can be
++ * written, and that the limits hold.
++ */
++#define _GNU_SOURCE
++#include <dirent.h>
++#include <fcntl.h>
++#include <stdarg.h>
++#include <stdbool.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include "../hexagonrpcd/listener.c"
++#include "../hexagonrpcd/apps_std.h"
++#include "../hexagonrpcd/hexagonfs.h"
++#include "../hexagonrpcd/rpcd_builder.h"
++
++#define BESIDE "/mnt/vendor/persist/sensors/registry/"
++#define REG BESIDE "registry/"
++#define TEMP BESIDE "temp.json"
++#define FACTORY "factory"
++#define CONFIG "/vendor/etc/sensors/sns_reg_config"
++#define RW_FD 0x40000000u
++
++static struct fastrpc_interface *ifaces[2];
++static char root[] = "/tmp/hexagonrpcd-root-XXXXXX";
++static char overlay[] = "/tmp/hexagonrpcd-rw-XXXXXX";
++static int failures;
++
++#define CHECK(cond) do { \
++		if (!(cond)) { \
++			printf("line %d: not true: %s\n", __LINE__, #cond); \
++			failures++; \
++		} \
++	} while (0)
++
++/* Call a method; its result, or -1 when the daemon would have ended. */
++static long call(uint32_t method, size_t n_in, const struct fastrpc_io_buffer *in,
++		 size_t n_out, struct fastrpc_io_buffer **out)
++{
++	struct fastrpc_io_buffer *copy, *returned = NULL;
++	uint32_t result = 0;
++	size_t i;
++	int ret;
++
++	/* Exact allocations, so that a sanitizer sees a read past the end. */
++	copy = malloc(n_in * sizeof(*copy));
++	for (i = 0; i < n_in; i++) {
++		copy[i].s = in[i].s;
++		copy[i].p = malloc(in[i].s);
++		memcpy(copy[i].p, in[i].p, in[i].s);
++	}
++
++	ret = invoke_requested_procedure(2, ifaces, 1,
++					 REMOTE_SCALARS_MAKE(method, n_in, n_out),
++					 &result, copy, &returned);
++	iobuf_free(n_in, copy);
++	if (out)
++		*out = returned;
++	else if (returned)
++		iobuf_free(n_out, returned);
++
++	return ret ? -1 : (long) result;
++}
++
++#define BUF(ptr, size) { .s = (size), .p = (void *) (ptr) }
++#define STR(str) BUF(str, strlen(str) + 1)
++
++static long dsp_open(const char *name, const char *mode, uint32_t *fd)
++{
++	static const char env[] = "ADSP_LIBRARY_PATH";
++	const uint32_t sizes[] = { sizeof(env), 2, strlen(name) + 1, strlen(mode) + 1 };
++	const struct fastrpc_io_buffer in[] = {
++		BUF(sizes, sizeof(sizes)), STR(env), STR(";"), STR(name), STR(mode),
++	};
++	struct fastrpc_io_buffer *out;
++	long ret = call(19, 5, in, 1, &out);
++
++	if (!ret)
++		*fd = *(uint32_t *) out[0].p;
++	if (out)
++		iobuf_free(1, out);
++
++	return ret;
++}
++
++static long dsp_close(uint32_t fd)
++{
++	const struct fastrpc_io_buffer in[] = { BUF(&fd, 4) };
++
++	return call(3, 1, in, 0, NULL);
++}
++
++static long dsp_write(uint32_t fd, const void *data, uint32_t size)
++{
++	const uint32_t nums[] = { fd, size };
++	const struct fastrpc_io_buffer in[] = { BUF(nums, sizeof(nums)), BUF(data, size) };
++
++	return call(5, 2, in, 1, NULL);
++}
++
++static long dsp_seek(uint32_t fd, uint32_t pos, uint32_t whence)
++{
++	const uint32_t nums[] = { fd, pos, whence };
++	const struct fastrpc_io_buffer in[] = { BUF(nums, sizeof(nums)) };
++
++	return call(9, 1, in, 0, NULL);
++}
++
++static long dsp_remove(const char *name)
++{
++	const uint32_t size = strlen(name) + 1;
++	const struct fastrpc_io_buffer in[] = { BUF(&size, 4), STR(name) };
++
++	return call(24, 2, in, 0, NULL);
++}
++
++/* Method 33 does not fit in the scalars: it arrives as 31. */
++static long dsp_rename(const char *from, const char *to)
++{
++	const uint32_t nums[] = { 33, strlen(from) + 1, strlen(to) + 1 };
++	const struct fastrpc_io_buffer in[] = { BUF(nums, sizeof(nums)), STR(from), STR(to) };
++
++	return call(31, 3, in, 0, NULL);
++}
++
++/* The size stat gives, -1 when it fails. */
++static long dsp_size(const char *name)
++{
++	const uint32_t nums[] = { 31, strlen(name) + 1 };
++	const struct fastrpc_io_buffer in[] = { BUF(nums, sizeof(nums)), STR(name) };
++	struct fastrpc_io_buffer *out;
++	uint64_t size = -1;
++
++	if (!call(31, 2, in, 1, &out))
++		memcpy(&size, (char *) out[0].p + 40, sizeof(size));
++	if (out)
++		iobuf_free(1, out);
++
++	return size;
++}
++
++/* Whether opening and reading the file gives this; NULL: it does not open. */
++static bool serves(const char *name, const char *expected)
++{
++	struct fastrpc_io_buffer *out;
++	uint32_t fd, nums[2];
++	const struct fastrpc_io_buffer in[] = { BUF(nums, sizeof(nums)) };
++	bool same = false;
++
++	if (dsp_open(name, "r", &fd))
++		return expected == NULL;
++
++	nums[0] = fd;
++	nums[1] = 256;
++	if (expected && !call(4, 1, in, 2, &out)) {
++		same = *(uint32_t *) out[0].p == strlen(expected)
++		    && !memcmp(out[1].p, expected, strlen(expected));
++		iobuf_free(2, out);
++	}
++	dsp_close(fd);
++
++	return same;
++}
++
++static long save(const char *name, const char *mode, const char *text)
++{
++	uint32_t fd;
++	long ret = dsp_open(name, mode, &fd);
++
++	if (ret)
++		return ret;
++	if (*text)
++		ret = dsp_write(fd, text, strlen(text));
++
++	return dsp_close(fd) || ret;
++}
++
++static int overlay_files(void)
++{
++	DIR *dir = opendir(overlay);
++	struct dirent *ent;
++	int n = 0;
++
++	while ((ent = readdir(dir)) != NULL)
++		n += strcmp(ent->d_name, ".") && strcmp(ent->d_name, "..");
++	closedir(dir);
++
++	return n;
++}
++
++static void test_no_file_open(void)
++{
++	/* Descriptor 0 of the overlay is not the daemon's descriptor 0. */
++	CHECK(dsp_close(RW_FD) != 0);
++	CHECK(dsp_write(RW_FD, "x", 1) != 0);
++	CHECK(fcntl(0, F_GETFD) != -1);
++}
++
++static void test_save(void)
++{
++	/* As the sensors process saves: a file beside, renamed over the group. */
++	CHECK(serves(REG "grp", FACTORY));
++	CHECK(save(TEMP, "w", "saved") == 0);
++	CHECK(serves(REG "grp", FACTORY));
++	CHECK(dsp_rename(TEMP, REG "grp") == 0);
++	CHECK(serves(REG "grp", "saved"));
++	CHECK(dsp_size(REG "grp") == 5);
++	CHECK(serves(TEMP, NULL));
++	/* /persist is the same directory. */
++	CHECK(serves("/persist/sensors/registry/registry/grp", "saved"));
++	CHECK(save("/persist/sensors/registry/x/../registry/new", "w", "n") == 0);
++	CHECK(serves(REG "new", "n"));
++	CHECK(dsp_remove(REG "new") == 0);
++
++	/* Removed, the stock file is back; that one cannot be removed. */
++	CHECK(dsp_remove(REG "grp") == 0);
++	CHECK(serves(REG "grp", FACTORY));
++	CHECK(dsp_remove(REG "grp") != 0);
++	CHECK(serves(REG "grp", FACTORY));
++	CHECK(dsp_rename(REG "grp", REG "other") != 0);
++	CHECK(overlay_files() == 0);
++}
++
++static void test_rename_before_close(void)
++{
++	uint32_t fd;
++
++	CHECK(dsp_open(TEMP, "w", &fd) == 0);
++	CHECK(dsp_write(fd, "early", 5) == 0);
++	CHECK(dsp_rename(TEMP, REG "grp") == 0);
++	CHECK(dsp_close(fd) == 0);
++	CHECK(serves(REG "grp", "early"));
++	CHECK(serves(TEMP, NULL));
++	CHECK(dsp_remove(REG "grp") == 0);
++	CHECK(overlay_files() == 0);
++}
++
++static void test_not_whole(void)
++{
++	static char big[40 * 1024];
++	uint32_t fd, again;
++
++	/* Empty, by a rename or directly. */
++	CHECK(save(TEMP, "w", "") == 0);
++	CHECK(dsp_rename(TEMP, REG "grp") == 0);
++	CHECK(serves(REG "grp", FACTORY));
++	CHECK(dsp_size(REG "grp") == (long) strlen(FACTORY));
++	CHECK(save(REG "grp", "w", "") == 0);
++	CHECK(serves(REG "grp", FACTORY));
++	dsp_remove(REG "grp");
++
++	/* Still being written. */
++	CHECK(dsp_open(REG "grp", "w", &fd) == 0);
++	CHECK(dsp_write(fd, "half", 4) == 0);
++	CHECK(serves(REG "grp", FACTORY));
++	/* Begun again without a close: the first one no longer counts. */
++	CHECK(dsp_open(REG "grp", "w", &again) == 0);
++	CHECK(dsp_write(again, "second", 6) == 0);
++	CHECK(dsp_close(again) == 0);
++	CHECK(dsp_close(fd) == 0);
++	CHECK(serves(REG "grp", "second"));
++
++	/* A write that failed (here: the file would be too large). */
++	CHECK(dsp_open(REG "grp", "w", &fd) == 0);
++	CHECK(dsp_write(fd, big, sizeof(big)) == 0);
++	CHECK(dsp_write(fd, big, sizeof(big)) != 0);
++	CHECK(dsp_close(fd) != 0);
++	CHECK(serves(REG "grp", "second"));
++	CHECK(dsp_remove(REG "grp") == 0);
++	CHECK(overlay_files() == 0);
++}
++
++static void test_append(void)
++{
++	CHECK(save(REG "grp", "a", "X") != 0);
++	CHECK(serves(REG "grp", FACTORY));
++	CHECK(save(REG "log", "a", "one") == 0);
++	CHECK(save(REG "log", "a", "two") == 0);
++	CHECK(serves(REG "log", "onetwo"));
++	CHECK(dsp_remove(REG "log") == 0);
++	CHECK(overlay_files() == 0);
++}
++
++static void test_outside(void)
++{
++	static const char *const names[] = {
++		CONFIG, "/etc/passwd", "/", BESIDE, BESIDE "..", REG "../../x",
++		"/mnt/vendor/persist/sensors/registryx/y", "temp.json", BESIDE "a%b",
++	};
++	uint32_t fd;
++	size_t i;
++
++	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
++		CHECK(dsp_open(names[i], "w", &fd) != 0);
++		CHECK(dsp_remove(names[i]) != 0);
++	}
++	CHECK(save(TEMP, "w", "x") == 0);
++	CHECK(dsp_rename(TEMP, CONFIG) != 0);
++	CHECK(dsp_remove(TEMP) == 0);
++	CHECK(serves(CONFIG, "config"));
++	CHECK(overlay_files() == 0);
++}
++
++static void test_limits(void)
++{
++	static char data[64 * 1024];
++	uint32_t fd, fds[33];
++	char name[128];
++	int n;
++
++	/* No hole of 4 GB. */
++	CHECK(dsp_open(TEMP, "w", &fd) == 0);
++	CHECK(dsp_seek(fd, 0xfffffff0u, 0) == 0);
++	CHECK(dsp_write(fd, "x", 1) != 0);
++	CHECK(dsp_close(fd) != 0);
++
++	/* Files open at once. */
++	for (n = 0; n < 33; n++) {
++		snprintf(name, sizeof(name), REG "o%d", n);
++		if (dsp_open(name, "w", &fds[n]))
++			break;
++	}
++	CHECK(n == 32);
++	while (n--)
++		CHECK(dsp_close(fds[n]) == 0);
++	for (n = 0; n < 32; n++) {
++		snprintf(name, sizeof(name), REG "o%d", n);
++		CHECK(dsp_remove(name) == 0);
++	}
++
++	/* The number of files. */
++	for (n = 0; n < 2000; n++) {
++		snprintf(name, sizeof(name), REG "n%d", n);
++		if (save(name, "w", "x"))
++			break;
++	}
++	CHECK(n == 1024);
++	while (n--) {
++		snprintf(name, sizeof(name), REG "n%d", n);
++		CHECK(dsp_remove(name) == 0);
++	}
++
++	/* Their size together: 128 of 64 KiB are 8 MiB. */
++	for (n = 0; n < 2000; n++) {
++		snprintf(name, sizeof(name), REG "s%d", n);
++		if (dsp_open(name, "w", &fd))
++			break;
++		CHECK(dsp_write(fd, data, sizeof(data)) == 0);
++		CHECK(dsp_close(fd) == 0);
++	}
++	CHECK(n == 128);
++	CHECK(serves(REG "grp", FACTORY));
++	while (n--) {
++		snprintf(name, sizeof(name), REG "s%d", n);
++		CHECK(dsp_remove(name) == 0);
++	}
++	CHECK(overlay_files() == 0);
++}
++
++static void test_method_numbers(void)
++{
++	const uint32_t low[] = { 24, sizeof(REG "grp") };
++	const struct fastrpc_io_buffer in[] = { BUF(low, sizeof(low)), STR(REG "grp") };
++
++	/* 31 with a smaller number inside is stat, not a remove. */
++	CHECK(save(REG "grp", "w", "kept") == 0);
++	CHECK(call(31, 2, in, 1, NULL) == 0);
++	CHECK(serves(REG "grp", "kept"));
++	CHECK(dsp_remove(REG "grp") == 0);
++}
++
++/* Random names and calls: for a sanitizer, and nothing may get out. */
++static void test_random(void)
++{
++	static const char *const parts[] = {
++		"..", ".", "/", "//", "a", "temp.json", "%", "registry", "\\", "...",
++		"mnt/vendor/persist/sensors/registry/", "persist/sensors/registry/",
++	};
++	const int n_parts = sizeof(parts) / sizeof(parts[0]);
++	char name[2][512];
++	uint32_t fd;
++	int i, j, k;
++
++	srand(1);
++	for (i = 0; i < 20000; i++) {
++		for (k = 0; k < 2; k++) {
++			strcpy(name[k], rand() % 3 ? "/persist/sensors/registry/" : "/");
++			for (j = rand() % 8; j > 0; j--) {
++				strcat(name[k], parts[rand() % n_parts]);
++				strcat(name[k], rand() % 2 ? "/" : "");
++			}
++		}
++		switch (rand() % 5) {
++		case 0:
++			if (!dsp_open(name[0], rand() % 4 ? "w" : "a", &fd)) {
++				dsp_write(fd, "data", 1 + rand() % 4);
++				if (rand() % 4)
++					dsp_close(fd);
++			}
++			break;
++		case 1:
++			dsp_rename(name[0], name[1]);
++			break;
++		case 2:
++			dsp_remove(name[0]);
++			break;
++		case 3:
++			dsp_close(RW_FD + rand() % 40);
++			break;
++		case 4:
++			dsp_seek(RW_FD + rand() % 32, rand(), rand() % 3);
++			break;
++		}
++	}
++	CHECK(serves(CONFIG, "config"));
++}
++
++static void put(const char *name, const char *text)
++{
++	char path[256];
++	FILE *file;
++
++	snprintf(path, sizeof(path), "%s/%s", root, name);
++	file = fopen(path, "w");
++	if (file == NULL)
++		exit(1);
++	fputs(text, file);
++	fclose(file);
++}
++
++/* The stock tree is as it was: exactly these files, unchanged. */
++static void test_stock_untouched(void)
++{
++	char command[512];
++
++	snprintf(command, sizeof(command),
++		 "cd %s && test \"$(find . -type f | sort | tr '\\n' ' ')\" = "
++		 "'./sensors/registry/grp ./sensors/sns_reg.conf ' && "
++		 "test \"$(cat sensors/registry/grp)\" = " FACTORY, root);
++	CHECK(system(command) == 0);
++}
++
++int main(void)
++{
++	char command[256];
++
++	/* A descriptor 0 to look after, however the test was started. */
++	if (dup2(open("/dev/null", O_RDONLY), 0))
++		return 1;
++	if (!mkdtemp(root) || !mkdtemp(overlay))
++		return 1;
++	snprintf(command, sizeof(command),
++		 "mkdir -p %s/sensors/registry %s/sensors/config %s/dsp/sdsp", root, root, root);
++	if (system(command))
++		return 1;
++	put("sensors/registry/grp", FACTORY);
++	put("sensors/sns_reg.conf", "config");
++	setenv("HEXAGONRPCD_RW_DIR", overlay, 1);
++
++	/* What a process that was killed left is not kept. */
++	snprintf(command, sizeof(command), "echo half > %s/.3", overlay);
++	if (system(command))
++		return 1;
++
++	ifaces[0] = ifaces[1] = fastrpc_apps_std_init(construct_root_dir(root, "sdsp"));
++	if (ifaces[1] == NULL)
++		return 1;
++
++	test_no_file_open();
++	test_save();
++	test_rename_before_close();
++	test_not_whole();
++	test_append();
++	test_outside();
++	test_limits();
++	test_method_numbers();
++	test_random();
++	test_stock_untouched();
++
++	snprintf(command, sizeof(command), "rm -rf %s %s", root, overlay);
++	if (system(command))
++		return 1;
++
++	printf("apps_std_rw: %s\n", failures ? "FAILED" : "ok");
++
++	return failures ? 1 : 0;
++}
