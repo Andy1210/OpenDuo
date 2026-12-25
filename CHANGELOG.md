@@ -45,6 +45,9 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   its own private address (no HCI monitor): no pen could be paired then.
 - After duo-posed was reloaded and found its sensors gone, the pen's button
   still trusted the last posture.
+- The sensors (rotation, brightness, posture) are there about 8 seconds after a
+  start instead of almost a minute: what the sensor DSP saves at every start
+  is now kept (in `/var/lib/hexagonrpcd-rw`) instead of being refused.
 - The notifications of an available or finished update, and "Pen paired",
   never appeared: `busctl` took their timeout of -1 for an option.
 - A newly paired Surface pen that BlueZ shows late is still marked trusted.
