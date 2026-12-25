@@ -2096,10 +2096,13 @@ class AutoBond:
         self.say_once("key", line)
         return self.key
 
-    def pen_addrs(self):
-        """{addr LSB first} of every pen paired here (AutoBond and identity addresses)."""
+    def pen_addrs(self, with_irk=False):
+        """{addr LSB first} of every pen paired here (AutoBond and identity addresses);
+        with_irk: only of those that have our identity key."""
         out = set()
         for v in self.pens.values():
+            if with_irk and not v.get("irk"):
+                continue
             for k in ("ab", "identity"):
                 try:
                     out.add(bytes.fromhex(v[k])[::-1])
@@ -2298,6 +2301,13 @@ class AutoBond:
             or adapter["settings"] & SETTING_PRIVACY
             or not adapter.get("supported", 0) & SETTING_PRIVACY
         ):
+            return False
+        if self.pend.monitor is None:
+            self.say_once(
+                "privacy",
+                "AutoBond: LE privacy stays off: without the HCI monitor the host's private "
+                "address is not known, and no pen could be paired",
+            )
             return False
         if privacy_asked():
             self.say_once(
@@ -3029,7 +3039,10 @@ class Pend:
 
     def poke(self, index, now):
         """Make the kernel start its passive scan again, which replaces a private address that
-        is missing or expired: a made-up device on its list for a moment."""
+        is missing or expired: a made-up device on its list for a moment. Not without the
+        monitor: nobody would see the new one."""
+        if self.monitor is None:
+            return
         if now - self.poked < AB_POKE_GAP or index in self.autobond.discovering:
             return
         self.poked = now
@@ -3165,8 +3178,8 @@ class Pend:
     def tell_ready(self, now):
         """For Duo Settings: can a pen pair by itself (the key, the kernel)? This daemon's
         pid while it can (a stale file names a process that is gone), no file otherwise. A
-        second line, "comes-back", when the pen paired here has our identity key and LE
-        privacy is on: only then does it connect when it is picked up."""
+        second line, "comes-back" and the addresses of the pens that have our identity key,
+        while LE privacy is on: only those connect when they are picked up."""
         i, a = self.adapter()
         ready = (
             i is not None and bool(self.autobond.load_key(now)) and bool(self.autobond.oob.get(i))
@@ -3174,10 +3187,9 @@ class Pend:
         text = None
         if ready:
             text = "%d\n" % os.getpid()
-            if a["settings"] & SETTING_PRIVACY and any(
-                v.get("irk") for v in self.autobond.pens.values()
-            ):
-                text += "comes-back\n"
+            back = self.autobond.pen_addrs(with_irk=True) if a["settings"] & SETTING_PRIVACY else ()
+            if back:
+                text += "comes-back %s\n" % " ".join(sorted(addr_str(b[::-1]) for b in back))
         if self.told_ready == (text,):
             return
         self.told_ready = (text,)

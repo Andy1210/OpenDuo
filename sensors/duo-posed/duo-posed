@@ -521,6 +521,11 @@ class Posed:
                 # it speaks, the hinge angle (trusted above to confirm a held
                 # "closed") says closed; opened again with the sensor still
                 # silent, both panels (open_dpm) instead of a stale "closed".
+                # An angle that says open from the start is not taken for a
+                # posture: that a closed phone never gets one is not measured
+                # (every logged start was an open phone, 39 of 39 with the
+                # posture at once), and duo-wc lets the pen's button wake on
+                # it. Until the next fold only the power key wakes then.
                 if self.posture is None and self.angle < 15:
                     log(
                         "posture closed (the posture sensor is silent, the hinge says %.0f)"
@@ -913,6 +918,7 @@ def main():
             if how == "reload":
                 cfg = read_config(args.config)
                 log("configuration read again (SIGHUP)")
+                waiting = False  # it had its sensors: gone now, they are lost anew
                 continue
             return 0
         except SensorsNotYet as e:

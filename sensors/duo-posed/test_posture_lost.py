@@ -68,6 +68,32 @@ class PostureLost(unittest.TestCase):
     def test_not_in_a_dry_run(self):
         self.assertEqual(self.ask(True), [])
 
+    def test_told_again_after_a_reload(self):
+        """Missing at boot, then there, then gone when SIGHUP opens them again."""
+        gone = posed.SensorsNotYet("no sensors")
+        runs = [gone, "reload", gone, gone, "stop"]
+
+        class Fake:
+            def __init__(self, *_a):
+                pass
+
+            def run(self):
+                how = runs.pop(0)
+                if isinstance(how, Exception):
+                    raise how
+                return how
+
+        with (
+            mock.patch.object(posed, "Posed", Fake),
+            mock.patch.object(posed, "posture_lost") as lost,
+            mock.patch.object(posed.time, "sleep"),
+            mock.patch.object(posed, "log"),
+            mock.patch.object(posed.sys, "argv", ["duo-posed", "--config", "/nonexistent"]),
+            mock.patch.object(posed.signal, "signal"),
+        ):
+            self.assertEqual(posed.main(), 0)
+        self.assertEqual(lost.call_count, 2)
+
     def test_no_duo_wc_is_no_error(self):
         posed.posture_lost("/nonexistent/admin.sock", False)
 

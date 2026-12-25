@@ -14,6 +14,7 @@ import time
 
 from gi.repository import Gio, GLib
 
+from . import bterrors
 from .pen import is_surface_pen
 
 BUS = "org.bluez"
@@ -61,6 +62,10 @@ class Bluez:
         self.subs = []
         self.agent_id = None
         self.agent_registered = False
+        # The agent's question being answered now, and whether the user said no
+        # to one of the pairing under way (its error is no news then).
+        self.question = None
+        self.refused = False
         try:
             self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
         except GLib.Error:
@@ -193,12 +198,18 @@ class Bluez:
             self._set(path, "org.bluez.Adapter1", "Powered", GLib.Variant("b", on))
 
     def _call(self, path, iface, method, args=None, done=None, timeout=30000):
+        """done(None) or done(bterrors.Failure)."""
+
         def finish(bus, res):
             try:
                 bus.call_finish(res)
                 err = None
             except GLib.Error as e:
-                err = e.message
+                late = e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT)
+                err = bterrors.TIMED_OUT if late else bterrors.parse(e.message)
+                print(
+                    "duo-settings: Bluetooth %s: %s" % (method, bterrors.log_text(err)), flush=True
+                )
             if done:
                 done(err)
 
@@ -233,8 +244,11 @@ class Bluez:
 
     def pair(self, dev, done):
         self.register_agent()
+        self.refused = False
 
         def paired(err):
+            if err is not None and self.refused:
+                err = bterrors.REFUSED_HERE
             if err is None:
                 self._set(dev, "org.bluez.Device1", "Trusted", GLib.Variant("b", True))
                 self.connect(dev, lambda _e: None)
@@ -293,11 +307,16 @@ class Bluez:
 
     def _agent_call(self, _conn, _sender, _path, _iface, method, params, inv):
         args = params.unpack()
-        rejected = "org.bluez.Error.Rejected"
+        question = self.question = object()
+
+        def reject():
+            if self.question is question:  # not one BlueZ took back (Cancel)
+                self.refused = True
+            inv.return_dbus_error("org.bluez.Error.Rejected", "Rejected")
 
         def answer(value=None, fmt=None):
             if value is None and fmt is not None:
-                inv.return_dbus_error(rejected, "Rejected")
+                reject()
             elif fmt is None:
                 inv.return_value(None)
             else:
@@ -319,12 +338,12 @@ class Bluez:
             self.ui.confirm(
                 self.name_of(args[0]),
                 "%06d" % args[1],
-                lambda ok: answer() if ok else inv.return_dbus_error(rejected, "Rejected"),
+                lambda ok: answer() if ok else reject(),
             )
         elif method == "RequestAuthorization":
             self.ui.authorize(
                 self.name_of(args[0]),
-                lambda ok: answer() if ok else inv.return_dbus_error(rejected, "Rejected"),
+                lambda ok: answer() if ok else reject(),
             )
         elif method == "AuthorizeService":
             # A paired, trusted device using one of its services: yes.

@@ -492,6 +492,8 @@ def cmd_rollback(args):
     rc2, audit, _ = system.run(["dpkg", "--audit"])
     say("dpkg --audit: %s" % ("clean" if not audit.strip() else audit.strip()))
     say("config files: duo2-snapshot diff %s / restore %s etc" % (name, name))
+    if rc == 0:
+        say("restart the phone now: until then parts of the newer versions keep running")
     return 0 if rc == 0 and not audit.strip() else 1
 
 

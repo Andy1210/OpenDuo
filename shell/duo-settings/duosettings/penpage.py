@@ -40,7 +40,7 @@ import time
 
 from gi.repository import Adw, GLib, Gtk
 
-from . import bluetooth, system
+from . import bluetooth, bterrors, system
 from .main import (
     Page,
     SliderRow,
@@ -550,14 +550,15 @@ class PenPage(Page):
         name = bt.name_of(path) if path else ""
         if kind == "pair":
             self.status.set_label(_("Pairing with %s...") % name)
-            bt.pair(path, self.flow_paired)
+            # the name now: BlueZ may have dropped the pen by the time it fails
+            bt.pair(path, lambda err: self.flow_paired(err, name))
         elif kind == "forget":
             self.status.set_label(_("Pairing %s again...") % name)
 
             def forgot(err):
                 flow.forgot(err)
                 if err is not None:
-                    self.flow_failed(err)
+                    self.flow_failed(bterrors.error_text(err, name, "forget") or "")
 
             bt.forget(path, forgot)
         elif kind == "connected":
@@ -565,14 +566,18 @@ class PenPage(Page):
         elif kind == "timeout":
             self.flow_failed(None)
 
-    def flow_paired(self, err):
+    def flow_paired(self, err, name):
         if self.flow is None:
             return
         self.flow.paired(err)
         if err is None:
             self.flow_done(_("Paired. Press the top button to try it."))
+            return
+        text = bterrors.error_text(err, name, "pair")
+        if text is None:  # refused in the pairing question: nothing to say
+            self.flow_dialog.close()
         else:
-            self.flow_failed(err)
+            self.flow_failed(text)
 
     def flow_done(self, text):
         self.flow_stop_looking()
@@ -581,15 +586,16 @@ class PenPage(Page):
         self.flow_dialog.set_response_label("cancel", _("Done"))
         self.update_bt()
 
-    def flow_failed(self, err):
+    def flow_failed(self, text):
+        """`text`: what went wrong, None when no pen was heard."""
         self.flow_stop_looking()
         self.spinner.set_visible(False)
         self.status.set_label(
             _(
                 "No pen was found. Hold the top button until the light flashes white, then try again."
             )
-            if err is None
-            else _("Pairing failed: %s") % err
+            if text is None
+            else text
         )
         self.flow_dialog.set_response_label("cancel", _("Close"))
 

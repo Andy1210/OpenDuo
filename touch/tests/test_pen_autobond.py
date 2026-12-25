@@ -287,6 +287,7 @@ class FakePend:
         self.paired = []
 
         self.ready = True
+        self.monitor = object()  # the HCI monitor is there
 
     def adapter(self):
         return 0, self.adapters[0]
@@ -1094,6 +1095,14 @@ class Privacy(Engine):
         self.assertEqual(bluez.restarts, 1)
         self.assertEqual(ab.attempt.ab, self.ab)
 
+    def test_no_privacy_without_the_monitor(self):
+        ab, fp, bluez = self.off()
+        fp.monitor = None  # the host's private address would never be known
+        ab.in_range(in_range(), 100.0)
+        self.assertEqual(getattr(bluez, "restarts", 0), 0)
+        self.assertFalse(os.path.exists(pend.PRIVACY_MARK))
+        self.assertEqual(ab.attempt.ab, self.ab)  # paired the old way
+
     def test_no_restart_when_bluetoothd_had_a_privacy_setting(self):
         for text, restarts in (
             ("[General]\nPrivacy = off\n", 0),
@@ -1269,6 +1278,7 @@ class HostAddress(Quiet):
         pend.time.monotonic = lambda: self.now
         self.m = FakeMgmt()
         self.p = pend.Pend(self.m, pend.AutoBond(chores=pend.Chores(threaded=False)), FakeScreen())
+        self.p.monitor = object()  # the HCI monitor is there
         self.p.adapters[0] = {
             "addr": HOST[::-1],
             "powered": True,
@@ -1299,6 +1309,12 @@ class HostAddress(Quiet):
         self.assertFalse(self.p.host_ready(self.now))  # not told yet
         self.now += pend.AB_HOST_TOLD
         self.assertTrue(self.p.host_ready(self.now))
+
+    def test_without_the_monitor_no_address_is_asked_for(self):
+        self.p.monitor = None  # it would never be seen: asked for every 3 s for nothing
+        self.p.look_host(self.now)
+        self.assertFalse(self.p.host_ready(self.now))
+        self.assertEqual(self.m.commands, [])
 
     def test_an_expired_address_is_replaced_before_a_pairing(self):
         self.random("5A:11:22:33:44:66")
@@ -1335,7 +1351,9 @@ class HostAddress(Quiet):
         old, pend.READY_FILE = pend.READY_FILE, os.path.join(self.d.name, "ready")
         self.addCleanup(setattr, pend, "READY_FILE", old)
         ab, a = self.p.autobond, self.p.adapters[0]
-        ab.key, ab.oob, ab.pens = bytes(16), {0: True}, {"00": {"irk": True}}
+        ab.key, ab.oob, ab.pens = bytes(16), {0: True}, {}
+        ab.pens["00"] = {"irk": True, "ab": "c01122334455", "identity": "c01122334466"}
+        ab.pens["01"] = {"irk": False, "ab": "c01122334477", "identity": "c01122334477"}
 
         def told():
             self.p.tell_ready(self.now)
@@ -1343,10 +1361,11 @@ class HostAddress(Quiet):
                 return f.read().split()
 
         pid = str(os.getpid())
-        self.assertEqual(told(), [pid, "comes-back"])
-        ab.pens = {"00": {}}  # a bond without our identity key
+        back = [pid, "comes-back", "C0:11:22:33:44:55", "C0:11:22:33:44:66"]
+        self.assertEqual(told(), back)  # not the pen without our identity key
+        pen = ab.pens.pop("00")
         self.assertEqual(told(), [pid])
-        ab.pens = {"00": {"irk": True}}
+        ab.pens["00"] = pen
         a["settings"] = 0x01  # Privacy = off
         self.assertEqual(told(), [pid])
         ab.oob = {}

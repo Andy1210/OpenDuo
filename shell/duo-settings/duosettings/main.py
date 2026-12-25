@@ -460,7 +460,9 @@ class Window(Adw.ApplicationWindow):
             self.list.set_selection_mode(Gtk.SelectionMode.SINGLE)
 
     def toast(self, text):
-        self.toasts.add_toast(Adw.Toast.new(text))
+        toast = Adw.Toast.new(text)
+        toast.set_use_markup(False)  # a device or network may be called "B&O"
+        self.toasts.add_toast(toast)
 
     def _closing(self, _w):
         for page in self.pages:
