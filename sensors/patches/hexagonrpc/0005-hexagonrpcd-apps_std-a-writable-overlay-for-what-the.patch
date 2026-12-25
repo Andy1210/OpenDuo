@@ -1,0 +1,582 @@
+From 3cb13b5c2a679045397ed1bbefd8e5b2702aaf5e Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 22:53:07 -0500
+Subject: [PATCH 5/5] hexagonrpcd: apps_std: a writable overlay for what the DSP
+ saves
+
+The sensors process saves its registry at every start: it writes
+<registry>/../temp.json and renames it to <registry>/<group>, once for
+each of 272 groups on a Surface Duo 2. With every write refused it tries
+each group again and again, about 2,800 opens over 57 seconds, and only
+then offers its sensors.
+
+With HEXAGONRPCD_RW_DIR set, a file the DSP opens for writing is kept in
+that one flat directory under its whole path ('/' as '%') and is served
+from there afterwards; the tree hexagonrpcd serves stays read-only and
+untouched. Without the variable nothing changes: writes are refused as
+before.
+
+What that needs besides open, read, seek, stat and close on such files:
+- apps_std fwrite (5), fsync (23), fremove (24) and frename (33);
+- methods above 31, which arrive as method 31 with the real number in the
+  first word of the first buffer (that word is the "1 number" of the
+  existing stat, 31);
+- whole messages: the listener asked for 256 bytes and gave up on a
+  larger one, and a registry group is larger. It takes up to 256 KiB.
+
+On a Surface Duo 2: "SSC sensors present" 8.2 s after the start instead
+of 56.9 s. The DSP writes all 272 groups again at every start (it builds
+the registry from the vendor's configuration each time), so a saved group
+cannot go stale.
+
+Assisted-by: Claude:claude-fable-5-2
+---
+ hexagonrpcd/apps_std.c              | 116 +++++++++++++--
+ hexagonrpcd/apps_std_rw.c           | 214 ++++++++++++++++++++++++++++
+ hexagonrpcd/apps_std_rw.h           |  28 ++++
+ hexagonrpcd/interfaces/apps_std.def |   4 +
+ hexagonrpcd/listener.c              |  14 +-
+ hexagonrpcd/meson.build             |   1 +
+ 6 files changed, 365 insertions(+), 12 deletions(-)
+ create mode 100755 hexagonrpcd/apps_std_rw.c
+ create mode 100755 hexagonrpcd/apps_std_rw.h
+
+diff --git a/hexagonrpcd/apps_std.c b/hexagonrpcd/apps_std.c
+index e5b66aa..bdf790b 100644
+--- a/hexagonrpcd/apps_std.c
++++ b/hexagonrpcd/apps_std.c
+@@ -27,6 +27,7 @@
+ #include <unistd.h>
+ 
+ #include "aee_error.h"
++#include "apps_std_rw.h"
+ #include "interfaces/apps_std.def"
+ #include "hexagonfs.h"
+ #include "iobuffer.h"
+@@ -73,7 +74,10 @@ static uint32_t apps_std_fclose(void *data,
+ 	const uint32_t *first_in = inbufs[0].p;
+ 	int ret;
+ 
+-	ret = hexagonfs_close(ctx->fds, *first_in);
++	if (rw_is_fd(*first_in))
++		ret = rw_close(*first_in);
++	else
++		ret = hexagonfs_close(ctx->fds, *first_in);
+ 	if (ret) {
+ 		fprintf(stderr, "Could not close: %s\n", strerror(-ret));
+ 		return AEE_EFAILED;
+@@ -101,8 +105,11 @@ static uint32_t apps_std_fread(void *data,
+ 	} *first_out = outbufs[0].p;
+ 	ssize_t ret;
+ 
+-	ret = hexagonfs_read(ctx->fds, first_in->fd,
+-			     first_in->buf_size, outbufs[1].p);
++	if (rw_is_fd(first_in->fd))
++		ret = rw_read(first_in->fd, first_in->buf_size, outbufs[1].p);
++	else
++		ret = hexagonfs_read(ctx->fds, first_in->fd,
++				     first_in->buf_size, outbufs[1].p);
+ 	if (ret < 0) {
+ 		fprintf(stderr, "Could not read file: %s\n", strerror(-ret));
+ 		return AEE_EFAILED;
+@@ -135,7 +142,10 @@ static uint32_t apps_std_fseek(void *data,
+ 
+ 	whence = apps_std_whence_table[first_in->whence];
+ 
+-	ret = hexagonfs_lseek(ctx->fds, first_in->fd, first_in->pos, whence);
++	if (rw_is_fd(first_in->fd))
++		ret = rw_seek(first_in->fd, first_in->pos, whence);
++	else
++		ret = hexagonfs_lseek(ctx->fds, first_in->fd, first_in->pos, whence);
+ 	if (ret) {
+ 		fprintf(stderr, "Could not seek stream: %s\n", strerror(-ret));
+ 		return AEE_EFAILED;
+@@ -166,6 +176,13 @@ static uint32_t apps_std_fopen_with_env(void *data,
+ 		return AEE_EBADPARM;
+ 
+ 	rw_mode = ((const char *) inbufs[4].p)[0];
++	if (rw_enabled() && (rw_mode == 'w' || rw_mode == 'a' || rw_has(inbufs[3].p))) {
++		fd = rw_open(inbufs[3].p, rw_mode);
++		if (fd >= 0) {
++			*out = fd;
++			return 0;
++		}
++	}
+ 	if (rw_mode == 'w' || rw_mode == 'a') {
+ 		/*
+ 		 * Files are served read-only. A sensors process that rebuilds its
+@@ -323,6 +340,12 @@ static uint32_t apps_std_stat(void *data,
+ 	if (((const char *) inbufs[1].p)[inbufs[1].s - 1] != 0)
+ 		return AEE_EBADPARM;
+ 
++	if (rw_has(pathname)) {
++		if (rw_stat(pathname, &stats))
++			return AEE_EFAILED;
++		goto fill;
++	}
++
+ 	fd = hexagonfs_openat(ctx->fds, ctx->rootfd, ctx->rootfd, pathname);
+ 	if (fd < 0) {
+ 		fprintf(stderr, "Could not open %s: %s\n",
+@@ -343,6 +366,7 @@ static uint32_t apps_std_stat(void *data,
+ 	printf("stat(%s)\n", pathname);
+ #endif
+ 
++fill:
+ 	first_out->tsz = 0;
+ 
+ 	first_out->dev = stats.st_dev;
+@@ -361,6 +385,68 @@ static uint32_t apps_std_stat(void *data,
+ 	return 0;
+ }
+ 
++static uint32_t apps_std_fwrite(void *data,
++				const struct fastrpc_io_buffer *inbufs,
++				struct fastrpc_io_buffer *outbufs)
++{
++	const struct {
++		uint32_t fd;
++		uint32_t buf_size;
++	} *first_in = inbufs[0].p;
++	struct {
++		uint32_t written;
++		uint32_t is_eof;
++	} *first_out = outbufs[0].p;
++	ssize_t ret;
++
++	if (!rw_is_fd(first_in->fd) || first_in->buf_size > inbufs[1].s)
++		return AEE_EBADPARM;
++
++	ret = rw_write(first_in->fd, first_in->buf_size, inbufs[1].p);
++	if (ret < 0) {
++		fprintf(stderr, "Could not write file: %s\n", strerror(-ret));
++		return AEE_EFAILED;
++	}
++
++	first_out->written = ret;
++	first_out->is_eof = 0;
++
++	return 0;
++}
++
++static uint32_t apps_std_fsync(void *data,
++			       const struct fastrpc_io_buffer *inbufs,
++			       struct fastrpc_io_buffer *outbufs)
++{
++	const uint32_t *fd = inbufs[0].p;
++
++	if (rw_is_fd(*fd) && rw_sync(*fd))
++		return AEE_EFAILED;
++
++	return 0;
++}
++
++static uint32_t apps_std_fremove(void *data,
++				 const struct fastrpc_io_buffer *inbufs,
++				 struct fastrpc_io_buffer *outbufs)
++{
++	if (!inbufs[1].s || ((const char *) inbufs[1].p)[inbufs[1].s - 1] != 0)
++		return AEE_EBADPARM;
++
++	return rw_remove(inbufs[1].p) ? AEE_EFAILED : 0;
++}
++
++static uint32_t apps_std_frename(void *data,
++				 const struct fastrpc_io_buffer *inbufs,
++				 struct fastrpc_io_buffer *outbufs)
++{
++	if (!inbufs[1].s || ((const char *) inbufs[1].p)[inbufs[1].s - 1] != 0
++	 || !inbufs[2].s || ((const char *) inbufs[2].p)[inbufs[2].s - 1] != 0)
++		return AEE_EBADPARM;
++
++	return rw_rename(inbufs[1].p, inbufs[2].p) ? AEE_EFAILED : 0;
++}
++
+ struct fastrpc_interface *fastrpc_apps_std_init(struct hexagonfs_dirent *root)
+ {
+ 	struct fastrpc_interface *iface;
+@@ -430,7 +516,10 @@ static const struct fastrpc_function_impl apps_std_procs[] = {
+ 		.def = &apps_std_fread_def,
+ 		.impl = apps_std_fread,
+ 	},
+-	{ .def = NULL, .impl = NULL, },
++	{
++		.def = &apps_std_fwrite_def,
++		.impl = apps_std_fwrite,
++	},
+ 	{ .def = NULL, .impl = NULL, },
+ 	{ .def = NULL, .impl = NULL, },
+ 	{ .def = NULL, .impl = NULL, },
+@@ -454,8 +543,14 @@ static const struct fastrpc_function_impl apps_std_procs[] = {
+ 	{ .def = NULL, .impl = NULL, },
+ 	{ .def = NULL, .impl = NULL, },
+ 	{ .def = NULL, .impl = NULL, },
+-	{ .def = NULL, .impl = NULL, },
+-	{ .def = NULL, .impl = NULL, },
++	{
++		.def = &apps_std_fsync_def,
++		.impl = apps_std_fsync,
++	},
++	{
++		.def = &apps_std_fremove_def,
++		.impl = apps_std_fremove,
++	},
+ 	{ .def = NULL, .impl = NULL, },
+ 	{
+ 		.def = &apps_std_opendir_def,
+@@ -475,10 +570,15 @@ static const struct fastrpc_function_impl apps_std_procs[] = {
+ 		.def = &apps_std_stat_def,
+ 		.impl = apps_std_stat,
+ 	},
++	{ .def = NULL, .impl = NULL, },
++	{
++		.def = &apps_std_frename_def,
++		.impl = apps_std_frename,
++	},
+ };
+ 
+ const struct fastrpc_interface apps_std_interface = {
+ 	.name = "apps_std",
+-	.n_procs = 32,
++	.n_procs = 34,
+ 	.procs = apps_std_procs,
+ };
+diff --git a/hexagonrpcd/apps_std_rw.c b/hexagonrpcd/apps_std_rw.c
+new file mode 100755
+index 0000000..95fbfe5
+--- /dev/null
++++ b/hexagonrpcd/apps_std_rw.c
+@@ -0,0 +1,214 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#define _GNU_SOURCE
++/*
++ * A writable overlay for apps_std, see apps_std_rw.h.
++ *
++ * The sensors DSP saves its registry at every start. With every write refused
++ * it tries each group again and again (about 2,800 times, 57 s on a Surface
++ * Duo 2) before it offers its sensors. The vendor tree stays read-only: a
++ * written file is kept in the overlay under its whole path, '/' as '%'.
++ */
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "apps_std_rw.h"
++
++#define RW_FD_BASE 0x40000000u
++#define RW_MAX_FD 32
++#define RW_LOG_LINES 6
++
++static int rw_fds[RW_MAX_FD];
++static int rw_dirfd = -2;
++
++static void rw_log(const char *what, const char *name, long value)
++{
++	static int lines;
++
++	if (lines++ < RW_LOG_LINES)
++		fprintf(stderr, "rw: %s %s (%ld)\n", what, name, value);
++}
++
++static int rw_dir(void)
++{
++	const char *path;
++	int i;
++
++	if (rw_dirfd != -2)
++		return rw_dirfd;
++
++	for (i = 0; i < RW_MAX_FD; i++)
++		rw_fds[i] = -1;
++
++	path = getenv("HEXAGONRPCD_RW_DIR");
++	rw_dirfd = path ? open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
++	if (path && rw_dirfd < 0)
++		fprintf(stderr, "rw: cannot open %s: %s\n", path, strerror(errno));
++
++	return rw_dirfd;
++}
++
++bool rw_enabled(void)
++{
++	return rw_dir() >= 0;
++}
++
++/* "/a/b/../c" -> "%a%c": one flat name, "." and ".." resolved as text. */
++static int rw_flat(const char *name, char *out, size_t size)
++{
++	size_t len = 0;
++	const char *seg = name, *end;
++
++	if (name[0] != '/')
++		return -EINVAL;
++
++	while (*seg) {
++		while (*seg == '/')
++			seg++;
++		end = strchrnul(seg, '/');
++		if (end - seg == 2 && seg[0] == '.' && seg[1] == '.') {
++			while (len > 0 && out[--len] != '%')
++				;
++		} else if (end != seg && !(end - seg == 1 && seg[0] == '.')) {
++			if (len + (end - seg) + 2 > size || memchr(seg, '%', end - seg))
++				return -ENAMETOOLONG;
++			out[len++] = '%';
++			memcpy(out + len, seg, end - seg);
++			len += end - seg;
++		}
++		seg = end;
++	}
++
++	if (!len)
++		return -EINVAL;
++	out[len] = 0;
++
++	return 0;
++}
++
++bool rw_is_fd(uint32_t fd)
++{
++	return fd >= RW_FD_BASE && fd < RW_FD_BASE + RW_MAX_FD && rw_fds[fd - RW_FD_BASE] >= 0;
++}
++
++bool rw_has(const char *name)
++{
++	char flat[NAME_MAX + 1];
++
++	return rw_enabled() && !rw_flat(name, flat, sizeof(flat)) && !faccessat(rw_dirfd, flat, F_OK, 0);
++}
++
++int rw_open(const char *name, char mode)
++{
++	char flat[NAME_MAX + 1];
++	int flags, i, ret;
++
++	if (!rw_enabled())
++		return -EROFS;
++
++	ret = rw_flat(name, flat, sizeof(flat));
++	if (ret)
++		return ret;
++
++	for (i = 0; i < RW_MAX_FD && rw_fds[i] >= 0; i++)
++		;
++	if (i == RW_MAX_FD)
++		return -EMFILE;
++
++	if (mode == 'w')
++		flags = O_RDWR | O_CREAT | O_TRUNC;
++	else if (mode == 'a')
++		flags = O_RDWR | O_CREAT | O_APPEND;
++	else
++		flags = O_RDONLY;
++
++	rw_fds[i] = openat(rw_dirfd, flat, flags | O_CLOEXEC, 0600);
++	if (rw_fds[i] < 0)
++		return -errno;
++	if (mode != 'r')
++		rw_log("open for writing", flat, i);
++
++	return RW_FD_BASE + i;
++}
++
++int rw_close(uint32_t fd)
++{
++	int ret = close(rw_fds[fd - RW_FD_BASE]);
++
++	rw_fds[fd - RW_FD_BASE] = -1;
++
++	return ret ? -errno : 0;
++}
++
++ssize_t rw_read(uint32_t fd, size_t size, void *ptr)
++{
++	ssize_t ret = read(rw_fds[fd - RW_FD_BASE], ptr, size);
++
++	return ret < 0 ? -errno : ret;
++}
++
++ssize_t rw_write(uint32_t fd, size_t size, const void *ptr)
++{
++	ssize_t ret = write(rw_fds[fd - RW_FD_BASE], ptr, size);
++
++	return ret < 0 ? -errno : ret;
++}
++
++int rw_seek(uint32_t fd, off_t pos, int whence)
++{
++	return lseek(rw_fds[fd - RW_FD_BASE], pos, whence) < 0 ? -errno : 0;
++}
++
++int rw_sync(uint32_t fd)
++{
++	return fsync(rw_fds[fd - RW_FD_BASE]) ? -errno : 0;
++}
++
++int rw_stat(const char *name, struct stat *stats)
++{
++	char flat[NAME_MAX + 1];
++	int ret = rw_flat(name, flat, sizeof(flat));
++
++	if (ret)
++		return ret;
++
++	return fstatat(rw_dirfd, flat, stats, 0) ? -errno : 0;
++}
++
++int rw_rename(const char *from, const char *to)
++{
++	char a[NAME_MAX + 1], b[NAME_MAX + 1];
++	int ret;
++
++	if (!rw_enabled())
++		return -EROFS;
++
++	ret = rw_flat(from, a, sizeof(a));
++	if (!ret)
++		ret = rw_flat(to, b, sizeof(b));
++	if (!ret && renameat(rw_dirfd, a, rw_dirfd, b))
++		ret = -errno;
++	rw_log("rename to", ret ? to : b, ret);
++
++	return ret;
++}
++
++int rw_remove(const char *name)
++{
++	char flat[NAME_MAX + 1];
++	int ret;
++
++	if (!rw_enabled())
++		return -EROFS;
++
++	ret = rw_flat(name, flat, sizeof(flat));
++	if (!ret && unlinkat(rw_dirfd, flat, 0) && errno != ENOENT)
++		ret = -errno;
++	rw_log("remove", name, ret);
++
++	return ret;
++}
+diff --git a/hexagonrpcd/apps_std_rw.h b/hexagonrpcd/apps_std_rw.h
+new file mode 100755
+index 0000000..146af61
+--- /dev/null
++++ b/hexagonrpcd/apps_std_rw.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/*
++ * A writable overlay for apps_std: files the DSP writes land in one flat
++ * directory (HEXAGONRPCD_RW_DIR) and are served from there afterwards.
++ * Without that variable nothing is writable, as before.
++ */
++#ifndef APPS_STD_RW_H
++#define APPS_STD_RW_H
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <sys/stat.h>
++#include <sys/types.h>
++
++bool rw_enabled(void);
++bool rw_is_fd(uint32_t fd);
++bool rw_has(const char *name);
++int rw_open(const char *name, char mode);
++int rw_close(uint32_t fd);
++ssize_t rw_read(uint32_t fd, size_t size, void *ptr);
++ssize_t rw_write(uint32_t fd, size_t size, const void *ptr);
++int rw_seek(uint32_t fd, off_t pos, int whence);
++int rw_sync(uint32_t fd);
++int rw_stat(const char *name, struct stat *stats);
++int rw_rename(const char *from, const char *to);
++int rw_remove(const char *name);
++
++#endif
+diff --git a/hexagonrpcd/interfaces/apps_std.def b/hexagonrpcd/interfaces/apps_std.def
+index 2fbbdb1..fde0bf7 100644
+--- a/hexagonrpcd/interfaces/apps_std.def
++++ b/hexagonrpcd/interfaces/apps_std.def
+@@ -28,11 +28,15 @@ HEXAGONRPC_DEFINE_REMOTE_METHOD(1, apps_std_freopen, 1, 0, 1, 1)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(2, apps_std_fflush, 8, 0, 0, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(3, apps_std_fclose, 1, 0, 0, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(4, apps_std_fread, 1, 0, 2, 1)
++HEXAGONRPC_DEFINE_REMOTE_METHOD(5, apps_std_fwrite, 1, 1, 2, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(9, apps_std_fseek, 3, 0, 0, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(19, apps_std_fopen_with_env, 0, 4, 1, 0)
++HEXAGONRPC_DEFINE_REMOTE_METHOD(23, apps_std_fsync, 1, 0, 0, 0)
++HEXAGONRPC_DEFINE_REMOTE_METHOD(24, apps_std_fremove, 0, 1, 0, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(26, apps_std_opendir, 0, 1, 2, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(27, apps_std_closedir, 2, 0, 0, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(28, apps_std_readdir, 2, 0, 66, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(31, apps_std_stat, 1, 1, 24, 0)
++HEXAGONRPC_DEFINE_REMOTE_METHOD(33, apps_std_frename, 1, 2, 0, 0)
+ 
+ #endif /* INTERFACE_APPS_STD_DEF */
+diff --git a/hexagonrpcd/listener.c b/hexagonrpcd/listener.c
+index 9de0a16..a8036f1 100644
+--- a/hexagonrpcd/listener.c
++++ b/hexagonrpcd/listener.c
+@@ -30,6 +30,9 @@
+ #include "iobuffer.h"
+ #include "listener.h"
+ 
++#define LISTENER_INBUF_SIZE (256 * 1024)
++#define LISTENER_METHOD_EXT 31
++
+ static int adsp_listener_init2(int fd)
+ {
+ 	return fastrpc2(&adsp_listener_init2_def, fd, ADSP_LISTENER_HANDLE);
+@@ -142,7 +145,7 @@ static int return_for_next_invoke(int fd,
+ 				  struct fastrpc_io_buffer **decoded)
+ {
+ 	struct fastrpc_decoder_context *ctx;
+-	char inbufs[256];
++	static char inbufs[LISTENER_INBUF_SIZE];
+ 	char *outbufs = NULL;
+ 	uint32_t inbufs_len;
+ 	uint32_t outbufs_len;
+@@ -164,7 +167,7 @@ static int return_for_next_invoke(int fd,
+ 				  *rctx, result,
+ 				  outbufs_len, outbufs,
+ 				  rctx, handle, sc,
+-				  &inbufs_len, 256, inbufs);
++				  &inbufs_len, LISTENER_INBUF_SIZE, inbufs);
+ 	if (ret) {
+ 		if (ret == -1)
+ 			perror("Could not fetch next FastRPC message");
+@@ -174,8 +177,8 @@ static int return_for_next_invoke(int fd,
+ 		goto err_free_outbufs;
+ 	}
+ 
+-	if (inbufs_len > 256) {
+-		fprintf(stderr, "Large (>256B) input buffers aren't implemented\n");
++	if (inbufs_len > LISTENER_INBUF_SIZE) {
++		fprintf(stderr, "Input buffers of %u bytes aren't implemented\n", inbufs_len);
+ 		ret = -1;
+ 		goto err_free_outbufs;
+ 	}
+@@ -233,6 +236,9 @@ static int invoke_requested_procedure(size_t n_ifaces,
+ 		return 1;
+ 	}
+ 
++	if (method == LISTENER_METHOD_EXT && REMOTE_SCALARS_INBUFS(sc) && decoded[0].s >= 4)
++		method = *(const uint32_t *) decoded[0].p;
++
+ 	if (method >= ifaces[handle]->n_procs) {
+ 		fprintf(stderr, "Unsupported method: %u (%08x)\n", method, sc);
+ 		*result = AEE_EUNSUPPORTED;
+diff --git a/hexagonrpcd/meson.build b/hexagonrpcd/meson.build
+index f4567cb..7111c85 100644
+--- a/hexagonrpcd/meson.build
++++ b/hexagonrpcd/meson.build
+@@ -1,6 +1,7 @@
+ executable('hexagonrpcd',
+   'aee_error.c',
+   'apps_std.c',
++  'apps_std_rw.c',
+   'interfaces.c',
+   'hexagonfs.c',
+   'hexagonfs_mapped.c',
