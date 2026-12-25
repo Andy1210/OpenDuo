@@ -82,7 +82,7 @@ not available.
 | Rotation | Works | Per panel, automatic from the accelerometers |
 | Other sensors | Works | Accelerometers, gyroscopes, magnetometers, ambient light (automatic brightness) and proximity (the screen goes off at the ear during a call) |
 | GPU | Works | Adreno 660 with Mesa freedreno (OpenGL 4.6, OpenGL ES 3.2) and turnip (Vulkan) |
-| Hardware video decoding | Partial | H.264 and HEVC in mpv, GStreamer and Pipeline (YouTube). VP9 in hardware crashes the video firmware, so it is decoded in software; the chip has no AV1; browsers decode in software |
+| Hardware video decoding | Partial | H.264 and HEVC in mpv, GStreamer and Pipeline (YouTube). VP9 in hardware in GStreamer players, where a seek can now and then end with an error; mpv decodes it in software; the chip has no AV1; browsers decode in software |
 | WiFi | Works | 2.4 and 5 GHz, Wi-Fi 6, the factory MAC address, the regulatory country from the mobile network. 16 hours under steady load without a firmware crash or a reset (2026-12-21); should a firmware restart fail, the phone restarts itself to bring WiFi back. Off while asleep; wake-on-WLAN is built but off and not tested |
 | Bluetooth | Works | The controller works with its factory address; the pen, keyboards and mice pair and work; headphones play music (A2DP), the output can be chosen in Settings, and the sound moves to them when they connect and back to the speakers when they go. Calls through a Bluetooth headset are not tested yet |
 | Mobile data | Works | LTE and 5G (NSA); 5G only while a screen is on and WiFi is not connected, to save power |

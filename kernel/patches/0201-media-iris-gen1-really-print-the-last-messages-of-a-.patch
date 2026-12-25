@@ -1,0 +1,129 @@
+From 64e34812fca52d39f37c89957ff1fe82834432a8 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Thu, 24 Dec 2026 22:55:38 +0100
+Subject: [PATCH] media: iris: gen1: really print the last messages of a
+ crashed firmware
+
+The watchdog path reads the firmware's debug queue, but prints it with
+dev_dbg(): in a kernel without CONFIG_DYNAMIC_DEBUG that is compiled out,
+and the messages are read and thrown away.
+
+Print them as errors there. The normal path is not suited for that, as it
+trusts the queue: it reads until the queue is empty, which never happens
+if a corrupt packet size below four leaves the read index where it is, and
+it prints the text with "%s", although nothing ends it with a NUL. So read
+at most 32 messages, print at most 200 characters of each and no more than
+the packet holds, and escape what is not printable.
+
+Do the same when the firmware itself reports a system error. The core goes
+into the error state right after it, in which the debug queue is no longer
+read.
+
+In practice the queue is empty after a crash, as the firmware logs nothing
+unless it is told to. But it writes the reason of a fatal error, with the
+source file and line, into the buffer the driver gives it for that (SFR),
+and nobody read that. Print it first, 512 characters at most.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../qcom/iris/iris_hfi_gen1_response.c        | 59 ++++++++++++++++++-
+ 1 file changed, 57 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 45c4fd4d7ff3..43a5406529c6 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -4,6 +4,8 @@
+  */
+ 
+ #include <linux/bitfield.h>
++#include <linux/ctype.h>
++#include <linux/string.h>
+ #include <media/v4l2-mem2mem.h>
+ 
+ #include "iris_hfi_gen1.h"
+@@ -13,6 +15,11 @@
+ #include "iris_vpu_buffer.h"
+ #include "iris_vpu_common.h"
+ 
++#define MAX_LAST_MESSAGES	32
++#define MAX_LAST_MESSAGE_LEN	200
++/* Starts with a version string and the full path of a source file */
++#define MAX_FAILURE_REASON_LEN	512
++
+ static void iris_hfi_gen1_read_changed_params(struct iris_inst *inst,
+ 					      struct hfi_msg_event_notify_pkt *pkt)
+ {
+@@ -220,6 +227,53 @@ static void iris_hfi_gen1_event_seq_changed(struct iris_inst *inst,
+ 	iris_inst_sub_state_change_drc_last(inst);
+ }
+ 
++/* The text of the failure follows the size of the buffer, which the driver wrote */
++static void iris_hfi_gen1_print_failure_reason(struct iris_core *core)
++{
++	const char *text;
++	size_t len;
++
++	mutex_lock(&core->lock);
++	if (core->state == IRIS_CORE_INIT && core->sfr_vaddr) {
++		text = core->sfr_vaddr + sizeof(u32);
++		len = strnlen(text, MAX_FAILURE_REASON_LEN);
++		if (len)
++			dev_err(core->dev, "firmware: failure reason: %*pE\n", (int)len, text);
++	}
++	mutex_unlock(&core->lock);
++}
++
++/*
++ * What the firmware said last is the only clue to why it stopped. The queue is
++ * that of a crashed firmware: read a limited number of messages (a corrupt
++ * packet size can keep the read index from moving), and print no more of each
++ * than was read, with anything unprintable escaped.
++ */
++static void iris_hfi_gen1_print_last_messages(struct iris_core *core)
++{
++	struct hfi_msg_sys_debug_pkt *pkt = (struct hfi_msg_sys_debug_pkt *)core->response_packet;
++	u32 count, len;
++
++	iris_hfi_gen1_print_failure_reason(core);
++
++	for (count = 0; count < MAX_LAST_MESSAGES; count++) {
++		if (iris_hfi_queue_dbg_read(core, pkt))
++			return;
++
++		if (pkt->hdr.pkt_type == HFI_MSG_SYS_COV || pkt->hdr.size <= sizeof(*pkt))
++			continue;
++
++		len = min_t(u32, pkt->hdr.size - sizeof(*pkt), MAX_LAST_MESSAGE_LEN);
++		len = strnlen(pkt->msg_data, len);
++		while (len && isspace(pkt->msg_data[len - 1]))
++			len--;
++		if (len)
++			dev_err(core->dev, "firmware: %*pE\n", (int)len, pkt->msg_data);
++	}
++
++	dev_err(core->dev, "firmware: more messages not shown\n");
++}
++
+ static void iris_hfi_gen1_sys_error(struct iris_core *core)
+ {
+ 	struct iris_inst *instance;
+@@ -244,6 +298,8 @@ iris_hfi_gen1_sys_event_notify(struct iris_core *core, void *packet)
+ 			pkt->event_id, pkt->shdr.session_id, pkt->event_data1,
+ 			pkt->event_data2);
+ 
++	/* This overwrites the packet */
++	iris_hfi_gen1_print_last_messages(core);
+ 	iris_hfi_gen1_sys_error(core);
+ }
+ 
+@@ -722,8 +778,7 @@ void iris_hfi_gen1_response_handler(struct iris_core *core)
+ 	 * power collapse of a CPU that never reaches WFI, forever.
+ 	 */
+ 	if (iris_vpu_watchdog(core, core->intr_status)) {
+-		/* What the firmware said last is the only clue to why it stopped */
+-		iris_hfi_gen1_flush_debug_queue(core, core->response_packet);
++		iris_hfi_gen1_print_last_messages(core);
+ 		iris_hfi_gen1_sys_error(core);
+ 		return;
+ 	}

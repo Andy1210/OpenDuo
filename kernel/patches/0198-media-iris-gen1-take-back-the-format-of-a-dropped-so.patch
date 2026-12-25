@@ -1,0 +1,178 @@
+From 5db34c7e0f5e1e1b5786870b5ba7281fd059b71c Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Thu, 24 Dec 2026 22:55:08 +0100
+Subject: [PATCH] media: iris: gen1: take back the format of a dropped source
+ change
+
+When the session is unloaded, a source change the client has not read yet
+is taken out of its event queue. The format that came with it stayed: the
+capture format was the new stream's, while the client knew nothing of a
+change and still had the buffers of the old one.
+
+GStreamer looks for a pending source change right after it has stopped
+both queues for a seek, finds none, and queues its capture buffers again.
+If the change was to a larger size, they are too small for the format,
+which only the leftover DRC sub-state keeps iris_vb2_buf_prepare() from
+refusing, and the session is set up for a size the buffers do not have.
+
+Remember the format a source change in the middle of a stream replaces,
+and put it back when that change is dropped unread. The firmware reports
+the format of the new position after the restart in any case.
+
+A first source change needs none of this: the client normally has no
+capture buffers yet.
+
+The same holds for a client that has read the event but has not stopped the
+capture queue for it yet: it queues its old buffers again after the seek,
+and they were refused as too small. Take the format back for it as well,
+and the control for the number of buffers with it.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../qcom/iris/iris_hfi_gen1_response.c        |  3 ++
+ .../media/platform/qcom/iris/iris_instance.h  | 19 ++++++++
+ drivers/media/platform/qcom/iris/iris_vdec.c  | 43 ++++++++++++++++++-
+ drivers/media/platform/qcom/iris/iris_vdec.h  |  1 +
+ 4 files changed, 65 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index fc8453cfcf78..45c4fd4d7ff3 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -199,6 +199,9 @@ static void iris_hfi_gen1_event_seq_changed(struct iris_inst *inst,
+ 		return;
+ 	}
+ 
++	if (inst->sub_state & IRIS_INST_SUB_DRC)
++		iris_vdec_save_format(inst);
++
+ 	iris_hfi_gen1_read_changed_params(inst, pkt);
+ 
+ 	inst->sequence_known = true;
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index 85b764f98372..d5484ac70273 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -31,6 +31,23 @@ enum iris_fmt_type_cap {
+ 	IRIS_FMT_QC10C,
+ };
+ 
++/**
++ * struct iris_saved_format - the stream format before a source change
++ *
++ * @src: format of the bitstream queue
++ * @dst: format of the capture queue
++ * @crop: crop rectangle
++ * @fw_min_count: minimum count of buffers needed by the firmware
++ * @min_count: minimum count of capture buffers
++ */
++struct iris_saved_format {
++	struct v4l2_pix_format_mplane	src;
++	struct v4l2_pix_format_mplane	dst;
++	struct iris_hfi_rect_desc	crop;
++	u32				fw_min_count;
++	u32				min_count;
++};
++
+ /**
+  * struct iris_inst - holds per video instance parameters
+  *
+@@ -68,6 +85,7 @@ enum iris_fmt_type_cap {
+  * @codec: codec type
+  * @last_buffer_dequeued: a flag to indicate that last buffer is sent by driver
+  * @sequence_known: the firmware has reported the stream's format since the session was started
++ * @prev_format: the format before the last source change in the middle of a stream
+  * @last_buf_ns: start time of received input buffer for current one second FPS window
+  * @frame_counter: input buffer counter for current one second FPS window
+  * @frame_rate: frame rate of current instance
+@@ -116,6 +134,7 @@ struct iris_inst {
+ 	u32				codec;
+ 	bool				last_buffer_dequeued;
+ 	bool				sequence_known;
++	struct iris_saved_format	prev_format;
+ 	u64				last_buf_ns;
+ 	u32				frame_counter;
+ 	u32				frame_rate;
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index 95366482ae3d..054e4ea686b2 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -348,24 +348,65 @@ void iris_vdec_src_change(struct iris_inst *inst)
+ 	v4l2_event_queue_fh(&inst->fh, &event);
+ }
+ 
++/* What a source change replaces, for iris_vdec_drop_src_change() */
++void iris_vdec_save_format(struct iris_inst *inst)
++{
++	struct iris_saved_format *prev = &inst->prev_format;
++
++	prev->src = inst->fmt_src->fmt.pix_mp;
++	prev->dst = inst->fmt_dst->fmt.pix_mp;
++	prev->crop = inst->crop;
++	prev->fw_min_count = inst->fw_min_count;
++	prev->min_count = inst->buffers[BUF_OUTPUT].min_count;
++}
++
++static void iris_vdec_restore_format(struct iris_inst *inst)
++{
++	const struct iris_saved_format *prev = &inst->prev_format;
++	struct v4l2_ctrl *ctrl;
++
++	inst->fmt_src->fmt.pix_mp = prev->src;
++	inst->fmt_dst->fmt.pix_mp = prev->dst;
++	inst->crop = prev->crop;
++	inst->fw_min_count = prev->fw_min_count;
++	inst->buffers[BUF_OUTPUT].min_count = prev->min_count;
++	inst->buffers[BUF_OUTPUT].size = prev->dst.plane_fmt[0].sizeimage;
++	v4l2_m2m_get_dst_vq(inst->m2m_ctx)->min_reqbufs_allocation = prev->min_count;
++
++	ctrl = v4l2_ctrl_find(&inst->ctrl_handler, V4L2_CID_MIN_BUFFERS_FOR_CAPTURE);
++	if (ctrl)
++		v4l2_ctrl_s_ctrl(ctrl, prev->min_count);
++}
++
+ /*
+  * The session is unloaded: a source change the client has not read yet belongs
+  * to what it threw away. Read after the restart it would be taken for the new
+  * stream's, and the capture queue be started too early. The firmware reports
+  * the format again after a load. It does not after a mere flush: the event has
+  * to stay then, or the client never answers the firmware.
++ *
++ * A client that never saw a change of size starts the capture queue again with
++ * the buffers it has: the format has to be the one they were made for. So does
++ * one that read the event, but has not stopped the capture queue for it yet.
+  */
+ void iris_vdec_drop_src_change(struct iris_inst *inst)
+ {
+ 	struct v4l2_event event;
++	bool dropped = false;
+ 	int pending;
+ 
+ 	for (pending = v4l2_event_pending(&inst->fh); pending > 0; pending--) {
+ 		if (v4l2_event_dequeue(&inst->fh, &event, true))
+ 			break;
+-		if (event.type != V4L2_EVENT_SOURCE_CHANGE)
++		if (event.type == V4L2_EVENT_SOURCE_CHANGE)
++			dropped = true;
++		else
+ 			v4l2_event_queue_fh(&inst->fh, &event);
+ 	}
++
++	if ((dropped || inst->state == IRIS_INST_STREAMING) &&
++	    inst->sub_state & IRIS_INST_SUB_DRC)
++		iris_vdec_restore_format(inst);
+ }
+ 
+ int iris_vdec_streamon_input(struct iris_inst *inst)
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.h b/drivers/media/platform/qcom/iris/iris_vdec.h
+index 473ceac4573b..16ebb2385a24 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.h
++++ b/drivers/media/platform/qcom/iris/iris_vdec.h
+@@ -15,6 +15,7 @@ int iris_vdec_s_fmt(struct iris_inst *inst, struct v4l2_format *f);
+ int iris_vdec_validate_format(struct iris_inst *inst, u32 pixelformat);
+ int iris_vdec_subscribe_event(struct iris_inst *inst, const struct v4l2_event_subscription *sub);
+ void iris_vdec_src_change(struct iris_inst *inst);
++void iris_vdec_save_format(struct iris_inst *inst);
+ void iris_vdec_drop_src_change(struct iris_inst *inst);
+ int iris_vdec_streamon_input(struct iris_inst *inst);
+ int iris_vdec_streamon_output(struct iris_inst *inst);

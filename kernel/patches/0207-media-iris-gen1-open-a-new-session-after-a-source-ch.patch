@@ -1,0 +1,121 @@
+From dfaf3860bcc25a7be6d4e82b85541f8bd8d45f4d Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 05:13:19 +0100
+Subject: [PATCH] media: iris: gen1: open a new session after a source change
+ was dropped
+
+A seek can come before the client has answered a source change: the session
+is then stopped and its resources released with the change still open. The
+firmware does not forget it:
+
+- VP9: the next session works, but its first flush now and then ends in an
+  assertion of the firmware (vpx_decoder.c:5655), and the core has to be
+  restarted. GStreamer does this whenever two seeks follow each other
+  quickly. In traces of eight runs of 40 seeks on a Surface Duo 2, all 4
+  crashes and none of 145 good flushes came right after such a stop.
+- H.264, HEVC: the firmware takes the new format for known and does not
+  report it again. A client that starts the capture queue first keeps its
+  buffers of the old size and waits forever.
+
+Remember that a change was dropped with the session, and open a new
+firmware session at the next start of the bitstream queue, also when the
+capture queue runs already. The new session needs the settings of the
+capture queue again.
+
+With this, none of 20 runs of 40 seeks crashed, against 4 of 20 without it,
+taken in turns; and random jumps at changes of size pass in H.264 and HEVC
+with either queue started first.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../qcom/iris/iris_hfi_gen1_command.c         | 29 +++++++++++++++++--
+ .../media/platform/qcom/iris/iris_instance.h  |  2 ++
+ 2 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index d5d18f71b148..e87791dce180 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -153,14 +153,23 @@ static int iris_hfi_gen1_session_close(struct iris_inst *inst)
+  * The firmware keeps the format of an H.264 or HEVC stream over a stop and a
+  * release of the resources, and reports only one that differs from it. A client
+  * that stopped both queues and starts the bitstream queue first waits for that
+- * report: give it a session that knows nothing yet.
++ * report: give it a session that knows nothing yet. The same when a change of
++ * the format was dropped with the old session (session_stale): the firmware
++ * takes the new format for known, the client has the buffers of the old one.
++ * And a VP9 session loaded again after that crashes the firmware at its first
++ * flush (an assertion in vpx_decoder.c).
+  */
+ static int iris_hfi_gen1_session_renew(struct iris_inst *inst)
+ {
++	enum iris_inst_state state = inst->state;
+ 	struct iris_buffer *buf, *next;
+ 	int ret;
+ 
+-	if (inst->state != IRIS_INST_INIT || !inst->session_used)
++	if (inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES || !inst->session_used)
++		return 0;
++
++	if (state != IRIS_INST_INIT &&
++	    (state != IRIS_INST_OUTPUT_STREAMING || !inst->session_stale))
+ 		return 0;
+ 
+ 	reinit_completion(&inst->completion);
+@@ -178,6 +187,7 @@ static int iris_hfi_gen1_session_renew(struct iris_inst *inst)
+ 		iris_destroy_internal_buffer(inst, buf);
+ 
+ 	inst->session_used = false;
++	inst->session_stale = false;
+ 	inst->flush_responses_pending = 0;
+ 	iris_inst_change_state(inst, IRIS_INST_DEINIT);
+ 
+@@ -185,7 +195,17 @@ static int iris_hfi_gen1_session_renew(struct iris_inst *inst)
+ 	if (ret)
+ 		return ret;
+ 
+-	return iris_inst_change_state(inst, IRIS_INST_INIT);
++	iris_inst_change_state(inst, IRIS_INST_INIT);
++	if (state == IRIS_INST_INIT)
++		return 0;
++
++	/* The capture queue was started with the old session: tell the new one */
++	ret = iris_inst_change_state(inst, IRIS_INST_OUTPUT_STREAMING);
++	if (ret)
++		return ret;
++
++	return inst->hfi_session_ops->session_set_config_params(inst,
++						V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+ }
+ 
+ static int iris_hfi_gen1_session_start(struct iris_inst *inst, u32 plane)
+@@ -309,6 +329,9 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 
+ 			iris_vdec_drop_src_change(inst);
+ 
++			if (inst->sub_state & IRIS_INST_SUB_DRC)
++				inst->session_stale = true;
++
+ 			/*
+ 			 * A source change or a drain that was still pending is
+ 			 * gone with the session. A leftover DRC would make the
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index 1735b34110a2..891a5b07303f 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -87,6 +87,7 @@ struct iris_saved_format {
+  * @sequence_known: the firmware has reported the stream's format since the session was started
+  * @prev_format: the format before the last source change in the middle of a stream
+  * @session_used: the firmware session has been started before
++ * @session_stale: the firmware session knows a format that the client has not taken over
+  * @last_buf_ns: start time of received input buffer for current one second FPS window
+  * @frame_counter: input buffer counter for current one second FPS window
+  * @frame_rate: frame rate of current instance
+@@ -136,6 +137,7 @@ struct iris_inst {
+ 	bool				last_buffer_dequeued;
+ 	bool				sequence_known;
+ 	bool				session_used;
++	bool				session_stale;
+ 	struct iris_saved_format	prev_format;
+ 	u64				last_buf_ns;
+ 	u32				frame_counter;

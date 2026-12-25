@@ -1,0 +1,115 @@
+From 6318030e983a94bbb650d386b094ad4dd845b345 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 00:49:01 +0100
+Subject: [PATCH] media: iris: gen1: do not flush twice at a source change or a
+ drain's end
+
+Two flushes crash the SM8350 firmware (a system error, the session lost)
+when a client stops its queues to seek:
+
+- HFI_FLUSH_ALL when the bitstream queue stops while a source change is
+  pending, or after the end of a drain. The driver has flushed the output
+  by then, and the firmware takes neither a second flush of both sides nor
+  one of the input alone. That is every seek after the end of a stream by a
+  client that stops the bitstream queue first. Unload the session instead,
+  as when the capture queue stops first; the next start loads it again. If
+  the client keeps the capture queue, keep the drain for its
+  V4L2_DEC_CMD_START.
+
+- HFI_FLUSH_OUTPUT when the capture queue stops in a drain that has not
+  ended: the firmware is still decoding, and an output flush alone is no
+  better there than without a drain. Flush both sides, and forget the
+  drain, as the end marker is gone.
+
+Tested on a Surface Duo 2 with random seeks during and after drains (VP9,
+H.264, HEVC) and right at a change of size (VP9), every picture compared
+with a software decoder: the firmware crashed within a few seeks in each
+run before, and in none now.
+
+The driver sends its own flush with the report of the change and does not
+wait for the answer. Wait for it before the session is stopped: otherwise
+the stop reaches the firmware in the middle of the flush, and the count of
+open flushes can stay wrong.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../qcom/iris/iris_hfi_gen1_command.c         | 41 ++++++++++++++-----
+ 1 file changed, 31 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 451452a0dbd1..d5d18f71b148 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -234,13 +234,23 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 	struct iris_core *core = inst->core;
+ 	struct hfi_session_pkt pkt;
+ 	u32 flush_type = 0;
++	bool unload, ended;
+ 	int ret = 0;
+ 
+ 	if (inst->domain == DECODER) {
+-		if (inst->state == IRIS_INST_STREAMING) {
++		/*
++		 * At a change of format and at the end of a drain the output is
++		 * flushed already. Another flush, of the input or of both,
++		 * crashes the firmware then: unload the session instead.
++		 */
++		ended = inst->sub_state & IRIS_INST_SUB_DRAIN_LAST;
++		unload = V4L2_TYPE_IS_OUTPUT(plane) &&
++			(ended || inst->sub_state & IRIS_INST_SUB_DRC);
++
++		if (inst->state == IRIS_INST_STREAMING && !unload) {
+ 			if (V4L2_TYPE_IS_OUTPUT(plane))
+ 				flush_type = HFI_FLUSH_ALL;
+-			else if (inst->sub_state & (IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRAIN))
++			else if (inst->sub_state & (IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRAIN_LAST))
+ 				flush_type = HFI_FLUSH_OUTPUT;
+ 			else
+ 				/*
+@@ -263,16 +273,16 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 				ret = iris_wait_for_session_response(inst, true);
+ 			}
+ 
+-			/*
+-			 * Stopping the bitstream queue aborts a drain: the flush
+-			 * took the end marker with it. Once the firmware has
+-			 * reported the end, the client has the last buffer, and
+-			 * its V4L2_DEC_CMD_START needs to find the drain.
+-			 */
+-			if (!ret && V4L2_TYPE_IS_OUTPUT(plane) &&
+-			    !(inst->sub_state & IRIS_INST_SUB_DRAIN_LAST))
++			/* The end marker of a drain went with the input */
++			if (!ret && flush_type == HFI_FLUSH_ALL)
+ 				iris_inst_change_sub_state(inst, IRIS_INST_SUB_DRAIN, 0);
+ 		} else if (inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES) {
++			/* The driver's own flush, sent with the report of the change */
++			if (inst->flush_responses_pending) {
++				reinit_completion(&inst->flush_completion);
++				iris_wait_for_session_response(inst, true);
++			}
++
+ 			reinit_completion(&inst->completion);
+ 			iris_hfi_gen1_packet_session_cmd(inst, &pkt, HFI_CMD_SESSION_STOP);
+ 			ret = iris_hfi_queue_cmd_write(core, &pkt, pkt.shdr.hdr.size);
+@@ -306,10 +316,21 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 			 */
+ 			iris_inst_change_sub_state(inst, IRIS_INST_MAX_SUB_STATE_VALUE, 0);
+ 
++			/*
++			 * Unless the client keeps the capture queue: it has the
++			 * last buffer of the drain, and its V4L2_DEC_CMD_START
++			 * needs to find that drain.
++			 */
++			if (ended && inst->state == IRIS_INST_STREAMING)
++				inst->sub_state |= IRIS_INST_SUB_DRAIN | IRIS_INST_SUB_DRAIN_LAST;
++
+ 			iris_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+ 						 VB2_BUF_STATE_ERROR);
+ 			iris_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+ 						 VB2_BUF_STATE_ERROR);
++		} else {
++			iris_inst_change_sub_state(inst, IRIS_INST_SUB_DRAIN |
++						   IRIS_INST_SUB_DRAIN_LAST, 0);
+ 		}
+ 	} else {
+ 		if (inst->state == IRIS_INST_STREAMING ||

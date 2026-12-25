@@ -1,0 +1,168 @@
+From d73ea33d2478e739aaae4244dd03f5b0069ec2db Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 00:30:21 +0100
+Subject: [PATCH] media: iris: gen1: start an unloaded decoder session afresh
+
+A client that stopped both queues to seek, starts the bitstream queue
+first and waits for the source change event before it sets up the capture
+queue waits forever with H.264 and HEVC. The firmware keeps the stream's
+format over a stop and a release of the resources and reports only one
+that differs from it; it consumes the bitstream and says nothing. (With
+VP9 it reports every time.) Starting the capture queue without the event
+is refused with -EBUSY, so there was no way on in this order at all.
+
+When the bitstream queue is started first on a session that has run
+before, close the firmware's session and open it again: the new one knows
+nothing yet and reports the format, as after the open. The persist buffer
+goes with the old session. A client that starts the capture queue first
+has its buffers and keeps the session.
+
+Tested on a Surface Duo 2 (SM8350): seeks in this order in H.264 and HEVC
+hung at the first one and give the right pictures now.
+
+A client that starts the capture queue first gets no report either, and
+then could not restart that queue alone: capture starts are refused until
+the format is known. A decoded picture proves that it is: note that, too.
+
+A flush the old session never answered must not be waited for in the new
+one: reset the count.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../platform/qcom/iris/iris_hfi_common.h      |  1 +
+ .../qcom/iris/iris_hfi_gen1_command.c         | 41 +++++++++++++++++++
+ .../qcom/iris/iris_hfi_gen1_response.c        |  4 ++
+ .../media/platform/qcom/iris/iris_instance.h  |  2 +
+ drivers/media/platform/qcom/iris/iris_vdec.c  |  6 +++
+ 5 files changed, 54 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_common.h b/drivers/media/platform/qcom/iris/iris_hfi_common.h
+index a27447eb2519..07b95883063d 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_common.h
++++ b/drivers/media/platform/qcom/iris/iris_hfi_common.h
+@@ -122,6 +122,7 @@ struct iris_hfi_session_ops {
+ 				    u32 packet_type, u32 flag, u32 plane, u32 payload_type,
+ 				    void *payload, u32 payload_size);
+ 	int (*session_open)(struct iris_inst *inst);
++	int (*session_renew)(struct iris_inst *inst);
+ 	int (*session_start)(struct iris_inst *inst, u32 plane);
+ 	int (*session_queue_buf)(struct iris_inst *inst, struct iris_buffer *buffer);
+ 	int (*session_release_buf)(struct iris_inst *inst, struct iris_buffer *buffer);
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index cc1f398eaae1..451452a0dbd1 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -149,6 +149,45 @@ static int iris_hfi_gen1_session_close(struct iris_inst *inst)
+ 	return iris_hfi_queue_cmd_write(inst->core, &packet, packet.shdr.hdr.size);
+ }
+ 
++/*
++ * The firmware keeps the format of an H.264 or HEVC stream over a stop and a
++ * release of the resources, and reports only one that differs from it. A client
++ * that stopped both queues and starts the bitstream queue first waits for that
++ * report: give it a session that knows nothing yet.
++ */
++static int iris_hfi_gen1_session_renew(struct iris_inst *inst)
++{
++	struct iris_buffer *buf, *next;
++	int ret;
++
++	if (inst->state != IRIS_INST_INIT || !inst->session_used)
++		return 0;
++
++	reinit_completion(&inst->completion);
++
++	ret = iris_hfi_gen1_session_close(inst);
++	if (ret)
++		return ret;
++
++	ret = iris_wait_for_session_response(inst, false);
++	if (ret)
++		return ret;
++
++	/* The new session gets its own */
++	list_for_each_entry_safe(buf, next, &inst->buffers[BUF_PERSIST].list, list)
++		iris_destroy_internal_buffer(inst, buf);
++
++	inst->session_used = false;
++	inst->flush_responses_pending = 0;
++	iris_inst_change_state(inst, IRIS_INST_DEINIT);
++
++	ret = iris_hfi_gen1_session_open(inst);
++	if (ret)
++		return ret;
++
++	return iris_inst_change_state(inst, IRIS_INST_INIT);
++}
++
+ static int iris_hfi_gen1_session_start(struct iris_inst *inst, u32 plane)
+ {
+ 	struct iris_core *core = inst->core;
+@@ -162,6 +201,7 @@ static int iris_hfi_gen1_session_start(struct iris_inst *inst, u32 plane)
+ 		return 0;
+ 
+ 	inst->sequence_known = false;
++	inst->session_used = true;
+ 
+ 	reinit_completion(&inst->completion);
+ 	iris_hfi_gen1_packet_session_cmd(inst, &packet, HFI_CMD_SESSION_LOAD_RESOURCES);
+@@ -1160,6 +1200,7 @@ static int iris_hfi_gen1_session_set_config_params(struct iris_inst *inst, u32 p
+ 
+ static const struct iris_hfi_session_ops iris_hfi_gen1_session_ops = {
+ 	.session_open = iris_hfi_gen1_session_open,
++	.session_renew = iris_hfi_gen1_session_renew,
+ 	.session_set_config_params = iris_hfi_gen1_session_set_config_params,
+ 	.session_set_property = iris_hfi_gen1_session_set_property,
+ 	.session_start = iris_hfi_gen1_session_start,
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 43a5406529c6..8789eda36d38 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -543,6 +543,10 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
+ 	buf->data_offset = offset;
+ 	buf->data_size = filled_len;
+ 
++	/* A format that did not change is not reported, but a picture proves it */
++	if (filled_len)
++		inst->sequence_known = true;
++
+ 	if (filled_len) {
+ 		timestamp_us = timestamp_hi;
+ 		timestamp_us = (timestamp_us << 32) | timestamp_lo;
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index d5484ac70273..1735b34110a2 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -86,6 +86,7 @@ struct iris_saved_format {
+  * @last_buffer_dequeued: a flag to indicate that last buffer is sent by driver
+  * @sequence_known: the firmware has reported the stream's format since the session was started
+  * @prev_format: the format before the last source change in the middle of a stream
++ * @session_used: the firmware session has been started before
+  * @last_buf_ns: start time of received input buffer for current one second FPS window
+  * @frame_counter: input buffer counter for current one second FPS window
+  * @frame_rate: frame rate of current instance
+@@ -134,6 +135,7 @@ struct iris_inst {
+ 	u32				codec;
+ 	bool				last_buffer_dequeued;
+ 	bool				sequence_known;
++	bool				session_used;
+ 	struct iris_saved_format	prev_format;
+ 	u64				last_buf_ns;
+ 	u32				frame_counter;
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index 054e4ea686b2..b80f658ff87a 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -413,6 +413,12 @@ int iris_vdec_streamon_input(struct iris_inst *inst)
+ {
+ 	int ret;
+ 
++	if (inst->hfi_session_ops->session_renew) {
++		ret = inst->hfi_session_ops->session_renew(inst);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = iris_set_properties(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+ 	if (ret)
+ 		return ret;
