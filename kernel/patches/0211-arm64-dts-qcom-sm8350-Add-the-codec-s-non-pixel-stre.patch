@@ -1,0 +1,32 @@
+From 36446c7493a282866fb9587f56e6ca6eff2e1622 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 12:40:29 +0100
+Subject: [PATCH] arm64: dts: qcom: sm8350: Add the codec's non-pixel stream
+
+The encoder's ARP buffer needs it. Stream and mask are those of the
+vendor device tree. "dma-noncoherent" makes the buffer non-coherent,
+against the parent's "dma-coherent", as tested.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ arch/arm64/boot/dts/qcom/sm8350.dtsi | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8350.dtsi b/arch/arm64/boot/dts/qcom/sm8350.dtsi
+index 8cfa40dfc850..15c281a3d4e9 100644
+--- a/arch/arm64/boot/dts/qcom/sm8350.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8350.dtsi
+@@ -3083,6 +3083,13 @@ &config_noc SLAVE_VENUS_CFG QCOM_ICC_TAG_ACTIVE_ONLY>,
+ 
+ 			status = "disabled";
+ 
++			/* The encoder's ARP buffer, also in non-secure sessions */
++			non-pixel {
++				compatible = "qcom,sm8350-iris-non-pixel";
++				iommus = <&apps_smmu 0x2104 0x400>;
++				dma-noncoherent;
++			};
++
+ 			iris_opp_table: opp-table {
+ 				compatible = "operating-points-v2";
+ 

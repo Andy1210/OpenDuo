@@ -194,7 +194,8 @@ the pieces above, and encodes with GStreamer.
     MPEG-TS stream) is the other way, and much more work.
   - Encoding: software H.264 (x264enc from gstreamer1.0-plugins-ugly, or
     openh264); no VA-API on this GPU, and the hardware encoder stays out of
-    this (the iris encoder node is not to be touched). A 1344 x 1892 panel at
+    this (the iris encoder works only with kernel patches 0208-0211, hardly tested,
+    and its node is root's only: docs/hardware/video.md). A 1344 x 1892 panel at
     30 fps in x264's `ultrafast` preset on the big cores: inferred workable
     at reduced size, to be measured.
 - **Chromecast** (reported, NEWS 0.91.0) and **MICE** (Miracast over the

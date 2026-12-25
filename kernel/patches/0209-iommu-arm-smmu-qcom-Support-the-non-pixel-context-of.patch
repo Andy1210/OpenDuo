@@ -1,0 +1,120 @@
+From 2473a66419d53c5fb80db2dab5d76de8f8f5b2c1 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 12:40:29 +0100
+Subject: [PATCH] iommu/arm-smmu-qcom: Support the non-pixel context of the
+ SM8350 codec
+
+Two things are needed for the secure non-pixel stream of the codec:
+
+The page tables are read as CP_NON_PIXEL. Share them with it, read only.
+Pages that cannot be taken back are leaked, not freed.
+
+The firmware drops the valid bit of the stream's SMR when the driver first
+writes it, before the S2CR names a translating context bank. It takes the
+same write afterwards. Seen on a Surface Duo 2 booted with
+arm-smmu.disable_bypass=0: the SMR read 0x04002104 after the first device
+with the stream was attached, and 0x84002104 after the driver wrote the
+entry again for a second device, with or without shared tables. So look at
+the entry after an S2CR is set to translate, and offer it again if needed.
+
+For all other streams of this SMMU this is one more register read at an
+attach. The Adreno SMMU has no write_s2cr hook and is not concerned. In a
+reset the S2CR is written before the SMR: an entry that is not valid yet
+gets the value there that it is given right after anyway.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c | 66 ++++++++++++++++++++++
+ 1 file changed, 66 insertions(+)
+
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+index 3dd8335c4fd7..05a3338c9a96 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+@@ -431,6 +431,49 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
+ 	{ }
+ };
+ 
++/*
++ * The video codec reads the page tables of its non-pixel context as
++ * CP_NON_PIXEL, also in a non-secure session. Its buffers come from
++ * dma_alloc_noncontiguous() only, so both hooks may sleep.
++ */
++static void *qcom_smmu_non_pixel_alloc(void *cookie, size_t size, gfp_t gfp)
++{
++	static const struct qcom_scm_vmperm perms[] = {
++		{ QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RW },
++		{ QCOM_SCM_VMID_CP_NON_PIXEL, QCOM_SCM_PERM_READ },
++	};
++	u64 owner = BIT_ULL(QCOM_SCM_VMID_HLOS);
++	void *pages;
++
++	if (!gfpflags_allow_blocking(gfp))
++		return NULL;
++
++	size = PAGE_ALIGN(size);
++	pages = alloc_pages_exact(size, gfp | __GFP_ZERO);
++	if (!pages)
++		return NULL;
++
++	/* After a failure the owner is not known: do not reuse the pages */
++	if (qcom_scm_assign_mem(virt_to_phys(pages), size, &owner, perms, ARRAY_SIZE(perms)))
++		return NULL;
++
++	return pages;
++}
++
++static void qcom_smmu_non_pixel_free(void *cookie, void *pages, size_t size)
++{
++	static const struct qcom_scm_vmperm perm = {
++		QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RWX,
++	};
++	u64 owner = BIT_ULL(QCOM_SCM_VMID_HLOS) | BIT_ULL(QCOM_SCM_VMID_CP_NON_PIXEL);
++
++	size = PAGE_ALIGN(size);
++	if (WARN_ON(qcom_scm_assign_mem(virt_to_phys(pages), size, &owner, &perm, 1)))
++		return;
++
++	free_pages_exact(pages, size);
++}
++
+ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
+ 		struct io_pgtable_cfg *pgtbl_cfg, struct device *dev)
+ {
+@@ -446,6 +489,11 @@ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
+ 	if (client_match)
+ 		qcom_smmu_set_actlr_dev(dev, smmu, cbndx, client_match);
+ 
++	if (of_device_is_compatible(dev->of_node, "qcom,sm8350-iris-non-pixel")) {
++		pgtbl_cfg->alloc = qcom_smmu_non_pixel_alloc;
++		pgtbl_cfg->free = qcom_smmu_non_pixel_free;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -580,6 +628,24 @@ static void qcom_smmu_write_s2cr(struct arm_smmu_device *smmu, int idx)
+ 	      FIELD_PREP(ARM_SMMU_S2CR_CBNDX, cbndx) |
+ 	      FIELD_PREP(ARM_SMMU_S2CR_PRIVCFG, s2cr->privcfg);
+ 	arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_S2CR(idx), reg);
++
++	/*
++	 * The firmware may drop the valid bit of a protected stream while its
++	 * S2CR does not name a translating context bank yet, which is the case
++	 * when the stream is first set up. Offer the entry again now.
++	 */
++	if (s2cr->type == S2CR_TYPE_TRANS && smmu->smrs && smmu->smrs[idx].valid &&
++	    !(smmu->features & ARM_SMMU_FEAT_EXIDS)) {
++		reg = arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_SMR(idx));
++		if (!(reg & ARM_SMMU_SMR_VALID)) {
++			dev_dbg(smmu->dev, "SMR%d (stream %#x) is not valid, writing it again\n",
++				idx, smmu->smrs[idx].id);
++			arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_SMR(idx),
++					   ARM_SMMU_SMR_VALID |
++					   FIELD_PREP(ARM_SMMU_SMR_ID, smmu->smrs[idx].id) |
++					   FIELD_PREP(ARM_SMMU_SMR_MASK, smmu->smrs[idx].mask));
++		}
++	}
+ }
+ 
+ static int qcom_smmu_def_domain_type(struct device *dev)
