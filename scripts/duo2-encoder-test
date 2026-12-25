@@ -18,7 +18,8 @@
 #
 # Every step has a time limit and runs in a systemd unit of its own, so it
 # goes on when the connection drops (suspend). A step stops at a call, a kernel
-# error, 70 C on a CPU or a battery under 20 %. The first failure ends the run,
+# error, 70 C on a CPU, a battery at 40 C or under 20 %; it starts only when
+# the battery is under 36 C (waits up to 20 minutes for that). The first failure ends the run,
 # and so does a reboot: the phone is then back on the known-good kernel by
 # itself. Needs the clips of "duo2-video-test clips" on the phone. All: about 30 min.
 #
@@ -76,6 +77,7 @@ guard() {
     [ "$(mmcli -m any --voice-list-calls 2>/dev/null | grep -c Call/)" = 0 ] || end "STOPPED: a call is up"
     [ "$(kbad | wc -l)" -le "$K0" ] || { kbad | tail -n +$((K0 + 1)) | head; end "STOPPED: kernel error"; }
     [ "$(cat /sys/class/power_supply/qcom-battmgr-bat/capacity)" -ge 20 ] || end "STOPPED: battery under 20 %"
+    [ "$(cat /sys/class/power_supply/qcom-battmgr-bat/temp)" -lt 400 ] || end "STOPPED: the battery is at 40 C"
     [ "$(hot)" -lt 70 ] || end "STOPPED: a CPU is at $(hot) C"
 }
 # watch PID...: wait for them, guarding; fails when one failed
@@ -252,13 +254,13 @@ for n in range(41):
                       random.randrange(9500) * Gst.MSECOND)
 p.set_state(Gst.State.NULL)
 PY
-    bad=0 FINE="$FINE|error in ftb done"
+    bad=0
     for i in 1 2 3; do
         timeout -k 5 70 python3 vp9seek.py $CLIPS/vp9-1080p30.webm $i & watch $! || bad=$((bad + 1))
     done
-    # Not a failure: 5 to 7 of 12 such runs end with an error, also before 0208
-    # (SERIES.md). A crash of the firmware is one: guard sees it
-    say "$((3 - bad)) of 3 runs of 40 VP9 seeks without an error" ;;
+    # Before kernel patch 0214 up to half of such runs ended with an error
+    [ $bad = 0 ] || end "FAILED: $bad of 3 runs of 40 VP9 seeks ended with an error"
+    say "3 of 3 runs of 40 VP9 seeks without an error" ;;
 opens) # open() of the decoder all the time, while encoders start, stop and die
     D=$(node decoder)
     (while :; do exec 3<> "$D"; exec 3>&-; done) 2> opens.err & o=$!
@@ -291,6 +293,17 @@ EOF
 
 limit() { # seconds
     case $1 in long) echo 480 ;; suspend) echo 420 ;; h1080 | uhd | gst | seek | reload | midsleep | vp9seek | opens) echo 240 ;; *) echo 150 ;; esac
+}
+
+cool() { # wait until the battery is under 36 C
+    local t
+    for _ in $(seq 60); do
+        t=$(quick_ssh cat /sys/class/power_supply/qcom-battmgr-bat/temp) || t=
+        [ -z "$t" ] || [ "$t" -ge 360 ] || return 0
+        sleep 20
+    done
+    echo "STOPPED: the battery is still at ${t:-?} (tenths of a degree) after 20 minutes" >&2
+    return 1
 }
 
 boot_id() { quick_ssh cat /proc/sys/kernel/random/boot_id; }
@@ -335,6 +348,7 @@ run)
     duo2_scp "$W/encoder-test" "$W/part.sh" "$DUO2_HOST:$S/"
     duo2_ssh "sudo install -d -m 700 /run/duo2-enc && sudo install -m 700 $S/* /run/duo2-enc/ && rm -r $S"
     for s in "$@"; do
+        cool || exit 1
         echo "== $s ($(date +%T))"
         if [ "$s" = decoder ]; then
             timeout 400 "$HERE/duo2-video-test" check | tee "$W/log" || true

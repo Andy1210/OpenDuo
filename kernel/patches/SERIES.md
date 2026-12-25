@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 211 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 215 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -513,6 +513,8 @@ What is left, and why:
 | 0211 | 1 | arm64: dts: qcom | sm8350: Add the codec's non-pixel stream | first | the node of 0208 |
 | 0212 | 1 | media: iris | do not call a crashed core uninitialised | first | an `open()` in the 10 ms between a firmware crash and its recovery set the state to DEINIT with the core powered: the recovery then started it on top of the old one (queues, power and interrupt taken twice), and since 0210 the encoder's pages could go back while the hardware still wrote to them. Older than this series. A firmware that does not start is taken down at once; one answer of the firmware wakes every waiter. For the decoder too |
 | 0213 | 1 | media: iris | gen1: give the encoder the selected picture size | first | a 1920x1080 stream said 1920x1088, with GStreamer too: the selected crop goes to the firmware, as venus sends it, for input and output or for neither (the input alone is an upscale and crashes the firmware). A client that selects none (FFmpeg) still gets 1088 lines |
+| 0214 | 1 | media: iris | gen1: let the firmware report its errors | first | the firmware refused good VP9 frames at random ("unsupported stream"), in plain playback and most of all in seeks: it polls too briefly for the hardware's header parser. With its error messages on, as venus always has them, it goes on and the pictures are right |
+| 0215 | 1 | media: iris | take the core lock to look for an instance | first | a REQBUFS walked the list of open instances without the lock: a kernel oops (and a restart) while another client opened and closed the decoder in a loop. Older than this series |
 
 The first version of `0208`-`0211`, without `0212` and `0213`, on a Surface
 Duo 2 (2026-12-25, `7.3.4-duo2-g9f25e1342`, booted
@@ -566,10 +568,39 @@ The state logic of `0212` also ran on a PC: the driver's own `iris_core.c` again
 a model of power, queues, interrupt and firmware (without runtime PM), with
 crashes and `open()`s at random times: none of the old errors in 3,600 crashes.
 
-GStreamer, runs of 40 exact VP9 seeks in a paused 1080p clip (`vp9seek`): 5 of 12
-ended with an error on that kernel and 7 of 12 on the one before `0208`, mostly
-with "error in ftb done": the refused packets below, far more often than in the
-runs there, and not from these patches.
+VP9 frames refused as an "unsupported stream" (`0214`), 2026-12-25, one phone, only
+the module changed on `7.3.4-duo2-g659843c8d`. Decoding a 1080p clip from start to
+end, without any seek, failed too: 13 of 125 plays. The firmware's own message
+gives the reason: `VenusParseVP9FrmHdr(2322): HW polling reached max iterations`.
+With the error messages on 0 of 250 plays failed, in turns with the 125. The
+message still came in 24 of 200 plays: each had all 300 frames, and the last
+picture before each keyframe and the end was the same as in software. That writing
+the message gives the hardware the time it needs is the likely reason, not proved.
+Clock, bandwidth, cache cleaning, more or larger buffers, a single stage and a
+single pipe did not help.
+
+GStreamer, runs of 40 exact VP9 seeks in a paused 1080p clip, same seeds, in turns:
+
+| | Released module | With `0214` |
+|---|---|---|
+| idle, on the charger | 18 of 40 failed | 0 of 40 |
+| idle, on battery | 3 of 20 | 0 of 20 |
+| three busy loops, on the charger | 2 of 20 | 0 of 10 (stopped early: the phone got hot) |
+
+With `0214` and `0215`: `duo2-encoder-test run small h1080 suspend decoder opens`
+passed; so did 40 seeks each in H.264, HEVC and 2160p VP9 (GStreamer, 3 seeds),
+jumps at changes of size (all three codecs) and 3 reloads of the driver. The first
+`opens`, with `0214` alone, hit the oops that `0215` cures and the phone restarted;
+afterwards it passed twice, and was stopped twice by its own heat limit.
+Seed 3 of the mixed jumps at changes of size crashed the firmware in H.264 and HEVC
+(`video_decoder_utils.c:3056`); the released module does the same with that seed:
+most likely the known crash below, when OUTPUT alone is stopped.
+
+A kernel built with `0208`-`0215` (`7.3.4-duo2-gaefa481a3`, 2026-12-26):
+`duo2-encoder-test short` passed all 13 steps, no reset; 3 of 3 runs of 40 VP9
+seeks ended without an error.
+
+Not tried: other SoCs.
 
 Not tried: a firmware crash that hits in the middle of a long encode (the 4 came at
 the first frame) or during a system suspend, a camera as the source, long runs with
@@ -598,7 +629,7 @@ The firmware crash at a VP9 seek (GStreamer, 1080p, runs of 40 seeks):
 | none of these (the kernel before them) | 8 | 5; the other 3 ended with an error |
 | `0185`-`0197` + 0206 | 4 | 2 |
 | `0185`-`0206` | 88 | 28 |
-| `0185`-`0207` | 68 | 0; 2 ended with an error |
+| `0185`-`0207` | 68 | 0; 2 ended with an error (most likely `0214`'s) |
 
 Its reason, printed since 0201, was the same each time: an assertion in the
 firmware's `vpx_decoder.c:5655`. Waiting for the picture in work before the
@@ -607,15 +638,6 @@ a new session after a dropped source change (0207) did.
 
 Known and left alone:
 
-- **VP9: the firmware sometimes refuses a good packet as an "unsupported
-  stream"** (how often in runs of 40 seeks: the stress test above) and the session ends with an error, without a crash; the log has no
-  line about it, or "error in ftb done": 6 of 45 runs of 30 jumps at changes of
-  size. Most likely also behind the 2 errors in the 68 runs above and 1 of 51
-  runs of 40 jumps straight on the driver, where the report was not logged; the
-  same run (2160p) had failed in the pass before too, so it may be repeatable.
-  Also with `0185`-`0197` + 0206 (2 of 20 runs of 100 jumps with a single
-  capture buffer). Going on after the report hangs, and a new firmware session
-  for every start does not prevent it (3 of 45 runs).
 - **GStreamer at a change of size (VP9)**: a seek right there
   fails in every run. In one log GStreamer sized its buffers by the format from
   before the seek, and the report of the new size came before it queued them, so
@@ -625,9 +647,8 @@ Known and left alone:
 - **OUTPUT alone stopped while a change of size is pending**: 6 of 12 runs
   failed (a last picture of the dropped change still reaches the client). No
   player tried does it.
-- With busy CPUs a 2160p VP9 seek in GStreamer can end with an error,
-  without one in the kernel's log. Whether GStreamer or a refused packet (above)
-  is the cause is not known.
+- With busy CPUs a 2160p VP9 seek in GStreamer could end with an error,
+  without one in the kernel's log. Not tried again with `0214`, which may cure it.
 - 0207 does not renew a session that was unloaded with its *first* report still
   open. It matters only to a client that starts OUTPUT first at one seek and
   CAPTURE first at the next. Found by review, not tried.

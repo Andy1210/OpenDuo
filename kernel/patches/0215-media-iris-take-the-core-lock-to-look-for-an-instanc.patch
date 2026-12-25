@@ -1,0 +1,41 @@
+From aefa481a330771c7cd37e5358da823fb3e1c8fad Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 22:34:26 +0100
+Subject: [PATCH] media: iris: take the core lock to look for an
+ instance
+
+iris_check_session_supported() walks the list of the core's instances
+without the lock that open() and close() change it under. With another
+client opening and closing the decoder all the time, a REQBUFS of the
+encoder followed an instance that was just being freed:
+
+  Unable to handle kernel NULL pointer dereference at virtual address 0
+  pc : iris_check_session_supported+0x34/0x114 [qcom_iris]
+  lr : iris_vb2_queue_setup+0x94/0x158 [qcom_iris]
+
+Take the lock, as every other walk of this list does. The next check,
+iris_check_core_mbpf(), takes it in the same place, so the order of the
+locks is not new.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vb2.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index 071c2b4a2153..62f3f5f85895 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -56,10 +56,12 @@ static int iris_check_session_supported(struct iris_inst *inst)
+ 	bool found = false;
+ 	int ret;
+ 
++	mutex_lock(&core->lock);
+ 	list_for_each_entry(instance, &core->instances, list) {
+ 		if (instance == inst)
+ 			found = true;
+ 	}
++	mutex_unlock(&core->lock);
+ 
+ 	if (!found) {
+ 		ret = -EINVAL;

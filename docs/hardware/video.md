@@ -53,11 +53,10 @@ crashed the video firmware.
   drain and at a change of size; H.264 and HEVC for a program that restarts the
   bitstream queue first; and deadlocks between the interrupt thread and suspend.
   The firmware crash at VP9 seeks in GStreamer (5 of 8 runs of 40 seeks with the
-  kernel before) did not come back in 68 runs. What still fails: the player can
-  end with an error. In our later stress test (runs of 40 exact seeks in a paused
-  1080p clip) 5 of 12 runs ended in a player error, 7 of 12 on the previous
-  kernel, mostly with "error in ftb done" (most likely the firmware refuses a
-  good VP9 packet). GStreamer also fails at a seek right to a change of size.
+  kernel before) did not come back in 68 runs. What was left: a player could
+  end with an error at a VP9 seek, now and then in plain playback too, because the
+  firmware refused a good frame. `0214` cures that (numbers in SERIES.md). GStreamer still fails at a seek right to a change of
+  size.
   SERIES.md lists what was tried on the phone.
 - `0197` asks for more memory bandwidth while the core runs. A 1080p30 H.264
   playback on battery with dark panels drew no more with it (892 and 923 mW)
