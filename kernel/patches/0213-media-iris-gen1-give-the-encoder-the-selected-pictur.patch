@@ -1,0 +1,77 @@
+From 659843c8dff588fc5e62cfd4cd5233f8f5fb506e Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 17:13:27 +0100
+Subject: [PATCH] media: iris: gen1: give the encoder the selected picture size
+
+A 1920x1080 stream from the Gen1 encoder says 1920x1088. The driver
+sends the firmware the aligned sizes, and the crop that a client selects
+(VIDIOC_S_SELECTION, as GStreamer does) gets lost in the alignment. The
+layout of the buffer goes to the firmware separately, so send the
+selected size, as the venus driver does.
+
+Send it for the input and the output or for neither. The formats can be
+larger than the aligned crop, at 320x240 without a selection for one,
+where they are 384x256. The crop as the input alone is then an upscale,
+and the firmware crashes (Err_Fatal in venus_venc_hal.c, seen on a
+Surface Duo 2).
+
+A client that selects no crop (FFmpeg) still gets 1088 lines.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../qcom/iris/iris_hfi_gen1_command.c         | 27 ++++++++++++++++---
+ 1 file changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index e87791dce180..7bf8b73bb72a 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -908,16 +908,35 @@ static int iris_hfi_gen1_session_set_property(struct iris_inst *inst, u32 packet
+ 	return hfi_gen1_set_property(inst, packet_type, payload, payload_size);
+ }
+ 
++/*
++ * The formats of the encoder are aligned to whole blocks, and the firmware
++ * writes the size it is given to the stream. If the coded size is the selected
++ * one but for that alignment, the picture is not scaled, and the firmware is to
++ * know the selected size, on both sides: an input smaller than the output is an
++ * upscale, which crashes it. 4:2:0 cannot say an odd size.
++ */
++static bool iris_hfi_gen1_use_crop(struct iris_inst *inst)
++{
++	struct v4l2_pix_format_mplane *dst = &inst->fmt_dst->fmt.pix_mp;
++	u32 align = inst->codec == V4L2_PIX_FMT_HEVC ? 32 : 16;
++
++	return inst->domain == ENCODER &&
++		!((inst->crop.width | inst->crop.height) & 1) &&
++		dst->width == ALIGN(inst->crop.width, align) &&
++		dst->height == ALIGN(inst->crop.height, align);
++}
++
+ static int iris_hfi_gen1_set_resolution(struct iris_inst *inst, u32 plane)
+ {
++	bool use_crop = iris_hfi_gen1_use_crop(inst);
+ 	u32 ptype = HFI_PROPERTY_PARAM_FRAME_SIZE;
+ 	struct hfi_framesize fs;
+ 	int ret;
+ 
+ 	if (!iris_drc_pending(inst) && !(inst->sub_state & IRIS_INST_SUB_FIRST_IPSC)) {
+ 		fs.buffer_type = HFI_BUFFER_INPUT;
+-		fs.width = inst->fmt_src->fmt.pix_mp.width;
+-		fs.height = inst->fmt_src->fmt.pix_mp.height;
++		fs.width = use_crop ? inst->crop.width : inst->fmt_src->fmt.pix_mp.width;
++		fs.height = use_crop ? inst->crop.height : inst->fmt_src->fmt.pix_mp.height;
+ 
+ 		ret = hfi_gen1_set_property(inst, ptype, &fs, sizeof(fs));
+ 		if (ret)
+@@ -928,8 +947,8 @@ static int iris_hfi_gen1_set_resolution(struct iris_inst *inst, u32 plane)
+ 	else
+ 		fs.buffer_type = HFI_BUFFER_OUTPUT;
+ 
+-	fs.width = inst->fmt_dst->fmt.pix_mp.width;
+-	fs.height = inst->fmt_dst->fmt.pix_mp.height;
++	fs.width = use_crop ? inst->crop.width : inst->fmt_dst->fmt.pix_mp.width;
++	fs.height = use_crop ? inst->crop.height : inst->fmt_dst->fmt.pix_mp.height;
+ 
+ 	return hfi_gen1_set_property(inst, ptype, &fs, sizeof(fs));
+ }

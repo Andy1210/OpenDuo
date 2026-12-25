@@ -59,8 +59,9 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   and open the voice path only when the call ended.
 - Seeking in hardware decoded video (VP9, H.264, HEVC, up to 4K) no longer hangs
   or crashes the video firmware in our tests with GStreamer and mpv. A VP9 seek can still end a
-  GStreamer player with an error: rarely, more often while the phone is busy,
-  and always right where a video changes its size.
+  GStreamer player with an error: in our stress test (runs of 40 seeks) 5 of
+  12 runs ended in a player error (7 of 12 on the previous kernel), and a seek
+  right where a video changes its size always fails.
 - The video decoder's driver can be unloaded and loaded again (it hung for good
   before), refuses a start it cannot serve yet, and sends the video firmware no
   leftover memory contents.
@@ -68,6 +69,14 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   video firmware; when it does crash, its own reason is in the kernel log; and a
   possible deadlock is gone when the video core goes to
   sleep just as its firmware sends a message.
+- The hardware video encoder no longer resets the phone at its first frame. The
+  final kernel passed the whole short test list on one phone (H.264 and HEVC up
+  to 4K). Not tested: a firmware crash in mid-stream or during system suspend,
+  a camera as the source, long runs with the final version, other SoCs. Its
+  device node stays root-only and nothing uses it yet. This changes the
+  kernel's SMMU driver and adds a DMA device for the video core.
+- Opening a video device right after a crash of the video firmware no longer
+  starts the video core twice.
 - Packages and images take a built part (duo-wc, duo2-touchd,
   duo2-fingerprintd, Nibfair, the sensor stack, lpac, 81voltd) only when it
   was built from the sources of the commit they are built from; a release

@@ -1,0 +1,581 @@
+From 1bd05e2c7e47b01685fabe0389c27bff42b6fc7d Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 12:40:29 +0100
+Subject: [PATCH] media: iris: Put the encoder's ARP buffer in the non-pixel
+ context
+
+The first frame given to the encoder of SM8350 reset the SoC. The last
+words of the firmware were a NOC error of VCODEC at the ARP buffer +
+0x6000: the hardware accesses this buffer as CP_NON_PIXEL through the
+secure non-pixel stream, also in a non-secure session, and the driver
+had mapped it for the non-secure stream only.
+
+Allocate the ARP buffer of SM8350 from the "non-pixel" child device,
+below 0x25800000, and assign its pages to CP_NON_PIXEL until the session
+has ended. If the firmware has crashed or did not confirm the end, the
+hardware may still use them: keep them then until the core is taken
+down, by the recovery or when the driver is removed. Only an answer to
+SESSION_END without an error confirms it: an error, or a late answer to
+an earlier command, ends the wait for it as well. Pages that cannot be
+taken back are leaked.
+
+A driver unbound through sysfs while a file is open would leave the
+pages with a device that is gone: do not offer that. Unloading the
+module is safe, an open file holds it.
+
+Without the child device the encoder of SM8350 now refuses to start
+instead of resetting the phone. The decoder does not need it. Nothing
+changes for the other SoCs.
+
+The method was tried with a test module on a Surface Duo 2: 300 frames
+of 1080p H.264 three times and HEVC once, all of them decoded.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/Makefile     |   1 +
+ .../media/platform/qcom/iris/iris_buffer.c    |  19 +-
+ .../media/platform/qcom/iris/iris_buffer.h    |   3 +
+ drivers/media/platform/qcom/iris/iris_core.c  |   2 +
+ drivers/media/platform/qcom/iris/iris_core.h  |   4 +
+ .../qcom/iris/iris_hfi_gen1_response.c        |   2 +
+ .../qcom/iris/iris_hfi_gen2_response.c        |   1 +
+ .../media/platform/qcom/iris/iris_instance.h  |   2 +
+ .../media/platform/qcom/iris/iris_non_pixel.c | 224 ++++++++++++++++++
+ .../media/platform/qcom/iris/iris_non_pixel.h |  21 ++
+ drivers/media/platform/qcom/iris/iris_probe.c |  30 ++-
+ drivers/media/platform/qcom/iris/iris_vidc.c  |   7 +
+ 12 files changed, 311 insertions(+), 5 deletions(-)
+ create mode 100644 drivers/media/platform/qcom/iris/iris_non_pixel.c
+ create mode 100644 drivers/media/platform/qcom/iris/iris_non_pixel.h
+
+diff --git a/drivers/media/platform/qcom/iris/Makefile b/drivers/media/platform/qcom/iris/Makefile
+index 48e415cbc439..c7dc80d32c65 100644
+--- a/drivers/media/platform/qcom/iris/Makefile
++++ b/drivers/media/platform/qcom/iris/Makefile
+@@ -14,6 +14,7 @@ qcom-iris-objs += iris_buffer.o \
+              iris_hfi_queue.o \
+              iris_platform_vpu2.o \
+              iris_platform_vpu3x.o \
++             iris_non_pixel.o \
+              iris_power.o \
+              iris_probe.o \
+              iris_resources.o \
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+index d0e0e1939005..4f34bee8ee08 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -8,6 +8,7 @@
+ 
+ #include "iris_buffer.h"
+ #include "iris_instance.h"
++#include "iris_non_pixel.h"
+ #include "iris_power.h"
+ #include "iris_vpu_buffer.h"
+ 
+@@ -533,6 +534,7 @@ static int iris_create_internal_buffer(struct iris_inst *inst,
+ 	struct iris_buffers *buffers = &inst->buffers[buffer_type];
+ 	struct iris_core *core = inst->core;
+ 	struct iris_buffer *buffer;
++	int ret;
+ 
+ 	if (!buffers->size)
+ 		return 0;
+@@ -547,6 +549,15 @@ static int iris_create_internal_buffer(struct iris_inst *inst,
+ 	buffer->buffer_size = buffers->size;
+ 	buffer->dma_attrs = DMA_ATTR_WRITE_COMBINE | DMA_ATTR_NO_KERNEL_MAPPING;
+ 
++	if (buffer_type == BUF_ARP && iris_non_pixel_needed(core)) {
++		ret = iris_non_pixel_alloc(core, buffer);
++		if (ret) {
++			kfree(buffer);
++			return ret;
++		}
++		goto add;
++	}
++
+ 	buffer->kvaddr = dma_alloc_attrs(core->dev, buffer->buffer_size,
+ 					 &buffer->device_addr, GFP_KERNEL, buffer->dma_attrs);
+ 	if (!buffer->kvaddr) {
+@@ -554,6 +565,7 @@ static int iris_create_internal_buffer(struct iris_inst *inst,
+ 		return -ENOMEM;
+ 	}
+ 
++add:
+ 	list_add_tail(&buffer->list, &buffers->list);
+ 
+ 	return 0;
+@@ -655,8 +667,11 @@ void iris_destroy_internal_buffer(struct iris_inst *inst, struct iris_buffer *bu
+ 	struct iris_core *core = inst->core;
+ 
+ 	list_del(&buffer->list);
+-	dma_free_attrs(core->dev, buffer->buffer_size, buffer->kvaddr,
+-		       buffer->device_addr, buffer->dma_attrs);
++	if (buffer->non_pixel)
++		iris_non_pixel_free(core, buffer, inst->session_lost);
++	else
++		dma_free_attrs(core->dev, buffer->buffer_size, buffer->kvaddr,
++			       buffer->device_addr, buffer->dma_attrs);
+ 	kfree(buffer);
+ }
+ 
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.h b/drivers/media/platform/qcom/iris/iris_buffer.h
+index 27d10eb8a791..14234c35c3b0 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.h
++++ b/drivers/media/platform/qcom/iris/iris_buffer.h
+@@ -9,6 +9,7 @@
+ #include <media/videobuf2-v4l2.h>
+ 
+ struct iris_inst;
++struct iris_non_pixel_buffer;
+ 
+ #define to_iris_buffer(ptr)	container_of(ptr, struct iris_buffer, vb2)
+ 
+@@ -77,6 +78,7 @@ enum iris_buffer_attributes {
+  * @data_offset: accessible buffer offset from base address
+  * @data_size: data size in bytes
+  * @device_addr: device address of the buffer
++ * @non_pixel: pages of a buffer in the secure non-pixel context, else NULL
+  * @kvaddr: kernel virtual address of the buffer
+  * @dma_attrs: dma attributes
+  * @flags: buffer flags. It is represented as bit masks.
+@@ -94,6 +96,7 @@ struct iris_buffer {
+ 	u32				data_offset;
+ 	size_t				data_size;
+ 	dma_addr_t			device_addr;
++	struct iris_non_pixel_buffer	*non_pixel;
+ 	void				*kvaddr;
+ 	unsigned long			dma_attrs;
+ 	u32				flags; /* V4L2_BUF_FLAG_* */
+diff --git a/drivers/media/platform/qcom/iris/iris_core.c b/drivers/media/platform/qcom/iris/iris_core.c
+index 180daf7a244d..7899b5303b38 100644
+--- a/drivers/media/platform/qcom/iris/iris_core.c
++++ b/drivers/media/platform/qcom/iris/iris_core.c
+@@ -8,6 +8,7 @@
+ 
+ #include "iris_core.h"
+ #include "iris_firmware.h"
++#include "iris_non_pixel.h"
+ #include "iris_state.h"
+ #include "iris_vpu_common.h"
+ 
+@@ -36,6 +37,7 @@ void iris_core_deinit(struct iris_core *core)
+ 		iris_hfi_queues_deinit(core);
+ 		core->state = IRIS_CORE_DEINIT;
+ 	}
++	iris_non_pixel_free_deferred(core);
+ 	mutex_unlock(&core->lock);
+ 
+ 	/* Balances the above: the one of the power off keeps it disabled */
+diff --git a/drivers/media/platform/qcom/iris/iris_core.h b/drivers/media/platform/qcom/iris/iris_core.h
+index 3e4cf652bf39..d244e61961c5 100644
+--- a/drivers/media/platform/qcom/iris/iris_core.h
++++ b/drivers/media/platform/qcom/iris/iris_core.h
+@@ -81,11 +81,15 @@ struct qcom_ubwc_cfg_data;
+  * @instances: a list_head of all instances
+  * @inst_fw_caps_dec: an array of supported instance capabilities by decoder
+  * @inst_fw_caps_enc: an array of supported instance capabilities by encoder
++ * @non_pixel_pdev: DMA device of the secure non-pixel stream, NULL without one
++ * @non_pixel_deferred: ARP buffers to take back when the core is taken down (under @lock)
+  * @iova_state: a pointer to an array of dma_iova_state entries reserved for restricted IOVA region
+  */
+ 
+ struct iris_core {
+ 	struct device				*dev;
++	struct platform_device			*non_pixel_pdev;
++	struct list_head			non_pixel_deferred;
+ 	void __iomem				*reg_base;
+ 	int					irq;
+ 	struct v4l2_device			v4l2_dev;
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 420fc7cb44e8..2e204fda102c 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -751,6 +751,8 @@ static void iris_hfi_gen1_handle_response(struct iris_core *core, void *response
+ 			shdr = (struct hfi_msg_session_hdr_pkt *)hdr;
+ 			if (shdr->error_type != HFI_ERR_NONE)
+ 				iris_inst_change_state(inst, IRIS_INST_ERROR);
++			else if (pkt_info->pkt == HFI_MSG_SYS_SESSION_END)
++				inst->session_lost = false;
+ 
+ 			if (pkt_info->pkt == HFI_MSG_SESSION_FLUSH) {
+ 				if (!(--inst->flush_responses_pending))
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+index 8c2644c7f6e8..7fe70ef57516 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+@@ -313,6 +313,7 @@ static void iris_hfi_gen2_handle_session_close(struct iris_inst *inst,
+ 		return;
+ 	}
+ 
++	inst->session_lost = false;
+ 	complete(&inst->completion);
+ }
+ 
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index 891a5b07303f..dc92b0f56a52 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -87,6 +87,7 @@ struct iris_saved_format {
+  * @sequence_known: the firmware has reported the stream's format since the session was started
+  * @prev_format: the format before the last source change in the middle of a stream
+  * @session_used: the firmware session has been started before
++ * @session_lost: the session was closed and the firmware has not confirmed its end
+  * @session_stale: the firmware session knows a format that the client has not taken over
+  * @last_buf_ns: start time of received input buffer for current one second FPS window
+  * @frame_counter: input buffer counter for current one second FPS window
+@@ -137,6 +138,7 @@ struct iris_inst {
+ 	bool				last_buffer_dequeued;
+ 	bool				sequence_known;
+ 	bool				session_used;
++	bool				session_lost;
+ 	bool				session_stale;
+ 	struct iris_saved_format	prev_format;
+ 	u64				last_buf_ns;
+diff --git a/drivers/media/platform/qcom/iris/iris_non_pixel.c b/drivers/media/platform/qcom/iris/iris_non_pixel.c
+new file mode 100644
+index 000000000000..eee4e9a05cfc
+--- /dev/null
++++ b/drivers/media/platform/qcom/iris/iris_non_pixel.c
+@@ -0,0 +1,224 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The encoder's ARP buffer. The video hardware accesses it through the secure
++ * non-pixel stream, as CP_NON_PIXEL, in non-secure sessions too. It therefore
++ * needs a DMA device (a child node with that stream) and an owner of its own.
++ *
++ * An access of the hardware to pages of another owner resets the SoC. So pages
++ * are taken back only when the session has ended or the core has been taken
++ * down, and pages that cannot be taken back are never freed.
++ */
++
++#include <linux/dma-mapping.h>
++#include <linux/firmware/qcom/qcom_scm.h>
++#include <linux/list.h>
++#include <linux/of.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++
++#include "iris_buffer.h"
++#include "iris_core.h"
++#include "iris_non_pixel.h"
++
++/* The range the firmware is told to protect as non-pixel (cp_nonpixel_*) */
++#define NON_PIXEL_IOVA_START	0x01000000
++#define NON_PIXEL_IOVA_END	0x25800000
++
++struct iris_non_pixel_buffer {
++	struct list_head list;
++	struct sg_table *sgt;
++	size_t size;
++};
++
++bool iris_non_pixel_needed(struct iris_core *core)
++{
++	return of_device_is_compatible(core->dev->of_node, "qcom,sm8350-iris");
++}
++
++static bool iris_non_pixel_ready(struct iris_core *core)
++{
++	bool ready;
++
++	if (!core->non_pixel_pdev)
++		return false;
++
++	device_lock(&core->non_pixel_pdev->dev);
++	ready = device_is_bound(&core->non_pixel_pdev->dev);
++	device_unlock(&core->non_pixel_pdev->dev);
++
++	return ready;
++}
++
++static int iris_non_pixel_reclaim(struct sg_table *sgt, unsigned int nents)
++{
++	static const struct qcom_scm_vmperm perm = {
++		QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RWX,
++	};
++	struct scatterlist *sg;
++	unsigned int i;
++	int ret, err = 0;
++
++	for_each_sg(sgt->sgl, sg, nents, i) {
++		u64 owner = BIT_ULL(QCOM_SCM_VMID_CP_NON_PIXEL);
++
++		ret = qcom_scm_assign_mem(sg_phys(sg), sg->length, &owner, &perm, 1);
++		if (ret)
++			err = ret;
++	}
++
++	return err;
++}
++
++int iris_non_pixel_alloc(struct iris_core *core, struct iris_buffer *buffer)
++{
++	static const struct qcom_scm_vmperm perm = {
++		QCOM_SCM_VMID_CP_NON_PIXEL, QCOM_SCM_PERM_RW,
++	};
++	size_t size = PAGE_ALIGN(buffer->buffer_size);
++	struct iris_non_pixel_buffer *np;
++	struct scatterlist *sg;
++	struct device *dev;
++	unsigned int i;
++	dma_addr_t iova;
++	int ret;
++
++	if (!iris_non_pixel_ready(core)) {
++		dev_err(core->dev, "no non-pixel device: the encoder cannot run\n");
++		return -ENODEV;
++	}
++	dev = &core->non_pixel_pdev->dev;
++
++	np = kzalloc_obj(*np);
++	if (!np)
++		return -ENOMEM;
++
++	np->size = size;
++	np->sgt = dma_alloc_noncontiguous(dev, size, DMA_BIDIRECTIONAL,
++					  GFP_KERNEL | __GFP_ZERO, 0);
++	if (!np->sgt) {
++		kfree(np);
++		return -ENOMEM;
++	}
++
++	iova = sg_dma_address(np->sgt->sgl);
++	if (iova < NON_PIXEL_IOVA_START || iova + size > NON_PIXEL_IOVA_END) {
++		dma_free_noncontiguous(dev, size, np->sgt, DMA_BIDIRECTIONAL);
++		kfree(np);
++		return -ERANGE;
++	}
++
++	for_each_sgtable_sg(np->sgt, sg, i) {
++		u64 owner = BIT_ULL(QCOM_SCM_VMID_HLOS);
++
++		ret = qcom_scm_assign_mem(sg_phys(sg), sg->length, &owner, &perm, 1);
++		if (ret) {
++			dev_err(dev, "failed to assign the ARP buffer: %d\n", ret);
++			/* Who owns extent i now is not known: keep all pages */
++			iris_non_pixel_reclaim(np->sgt, i);
++			kfree(np);
++			return ret;
++		}
++	}
++
++	buffer->non_pixel = np;
++	buffer->device_addr = iova;
++
++	return 0;
++}
++
++static void iris_non_pixel_release(struct iris_core *core, struct iris_non_pixel_buffer *np)
++{
++	struct device *dev = &core->non_pixel_pdev->dev;
++	int ret;
++
++	ret = iris_non_pixel_reclaim(np->sgt, np->sgt->orig_nents);
++	if (ret)
++		dev_err(dev, "failed to take the ARP buffer back, leaking it: %d\n", ret);
++	else
++		dma_free_noncontiguous(dev, np->size, np->sgt, DMA_BIDIRECTIONAL);
++
++	kfree(np);
++}
++
++/*
++ * @in_use: the firmware did not confirm the end of the session. The hardware
++ * may then still write to the buffer: keep it until the core is taken down,
++ * which is at the recovery from a crash or when the driver is removed. A runtime
++ * suspend is not enough: the firmware goes on with its sessions after it.
++ */
++void iris_non_pixel_free(struct iris_core *core, struct iris_buffer *buffer, bool in_use)
++{
++	struct iris_non_pixel_buffer *np = buffer->non_pixel;
++
++	buffer->non_pixel = NULL;
++
++	mutex_lock(&core->lock);
++	if (core->state == IRIS_CORE_ERROR || (in_use && core->state != IRIS_CORE_DEINIT)) {
++		list_add_tail(&np->list, &core->non_pixel_deferred);
++		np = NULL;
++	}
++	mutex_unlock(&core->lock);
++
++	if (np)
++		iris_non_pixel_release(core, np);
++}
++
++/* With core->lock held and the core taken down */
++void iris_non_pixel_free_deferred(struct iris_core *core)
++{
++	struct iris_non_pixel_buffer *np, *next;
++
++	list_for_each_entry_safe(np, next, &core->non_pixel_deferred, list) {
++		list_del(&np->list);
++		iris_non_pixel_release(core, np);
++	}
++}
++
++/*
++ * Without the device the decoder works as before, and the encoder refuses to
++ * start (iris_non_pixel_alloc()).
++ */
++void iris_non_pixel_init(struct iris_core *core)
++{
++	struct device_node *np;
++
++	INIT_LIST_HEAD(&core->non_pixel_deferred);
++
++	if (!iris_non_pixel_needed(core))
++		return;
++
++	np = of_get_compatible_child(core->dev->of_node, "qcom,sm8350-iris-non-pixel");
++	if (np)
++		core->non_pixel_pdev = of_platform_device_create(np, NULL, core->dev);
++	of_node_put(np);
++
++	if (!core->non_pixel_pdev)
++		dev_warn(core->dev, "no non-pixel device: the encoder cannot run\n");
++}
++
++void iris_non_pixel_deinit(struct iris_core *core)
++{
++	if (core->non_pixel_pdev)
++		of_platform_device_destroy(&core->non_pixel_pdev->dev, NULL);
++	core->non_pixel_pdev = NULL;
++}
++
++static int iris_non_pixel_probe(struct platform_device *pdev)
++{
++	return dma_set_mask_and_coherent(&pdev->dev, NON_PIXEL_IOVA_END - 1);
++}
++
++static const struct of_device_id iris_non_pixel_dt_match[] = {
++	{ .compatible = "qcom,sm8350-iris-non-pixel" },
++	{ }
++};
++
++struct platform_driver iris_non_pixel_driver = {
++	.probe = iris_non_pixel_probe,
++	.driver = {
++		.name = "qcom-iris-non-pixel",
++		.of_match_table = iris_non_pixel_dt_match,
++		.probe_type = PROBE_FORCE_SYNCHRONOUS,
++		.suppress_bind_attrs = true,
++	},
++};
+diff --git a/drivers/media/platform/qcom/iris/iris_non_pixel.h b/drivers/media/platform/qcom/iris/iris_non_pixel.h
+new file mode 100644
+index 000000000000..047758353c0b
+--- /dev/null
++++ b/drivers/media/platform/qcom/iris/iris_non_pixel.h
+@@ -0,0 +1,21 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#ifndef __IRIS_NON_PIXEL_H__
++#define __IRIS_NON_PIXEL_H__
++
++#include <linux/types.h>
++
++struct iris_buffer;
++struct iris_core;
++struct platform_driver;
++
++extern struct platform_driver iris_non_pixel_driver;
++
++bool iris_non_pixel_needed(struct iris_core *core);
++void iris_non_pixel_init(struct iris_core *core);
++void iris_non_pixel_deinit(struct iris_core *core);
++int iris_non_pixel_alloc(struct iris_core *core, struct iris_buffer *buffer);
++void iris_non_pixel_free(struct iris_core *core, struct iris_buffer *buffer, bool in_use);
++void iris_non_pixel_free_deferred(struct iris_core *core);
++
++#endif
+diff --git a/drivers/media/platform/qcom/iris/iris_probe.c b/drivers/media/platform/qcom/iris/iris_probe.c
+index 702afde72ed7..2db4251c90dd 100644
+--- a/drivers/media/platform/qcom/iris/iris_probe.c
++++ b/drivers/media/platform/qcom/iris/iris_probe.c
+@@ -15,6 +15,7 @@
+ 
+ #include "iris_core.h"
+ #include "iris_ctrls.h"
++#include "iris_non_pixel.h"
+ #include "iris_vidc.h"
+ 
+ static int iris_init_icc(struct iris_core *core)
+@@ -261,6 +262,8 @@ static void iris_remove(struct platform_device *pdev)
+ 
+ 	v4l2_device_unregister(&core->v4l2_dev);
+ 
++	iris_non_pixel_deinit(core);
++
+ 	iris_unreserve_iova_region(core->dev, core->iova_state);
+ 
+ 	mutex_destroy(&core->lock);
+@@ -330,9 +333,11 @@ static int iris_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	iris_non_pixel_init(core);
++
+ 	ret = v4l2_device_register(dev, &core->v4l2_dev);
+ 	if (ret)
+-		goto err_unresv_iova_region;
++		goto err_non_pixel_deinit;
+ 
+ 	ret = iris_register_video_device(core, DECODER);
+ 	if (ret)
+@@ -367,7 +372,8 @@ static int iris_probe(struct platform_device *pdev)
+ 	video_unregister_device(core->vdev_dec);
+ err_v4l2_unreg:
+ 	v4l2_device_unregister(&core->v4l2_dev);
+-err_unresv_iova_region:
++err_non_pixel_deinit:
++	iris_non_pixel_deinit(core);
+ 	iris_unreserve_iova_region(dev, core->iova_state);
+ 
+ 	return ret;
+@@ -482,9 +488,27 @@ static struct platform_driver qcom_iris_driver = {
+ 		.name = "qcom-iris",
+ 		.of_match_table = iris_dt_match,
+ 		.pm = &iris_pm_ops,
++		.suppress_bind_attrs = true,
+ 	},
+ };
+ 
+-module_platform_driver(qcom_iris_driver);
++/* The child's driver first: iris_probe() needs it bound */
++static struct platform_driver * const iris_drivers[] = {
++	&iris_non_pixel_driver,
++	&qcom_iris_driver,
++};
++
++static int __init iris_init(void)
++{
++	return platform_register_drivers(iris_drivers, ARRAY_SIZE(iris_drivers));
++}
++module_init(iris_init);
++
++static void __exit iris_exit(void)
++{
++	platform_unregister_drivers(iris_drivers, ARRAY_SIZE(iris_drivers));
++}
++module_exit(iris_exit);
++
+ MODULE_DESCRIPTION("Qualcomm iris video driver");
+ MODULE_LICENSE("GPL");
+diff --git a/drivers/media/platform/qcom/iris/iris_vidc.c b/drivers/media/platform/qcom/iris/iris_vidc.c
+index f1d7f186002d..2e07bd8ea96a 100644
+--- a/drivers/media/platform/qcom/iris/iris_vidc.c
++++ b/drivers/media/platform/qcom/iris/iris_vidc.c
+@@ -236,6 +236,13 @@ static void iris_session_close(struct iris_inst *inst)
+ 
+ 	reinit_completion(&inst->completion);
+ 
++	/*
++	 * Only the firmware can say that the hardware is done with the buffers:
++	 * the response handler clears this when the session has really ended.
++	 * An error, or a late answer to another command, ends the wait too.
++	 */
++	inst->session_lost = true;
++
+ 	ret = hfi_ops->session_close(inst);
+ 	if (ret)
+ 		wait_for_response = false;

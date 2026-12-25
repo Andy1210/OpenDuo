@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 207 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 211 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -507,6 +507,79 @@ What is left, and why:
 | 0205 | 1 | media: iris | gen1: do not flush twice at a source change or a drain's end | series | after 0194, 0200: the firmware crashed on a second flush once the driver had flushed the output itself (a pending change of size, the end of a drain), and on an output flush alone in an unfinished drain. The session is unloaded (after the answer to the driver's own flush), or both sides are flushed |
 | 0206 | 1 | media: iris | gen1: accept a picture without a buffer during a flush | first | with all capture buffers at the client, a flush made the firmware report its waiting picture in a buffer it does not own: "error in ftb done", the session lost. It ended nearly every run of 40 VP9 seeks in GStreamer; also with `0185`-`0197` alone |
 | 0207 | 1 | media: iris | gen1: open a new session after a source change was dropped | first | a session unloaded with a source change still open was used again: VP9 then crashed the firmware now and then at the next flush (vpx_decoder.c:5655), H.264 and HEVC waited for ever at a change of size when CAPTURE was started first. Older than `0198`: also with `0185`-`0197` + 0206 |
+| 0208 | 1 | dt-bindings: media | qcom,sm8250-venus: Add the non-pixel stream of SM8350 | first | a child node `non-pixel` for the codec's secure non-pixel stream (0x2104): a context bank and an owner of its own, so not one more entry of `iommus` |
+| 0209 | 1 | iommu/arm-smmu-qcom | Support the non-pixel context of the SM8350 codec | first | that context's page tables are shared with CP_NON_PIXEL, read only; and a stream entry whose valid bit the firmware dropped at the first write is offered again once its S2CR names a context bank. The second part runs for every stream of the Qualcomm SMMUs other than the GPU's |
+| 0210 | 1 | media: iris | Put the encoder's ARP buffer in the non-pixel context | first | the encoder's reset: the hardware accesses this buffer as CP_NON_PIXEL. Pages are lent to it until the firmware has confirmed the end of the session; if it has crashed, or its answer to SESSION_END is an error or missing, until the core is taken down (the recovery from a crash, or the driver's removal; a runtime suspend does not count: 200 KB per such session until then). Without 0211 the encoder refuses to start. The driver can no longer be unbound through sysfs |
+| 0211 | 1 | arm64: dts: qcom | sm8350: Add the codec's non-pixel stream | first | the node of 0208 |
+| 0212 | 1 | media: iris | do not call a crashed core uninitialised | first | an `open()` in the 10 ms between a firmware crash and its recovery set the state to DEINIT with the core powered: the recovery then started it on top of the old one (queues, power and interrupt taken twice), and since 0210 the encoder's pages could go back while the hardware still wrote to them. Older than this series. A firmware that does not start is taken down at once; one answer of the firmware wakes every waiter. For the decoder too |
+| 0213 | 1 | media: iris | gen1: give the encoder the selected picture size | first | a 1920x1080 stream said 1920x1088, with GStreamer too: the selected crop goes to the firmware, as venus sends it, for input and output or for neither (the input alone is an upscale and crashes the firmware). A client that selects none (FFmpeg) still gets 1088 lines |
+
+The first version of `0208`-`0211`, without `0212` and `0213`, on a Surface
+Duo 2 (2026-12-25, `7.3.4-duo2-g9f25e1342`, booted
+once, not promoted; `scripts/duo2-encoder-test`): 300 frames each of H.264 at
+320x240, 720p, 1080p (three times) and 2160p, and of HEVC at 720p, 1080p and
+2160p, every stream decoded in software and its frames counted; 60 pictures of
+1080p in each codec decoded, 6 of them compared with the source (luma
+samples); GStreamer's `v4l2h264enc` and
+`v4l2h265enc`; two encoders at once; encoder and decoder at once; five clients
+killed while encoding; the driver unloaded and loaded three times; three
+suspends, one during an encode; 9,000 frames of 1080p30 in five minutes (32 to
+35 C); then the decoder check. No reset and no kernel message. Without them the
+first frame reset the phone (2 of 2 runs).
+
+Random seeks of the decoder straight on the driver (VP9, H.264, HEVC, every
+picture compared) on that kernel: 10 runs passed. 6 of 6 runs with
+`duo2-video-test`'s own clips failed: a jump showed a picture from another time.
+The kernel before `0208` fails the same way with those clips (3 of 3 runs, the
+first failure the same for the same seed), so these patches did not cause it;
+why was not looked into.
+
+With `0212`, the changed `0209`-`0211` and a first `0213` (2026-12-25,
+`7.3.4-duo2-g4fa8622e8`, booted twice, not promoted) the encoder's first frame at
+320x240 crashed the firmware (Err_Fatal in `venus_venc_hal.c`); the phone was not
+reset. The driver told it to scale 320x240 up to 384x256: that `0213` sent the
+selected size as the input also where the output stays aligned. On one boot, with
+only the module changed: without `0213` the case works; with the first `0213`
+it crashed in all 4 tries, and worked with the size selected (320x240 on both
+sides); with the `0213` here, which sends the selected size on both sides or on
+neither, it works.
+
+Those 4 crashes happened in an encode, three of them with a loop of `open()` on the
+decoder beside it, 400 of which failed between a crash and its recovery. Each
+time the core came back by itself; after the last one decoding was equal to
+software, encoding worked, and at rest all clocks and power domains were off. No reset, nothing
+leaked, no kernel warning.
+
+The module with the `0213` here, on that kernel, passed `duo2-encoder-test`'s
+`small h1080 hevc uhd crop gst two kill midsleep reload opens decoder`: streams of
+320x240, 720p and 1080p (H.264, HEVC) and GStreamer's say the selected size, 3 of
+30 pictures of each compared with the source.
+
+The final kernel, `7.3.4-duo2-g659843c8d`, passed the whole short list
+(`duo2-encoder-test short`: `small h1080 hevc uhd crop gst two kill midsleep
+reload vp9seek opens decoder`) on one phone (2026-12-25, booted once, not
+promoted): all 13 steps, no reset, no oops and no kernel warning. The kernel
+logged one "error in ftb done", and `vp9seek` passes as a step also when seeks
+fail: 1 of its 3 runs ended without a player error.
+
+The state logic of `0212` also ran on a PC: the driver's own `iris_core.c` against
+a model of power, queues, interrupt and firmware (without runtime PM), with
+crashes and `open()`s at random times: none of the old errors in 3,600 crashes.
+
+GStreamer, runs of 40 exact VP9 seeks in a paused 1080p clip (`vp9seek`): 5 of 12
+ended with an error on that kernel and 7 of 12 on the one before `0208`, mostly
+with "error in ftb done": the refused packets below, far more often than in the
+runs there, and not from these patches.
+
+Not tried: a firmware crash that hits in the middle of a long encode (the 4 came at
+the first frame) or during a system suspend, a camera as the source, long runs with
+the final version (the five minute run was made with the first version only), other
+SoCs (0209's second part runs on them too), and a hibernation, a crash dump or a kexec while pages are lent: Linux
+cannot read those pages.
+
+Known: when OUTPUT is set again after a selection (320x240, 1366x768), the driver
+refuses the CAPTURE buffers with -EINVAL: it changes the format there without its
+buffer size. The same without `0213`.
 
 `0198`-`0207` on a Surface Duo 2 (2026-12-25, program and clips not in the
 repository): random jumps straight on the driver, every picture and its time
@@ -515,8 +588,8 @@ only CAPTURE stopped, or both and either started first; jumps during and after
 a drain; jumps right at a change of size with both queues stopped (720p, 1080p,
 2160p, all three codecs). Then GStreamer (all three codecs) and mpv (H.264,
 HEVC), ten suspends during a playback, loading and unloading the driver. The
-**encoder resets the phone**, as it did before this series, so what `0195`-`0197`,
-`0202` and `0203` change for it is untested; only root can open it.
+encoder still reset the phone then (`0208`-`0211` cure that), so what
+`0195`-`0197`, `0202` and `0203` change for it was not tested there.
 
 The firmware crash at a VP9 seek (GStreamer, 1080p, runs of 40 seeks):
 
@@ -534,8 +607,8 @@ a new session after a dropped source change (0207) did.
 
 Known and left alone:
 
-- **VP9: now and then the firmware refuses a good packet as an "unsupported
-  stream"** and the session ends with an error, without a crash; the log has no
+- **VP9: the firmware sometimes refuses a good packet as an "unsupported
+  stream"** (how often in runs of 40 seeks: the stress test above) and the session ends with an error, without a crash; the log has no
   line about it, or "error in ftb done": 6 of 45 runs of 30 jumps at changes of
   size. Most likely also behind the 2 errors in the 68 runs above and 1 of 51
   runs of 40 jumps straight on the driver, where the report was not logged; the
@@ -552,7 +625,7 @@ Known and left alone:
 - **OUTPUT alone stopped while a change of size is pending**: 6 of 12 runs
   failed (a last picture of the dropped change still reaches the client). No
   player tried does it.
-- With busy CPUs a 2160p VP9 seek in GStreamer now and then ends with an error,
+- With busy CPUs a 2160p VP9 seek in GStreamer can end with an error,
   without one in the kernel's log. Whether GStreamer or a refused packet (above)
   is the cause is not known.
 - 0207 does not renew a session that was unloaded with its *first* report still
@@ -565,7 +638,7 @@ Known and left alone:
 - After a seek onto an open GOP in HEVC (a CRA with leading pictures) GStreamer
   shows the right pictures with the time of the one before; the driver's times
   are right.
-- An `open()` in the 10 ms between a firmware crash and its recovery turns the
-  error state into "not initialised": the recovery then starts the core without
-  having taken the old one down, so its queues and power are taken twice and
-  its interrupt is enabled once too often.
+- A firmware crash in the few milliseconds before a system suspend: the recovery
+  may run while the driver is suspended and then leaves the power on although it
+  calls the core uninitialised (the encoder's pages go back then too). Found by
+  reading, not seen.

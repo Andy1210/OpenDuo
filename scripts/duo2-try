@@ -88,11 +88,12 @@ else
     # The known-good kernel's modules must never be replaced: its release is
     # read from the Image duo2.conf boots (the banner string in the Image).
     GOOD=$(duo2_ssh "sudo grep -a -m1 -o 'Linux version [^ ]*' /boot/efi/duo2/Image" | awk '{print $3}')
-    if [ "$REL" = "$GOOD" ]; then
-        echo "kernel release $REL is the known-good one: rebuild with a new LOCALVERSION (build-kernel.sh does)" >&2
+    # The packaged kernels (maint/duo2-boot) have their own entries and modules.
+    if [ "$REL" = "$GOOD" ] || duo2_ssh "sudo test -d '/boot/efi/openduo/$REL'"; then
+        echo "kernel release $REL is one of the phone's own: rebuild with a new LOCALVERSION (build-kernel.sh does)" >&2
         exit 1
     fi
-    echo "== trying $REL (running: $RUNNING, known-good: $GOOD), DTB $DTB"
+    echo "== trying $REL (running: $RUNNING, duo2.conf's: $GOOD), DTB $DTB"
 
     echo "== modules"
     MR=$R/out/modroot-try

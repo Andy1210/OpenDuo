@@ -1,0 +1,49 @@
+From 8a6bf480e9c5590da737472986e898e3ef6105a3 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 12:30:47 +0100
+Subject: [PATCH] dt-bindings: media: qcom,sm8250-venus: Add the non-pixel
+ stream of SM8350
+
+The video hardware of SM8350 accesses the encoder's ARP buffer through a
+secure stream of its own, in non-secure sessions too. It has its own
+context bank and its own owner (CP_NON_PIXEL), so it cannot be one more
+entry of the codec's iommus. Describe it as a child node.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../bindings/media/qcom,sm8250-venus.yaml     | 22 +++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/media/qcom,sm8250-venus.yaml b/Documentation/devicetree/bindings/media/qcom,sm8250-venus.yaml
+index e1fe6ffc2f87..8dce0e7c1377 100644
+--- a/Documentation/devicetree/bindings/media/qcom,sm8250-venus.yaml
++++ b/Documentation/devicetree/bindings/media/qcom,sm8250-venus.yaml
+@@ -72,6 +72,28 @@ properties:
+       - const: bus
+       - const: core
+ 
++  non-pixel:
++    type: object
++    description:
++      The secure non-pixel stream. The encoder's ARP buffer is accessed
++      through it, in non-secure sessions too.
++
++    properties:
++      compatible:
++        const: qcom,sm8350-iris-non-pixel
++
++      iommus:
++        maxItems: 1
++
++      dma-noncoherent: true
++
++    required:
++      - compatible
++      - iommus
++      - dma-noncoherent
++
++    additionalProperties: false
++
+   video-decoder:
+     type: object
+ 

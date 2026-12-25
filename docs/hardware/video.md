@@ -20,10 +20,18 @@ Gen1 driver.
   H.264 and HEVC at 1080p and 2160p, and for VP9 with GStreamer.
 - The core suspends (runtime PM) about 1.5 s after decoding stops, with all
   clocks, power domains and bandwidth votes released.
-- **The encoder resets the phone** (seen in 2026-11 and again on 2026-12-25 with
-  patches `0185`-`0207`: `v4l2h264enc`, 1080p, as root, within a minute, nothing
-  in the kernel log). Its node therefore
-  stays `root:root 0600` (`72-duo2-video.rules`): browsers
+- **The encoder** (H.264 and HEVC) works up to 2160p with kernel patches
+  `0208`-`0213`: the final kernel passed the whole short list of
+  `scripts/duo2-encoder-test` on one phone (SERIES.md). Not tested: a firmware
+  crash in mid-stream or during system suspend, a camera as the source, long
+  runs with the final version, other SoCs. A draft of `0213` crashed the video
+  firmware at the first frame; the phone was not reset, and the video core
+  recovered by itself. On a kernel without them the first
+  frame resets the phone: the video hardware reaches one of its buffers only
+  through a secure stream the driver did not know. With `0213` a 1080p stream
+  says 1080 lines instead of 1088, for a client that selects the picture size
+  (GStreamer does, FFmpeg does not). Nothing installed uses the encoder.
+  Its node stays `root:root 0600` (`72-duo2-video.rules`): browsers
   and players run as the GUI user, which must not open it. Browsers probe
   every `/dev/video*`, so never run one as root, and do not use
   `v4l2-ctl --list-devices` (it opens every node): read
@@ -44,10 +52,12 @@ crashed the video firmware.
   drain and at a change of size; H.264 and HEVC for a program that restarts the
   bitstream queue first; and deadlocks between the interrupt thread and suspend.
   The firmware crash at VP9 seeks in GStreamer (5 of 8 runs of 40 seeks with the
-  kernel before) did not come back in 68 runs. What still fails: rarely (2 of
-  those 68 runs) the player ends with an error, most likely because the firmware
-  refuses a good VP9 packet; and GStreamer fails at a seek right to a change of size. SERIES.md
-  lists what was tried on the phone.
+  kernel before) did not come back in 68 runs. What still fails: the player can
+  end with an error. In our later stress test (runs of 40 exact seeks in a paused
+  1080p clip) 5 of 12 runs ended in a player error, 7 of 12 on the previous
+  kernel, mostly with "error in ftb done" (most likely the firmware refuses a
+  good VP9 packet). GStreamer also fails at a seek right to a change of size.
+  SERIES.md lists what was tried on the phone.
 - `0197` asks for more memory bandwidth while the core runs. A 1080p30 H.264
   playback on battery with dark panels drew no more with it (892 and 923 mW)
   than without it (939 and 954 mW). 2160p was not measured.
