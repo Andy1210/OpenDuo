@@ -7,7 +7,9 @@
 A read request (512, {1: name}) to the "registry" sensor answers with event
 514: {1: name, 2: data}; data's items are field 3: {1: name, 2: version,
 10: subgroup, 11: str, 12: float, 13: int}. An absent group answers with no
-items. Uses duo-posed's SSC client (/usr/local/lib/duo-posed).
+items. The DSP does not end the name it was sent: without a NUL of our own,
+bytes of an earlier, longer request stay behind it, and it answers "no items"
+for a group of that wrong name. Uses duo-posed's SSC client (/usr/local/lib/duo-posed).
 """
 
 import os
@@ -44,13 +46,15 @@ def main():
     cli = ssc.SscClient(timeout=5)
     reg = cli.sensors("registry")[0]
     for group in sys.argv[1:]:
-        cli.request(reg.suid, READ_REQ, ssc.pb_bytes(1, group.encode()))
+        cli.request(reg.suid, READ_REQ, ssc.pb_bytes(1, group.encode() + b"\0"))
         t0, got = time.monotonic(), False
         while time.monotonic() - t0 < 4 and not got:
             for suid, mid, _ts, payload in cli.events(0.5):
                 if suid == reg.suid and mid == READ_EVENT:
-                    print(group + ":")
                     d = ssc.pb_decode(payload)
+                    if ssc.pb_str(d, 1).rstrip("\0") != group:
+                        continue  # not the answer to this request
+                    print(group + ":")
                     if 2 in d:
                         dump(ssc.pb_msgs(d, 2)[0])
                     got = True

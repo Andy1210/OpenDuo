@@ -50,6 +50,7 @@ cd <component> && python3 -m unittest discover -s tests
 #   components: android battery devmode homecrypt hotspot maint power scripts
 #               telephony shell/duo-settings shell/duo-shell shell/duo-screencast
 cd sensors/duo-posed && python3 -m unittest discover -p 'test_*.py'        # also sensors/duo-brightness
+sensors/tests/run.sh                        # the hexagonrpcd patches, with sanitizers
 touch/tests/run.sh                          # C++ host tests + Python tests of the touch tools
 
 # Lint: ruff (format + check), shellcheck, clang-format; LINT_BIN = a venv's bin

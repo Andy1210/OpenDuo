@@ -49,6 +49,7 @@ RUN git clone -q https://github.com/linux-msm/hexagonrpc.git \
     && git -c user.name=duo2 -c user.email=duo2@localhost am -q /patches/hexagonrpc/*.patch \
     && meson setup _b --prefix=/usr/local --buildtype=release -Dhexagonrpcd_verbose=$HEXAGONRPCD_VERBOSE \
     && meson compile -C _b \
+    && meson test -C _b --print-errorlogs \
     && DESTDIR=/staging meson install -q -C _b
 
 # Only what runs on the phone: no headers, static libs, pkg-config, tests, docs.

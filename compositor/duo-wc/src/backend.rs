@@ -483,8 +483,9 @@ impl Tty {
     /// Check that a client's dmabuf is renderable.
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> Result<()> {
         let device = self.device.as_mut().ok_or_else(|| anyhow!("no device opened"))?;
-        // The textures of buffers that are gone are only freed when something is drawn: with every output dark nothing is,
-        // and a client that goes on (Xwayland with a full-screen program: 32 MB a buffer at 4K) filled the memory.
+        // The textures of buffers that are gone are only freed when something is drawn. While nothing is (every output dark,
+        // or a still picture), a client that goes on (Xwayland with a full-screen program: 32 MB a buffer at 4K) filled the
+        // memory.
         if let Err(err) = device.renderer.cleanup_texture_cache() {
             debug!(?err, "no texture clean-up");
         }

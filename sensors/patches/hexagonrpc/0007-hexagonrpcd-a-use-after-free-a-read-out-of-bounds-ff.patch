@@ -1,0 +1,344 @@
+From afa292c2d632904992de4c1d098bca81550a32fc Mon Sep 17 00:00:00 2001
+From: duo2 <duo2@localhost>
+Date: Fri, 25 Dec 2026 09:28:05 +0100
+Subject: [PATCH 7/7] hexagonrpcd: a use after free, a read out of bounds,
+ fflush
+
+Three older bugs a DSP can reach:
+
+- hexagonfs: opening "/", or a path whose ".." lead back to a directory that
+  is open already, gave that directory a second file number; closing one
+  freed it under the other (the root directory: under every later open).
+  Files opened below it kept a pointer to it as well. They are counted now.
+- apps_std fseek read past its table for a whence above 2.
+- apps_std fflush was declared with 8 numbers. It has one, the file; a call
+  with one ended the daemon ("Invalid number of input numbers"), and one
+  with 8 wrote to an output buffer that is not there.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ hexagonrpcd/apps_std.c              |  5 ++-
+ hexagonrpcd/hexagonfs.c             | 68 +++++++++++++----------------
+ hexagonrpcd/hexagonfs.h             |  6 ++-
+ hexagonrpcd/hexagonfs_mapped.c      |  2 +-
+ hexagonrpcd/hexagonfs_virt_dir.c    |  2 +-
+ hexagonrpcd/interfaces/apps_std.def |  2 +-
+ tests/test_apps_std_rw.c            | 42 +++++++++++++++++-
+ tests/test_hexagonfs.c              |  2 +-
+ 8 files changed, 82 insertions(+), 47 deletions(-)
+
+diff --git a/hexagonrpcd/apps_std.c b/hexagonrpcd/apps_std.c
+index f63784f..85829e9 100644
+--- a/hexagonrpcd/apps_std.c
++++ b/hexagonrpcd/apps_std.c
+@@ -61,8 +61,6 @@ static uint32_t apps_std_fflush(void *data,
+ 	printf("ignore fflush(%u)\n", *fd);
+ #endif
+ 
+-	memset(outbufs[0].p, 0, outbufs[0].s);
+-
+ 	return 0;
+ }
+ 
+@@ -140,6 +138,9 @@ static uint32_t apps_std_fseek(void *data,
+ 	int ret;
+ 	int whence;
+ 
++	if (first_in->whence >= sizeof(apps_std_whence_table) / sizeof(apps_std_whence_table[0]))
++		return AEE_EBADPARM;
++
+ 	whence = apps_std_whence_table[first_in->whence];
+ 
+ 	if (rw_is_fd(first_in->fd))
+diff --git a/hexagonrpcd/hexagonfs.c b/hexagonrpcd/hexagonfs.c
+index bd9f353..2124878 100644
+--- a/hexagonrpcd/hexagonfs.c
++++ b/hexagonrpcd/hexagonfs.c
+@@ -62,21 +62,30 @@ static char *copy_segment_and_advance(const char *path,
+ 	return segment;
+ }
+ 
+-static struct hexagonfs_fd *pop_dir(struct hexagonfs_fd *dir,
+-				    struct hexagonfs_fd *root)
++/* Let go of a file; without other holders it is closed, and lets go of its "up". */
++static void put_file_descriptor(struct hexagonfs_fd *fd)
+ {
+ 	struct hexagonfs_fd *up;
+ 
+-	if (dir != root && dir->up != NULL) {
+-		up = dir->up;
++	while (fd != NULL && --fd->refs == 0) {
++		up = fd->up;
++		fd->ops->close(fd->data);
++		free(fd);
+ 
+-		if (!dir->is_assigned) {
+-			dir->ops->close(dir->data);
+-			free(dir);
+-		}
+-	} else {
+-		up = dir;
++		fd = up;
+ 	}
++}
++
++static struct hexagonfs_fd *pop_dir(struct hexagonfs_fd *dir,
++				    struct hexagonfs_fd *root)
++{
++	struct hexagonfs_fd *up = dir->up;
++
++	if (dir == root || up == NULL)
++		return dir;
++
++	up->refs++;
++	put_file_descriptor(dir);
+ 
+ 	return up;
+ }
+@@ -88,7 +97,6 @@ static int allocate_file_number(struct hexagonfs_fd **fds,
+ 
+ 	for (i = 0; i < HEXAGONFS_MAX_FD; i++) {
+ 		if (fds[i] == NULL) {
+-			fd->is_assigned = true;
+ 			fds[i] = fd;
+ 			return i;
+ 		}
+@@ -97,20 +105,6 @@ static int allocate_file_number(struct hexagonfs_fd **fds,
+ 	return -EMFILE;
+ }
+ 
+-static void destroy_file_descriptor(struct hexagonfs_fd *fd)
+-{
+-	struct hexagonfs_fd *curr = fd;
+-	struct hexagonfs_fd *next;
+-
+-	while (curr != NULL && !curr->is_assigned) {
+-		next = curr->up;
+-		curr->ops->close(curr->data);
+-		free(curr);
+-
+-		curr = next;
+-	}
+-}
+-
+ int hexagonfs_open_root(struct hexagonfs_fd **fds, struct hexagonfs_dirent *root)
+ {
+ 	struct hexagonfs_fd *fd;
+@@ -120,23 +114,21 @@ int hexagonfs_open_root(struct hexagonfs_fd **fds, struct hexagonfs_dirent *root
+ 	if (fd == NULL)
+ 		return -ENOMEM;
+ 
+-	fd->is_assigned = false;
++	fd->refs = 1;
+ 	fd->up = NULL;
+ 	fd->ops = root->ops;
+ 
+ 	ret = root->ops->from_dirent(root->u.ptr, true, &fd->data);
+-	if (ret)
+-		goto err;
++	if (ret) {
++		free(fd);
++		return ret;
++	}
+ 
+ 	ret = allocate_file_number(fds, fd);
+ 	if (ret < 0)
+-		goto err;
++		put_file_descriptor(fd);
+ 
+ 	return ret;
+-
+-err:
+-	destroy_file_descriptor(fd);
+-	return ret;
+ }
+ 
+ int hexagonfs_openat(struct hexagonfs_fd **fds, int rootfd, int dirfd, const char *name)
+@@ -156,6 +148,7 @@ int hexagonfs_openat(struct hexagonfs_fd **fds, int rootfd, int dirfd, const cha
+ 	}
+ 
+ 	fd = fds[selected];
++	fd->refs++;
+ 
+ 	while (*curr != '\0' && !ret) {
+ 		segment = copy_segment_and_advance(curr, &expect_dir, &curr);
+@@ -179,14 +172,15 @@ int hexagonfs_openat(struct hexagonfs_fd **fds, int rootfd, int dirfd, const cha
+ 	if (ret)
+ 		goto err;
+ 
++	/* The file number takes over the walk's hold. */
+ 	ret = allocate_file_number(fds, fd);
+-	if (ret)
++	if (ret < 0)
+ 		goto err;
+ 
+ 	return ret;
+ 
+ err:
+-	destroy_file_descriptor(fd);
++	put_file_descriptor(fd);
+ 
+ 	return ret;
+ }
+@@ -202,10 +196,8 @@ int hexagonfs_close(struct hexagonfs_fd **fds, int fileno)
+ 	if (fd == NULL || fd->ops == NULL)
+ 		return -EBADF;
+ 
+-	fd->is_assigned = false;
+-	destroy_file_descriptor(fd);
+-
+ 	fds[fileno] = NULL;
++	put_file_descriptor(fd);
+ 
+ 	return 0;
+ }
+diff --git a/hexagonrpcd/hexagonfs.h b/hexagonrpcd/hexagonfs.h
+index 7682604..992031c 100644
+--- a/hexagonrpcd/hexagonfs.h
++++ b/hexagonrpcd/hexagonfs.h
+@@ -56,7 +56,11 @@ struct hexagonfs_dirent {
+ };
+ 
+ struct hexagonfs_fd {
+-	bool is_assigned;
++	/*
++	 * How many hold this: the file numbers given out for it, the files
++	 * opened below it (their "up") and a walk that is at it.
++	 */
++	unsigned int refs;
+ 	struct hexagonfs_fd *up;
+ 	void *data;
+ 
+diff --git a/hexagonrpcd/hexagonfs_mapped.c b/hexagonrpcd/hexagonfs_mapped.c
+index fd28c8c..f87dbf7 100644
+--- a/hexagonrpcd/hexagonfs_mapped.c
++++ b/hexagonrpcd/hexagonfs_mapped.c
+@@ -110,7 +110,7 @@ static int mapped_openat(struct hexagonfs_fd *dir,
+ 
+ 	ctx->dir = NULL;
+ 
+-	fd->is_assigned = false;
++	fd->refs = 1;
+ 	fd->up = dir;
+ 	fd->ops = &hexagonfs_mapped_ops;
+ 	fd->data = ctx;
+diff --git a/hexagonrpcd/hexagonfs_virt_dir.c b/hexagonrpcd/hexagonfs_virt_dir.c
+index eaba520..18d9f5b 100644
+--- a/hexagonrpcd/hexagonfs_virt_dir.c
++++ b/hexagonrpcd/hexagonfs_virt_dir.c
+@@ -78,7 +78,7 @@ static int virt_dir_openat(struct hexagonfs_fd *dir,
+ 	if (fd == NULL)
+ 		return -ENOMEM;
+ 
+-	fd->is_assigned = false;
++	fd->refs = 1;
+ 	fd->up = dir;
+ 	fd->ops = ent->ops;
+ 
+diff --git a/hexagonrpcd/interfaces/apps_std.def b/hexagonrpcd/interfaces/apps_std.def
+index fde0bf7..73f1887 100644
+--- a/hexagonrpcd/interfaces/apps_std.def
++++ b/hexagonrpcd/interfaces/apps_std.def
+@@ -25,7 +25,7 @@
+ #include <libhexagonrpc/interface.h>
+ 
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(1, apps_std_freopen, 1, 0, 1, 1)
+-HEXAGONRPC_DEFINE_REMOTE_METHOD(2, apps_std_fflush, 8, 0, 0, 0)
++HEXAGONRPC_DEFINE_REMOTE_METHOD(2, apps_std_fflush, 1, 0, 0, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(3, apps_std_fclose, 1, 0, 0, 0)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(4, apps_std_fread, 1, 0, 2, 1)
+ HEXAGONRPC_DEFINE_REMOTE_METHOD(5, apps_std_fwrite, 1, 1, 2, 0)
+diff --git a/tests/test_apps_std_rw.c b/tests/test_apps_std_rw.c
+index 4549023..763d166 100644
+--- a/tests/test_apps_std_rw.c
++++ b/tests/test_apps_std_rw.c
+@@ -99,6 +99,13 @@ static long dsp_close(uint32_t fd)
+ 	return call(3, 1, in, 0, NULL);
+ }
+ 
++static long dsp_flush(uint32_t fd)
++{
++	const struct fastrpc_io_buffer in[] = { BUF(&fd, 4) };
++
++	return call(2, 1, in, 0, NULL);
++}
++
+ static long dsp_write(uint32_t fd, const void *data, uint32_t size)
+ {
+ 	const uint32_t nums[] = { fd, size };
+@@ -378,6 +385,32 @@ static void test_method_numbers(void)
+ 	CHECK(dsp_remove(REG "grp") == 0);
+ }
+ 
++/* Files opened by way of "..", and calls with numbers out of range. */
++static void test_older_bugs(void)
++{
++	static const char *const names[] = {
++		"/", "/..", "/sys/..", "/vendor/etc/..", REG "..", REG "../registry", "..", "../..",
++	};
++	uint32_t fd, held;
++	size_t i;
++
++	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
++		CHECK(dsp_open(names[i], "r", &fd) == 0);
++		CHECK(dsp_open(names[i], "r", &held) == 0);
++		CHECK(dsp_close(fd) == 0);
++		CHECK(dsp_close(held) == 0);
++		CHECK(dsp_close(held) != 0);
++		CHECK(serves(REG "grp", FACTORY));
++	}
++
++	CHECK(dsp_open(REG "grp", "r", &fd) == 0);
++	CHECK(dsp_seek(fd, 0, 3) != 0);
++	CHECK(dsp_seek(fd, 0, 0xffffffffu) != 0);
++	CHECK(dsp_seek(fd, 1, 0) == 0);
++	CHECK(dsp_flush(fd) == 0);
++	CHECK(dsp_close(fd) == 0);
++}
++
+ /* Random names and calls: for a sanitizer, and nothing may get out. */
+ static void test_random(void)
+ {
+@@ -399,7 +432,7 @@ static void test_random(void)
+ 				strcat(name[k], rand() % 2 ? "/" : "");
+ 			}
+ 		}
+-		switch (rand() % 5) {
++		switch (rand() % 6) {
+ 		case 0:
+ 			if (!dsp_open(name[0], rand() % 4 ? "w" : "a", &fd)) {
+ 				dsp_write(fd, "data", 1 + rand() % 4);
+@@ -417,7 +450,11 @@ static void test_random(void)
+ 			dsp_close(RW_FD + rand() % 40);
+ 			break;
+ 		case 4:
+-			dsp_seek(RW_FD + rand() % 32, rand(), rand() % 3);
++			dsp_seek(RW_FD + rand() % 32, rand(), rand() % 5);
++			break;
++		case 5:
++			if (!dsp_open(name[0], "r", &fd))
++				dsp_close(fd);
+ 			break;
+ 		}
+ 	}
+@@ -483,6 +520,7 @@ int main(void)
+ 	test_outside();
+ 	test_limits();
+ 	test_method_numbers();
++	test_older_bugs();
+ 	test_random();
+ 	test_stock_untouched();
+ 
+diff --git a/tests/test_hexagonfs.c b/tests/test_hexagonfs.c
+index ae9ee7a..a40318d 100644
+--- a/tests/test_hexagonfs.c
++++ b/tests/test_hexagonfs.c
+@@ -30,7 +30,7 @@
+ static int test_mapped_seq_read(const char *path)
+ {
+ 	struct hexagonfs_fd file = {
+-		.is_assigned = true,
++		.refs = 1,
+ 		.up = NULL,
+ 		.ops = &hexagonfs_mapped_ops,
+ 	};

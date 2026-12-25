@@ -36,6 +36,9 @@ fi
 install -m 0644 duo-posed.conf /etc/duo-posed.conf.dist
 [ -e /etc/duo-posed.conf ] || install -m 0644 duo-posed.conf /etc/duo-posed.conf
 install -D -m 0644 hexagonrpcd-duo2.conf /etc/systemd/system/hexagonrpcd.service.d/duo2.conf
+# Where a test version of the drop-in kept what the sensor DSP saves; it is in
+# /run now, and nothing reads these copies.
+rm -rf /var/lib/hexagonrpcd-rw
 install -D -m 0644 iio-sensor-proxy-duo2.conf /etc/systemd/system/iio-sensor-proxy.service.d/duo2.conf
 install -D -m 0644 90-duo2-sensors.rules /etc/udev/rules.d/90-duo2-sensors.rules
 install -D -m 0644 50-duo2-sensors.rules /etc/polkit-1/rules.d/50-duo2-sensors.rules

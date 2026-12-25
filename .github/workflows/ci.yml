@@ -39,6 +39,7 @@ jobs:
       py: ${{ steps.c.outputs.py }}
       lint: ${{ steps.c.outputs.lint }}
       touch: ${{ steps.c.outputs.touch }}
+      hexagonrpc: ${{ steps.c.outputs.hexagonrpc }}
       netns: ${{ steps.c.outputs.netns }}
       duowc: ${{ steps.c.outputs.duowc }}
       nibfair: ${{ steps.c.outputs.nibfair }}
@@ -127,6 +128,7 @@ jobs:
               print("py=" + json.dumps(py), file=out)
               print("lint=" + json.dumps(lint), file=out)
               print("touch=" + json.dumps(hit("touch/")), file=out)
+              print("hexagonrpc=" + json.dumps(hit("sensors/patches/hexagonrpc/", "sensors/tests/", "sensors/Dockerfile")), file=out)
               print("netns=" + json.dumps(hit("firewall/", "hotspot/", "android/firewall.nft")), file=out)
               print("duowc=" + json.dumps(hit("compositor/duo-wc/")), file=out)
               print("nibfair=" + json.dumps(hit("apps/nibfair/")), file=out)
@@ -278,6 +280,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: touch/tests/run.sh
+
+  hexagonrpc-tests:
+    needs: changes
+    if: needs.changes.outputs.hexagonrpc == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sensors/tests/run.sh
 
   duo-wc:
     needs: changes
