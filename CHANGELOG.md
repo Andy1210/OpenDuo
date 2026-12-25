@@ -66,10 +66,13 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - An answered call has sound at once. `duo2-callaudio` could miss the answer
   and open the voice path only when the call ended.
 - Seeking in hardware decoded video (VP9, H.264, HEVC, up to 4K) no longer hangs
-  or crashes the video firmware in our tests with GStreamer and mpv. A VP9 seek can still end a
-  GStreamer player with an error: in our stress test (runs of 40 seeks) 5 of
-  12 runs ended in a player error (7 of 12 on the previous kernel), and a seek
-  right where a video changes its size always fails.
+  or crashes the video firmware in our tests with GStreamer and mpv.
+- VP9 video no longer stops with an error now and then, most often after seeking:
+  the video firmware refused good frames. In our stress test (runs of 40 seeks)
+  0 of 40 runs ended in an error, before 18 of 40.
+  A seek right to where a video changes its size still fails in GStreamer.
+- Programs that open and close the video device all the time could crash the
+  kernel while another one started to use it.
 - The video decoder's driver can be unloaded and loaded again (it hung for good
   before), refuses a start it cannot serve yet, and sends the video firmware no
   leftover memory contents.
