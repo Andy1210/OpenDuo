@@ -28,6 +28,14 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   or while the phone cannot tell whether it is closed.
 
 ### Changed
+- Services updated by Settings > Updates now restart right away, as on any
+  Debian system. Phones installed from an image kept a file of the Docker base
+  image (`/usr/sbin/policy-rc.d`) that forbade every start and restart until a
+  reboot. The update replaces that exact file with OpenDuo's own (your own
+  `policy-rc.d` is left alone), which still holds back what would interrupt you:
+  the display's seat service, D-Bus, the modem's services, WiFi, Bluetooth, the
+  sensors, `nftables.service` and Android apps. Those take the new version at the next restart, and
+  Updates asks for it. A service that a new package brings now starts at once.
 - Settings > Pen says how the pen really pairs and connects; pairing by hand
   is offered only where the pen cannot pair by itself.
 - A release image is refused when it holds any phone's Bluetooth pairings or

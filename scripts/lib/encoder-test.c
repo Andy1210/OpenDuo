@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * encoder-test WIDTH HEIGHT FRAMES PACE_MS OUT: feed a moving pattern to the
- * iris encoder (/dev/video1) and write the stream to OUT. PACE_MS 0 = as fast
+ * iris encoder and write the stream to OUT. PACE_MS 0 = as fast
  * as it goes. In the environment: HEVC=1, CROP=1 (select WIDTH x HEIGHT within
  * the aligned frame), REFMT=1 (then set the OUTPUT format once more). Exit 0:
  * every frame came back, and the drain ended.
@@ -68,7 +68,8 @@ int main(int argc, char **argv) {
   void *map[2][NB];
   struct v4l2_plane plane;
   struct v4l2_buffer b;
-  char name[64] = "";
+  char name[64] = "", path[64];
+  int node;
   size_t size, len = 0;
   double start, next;
   FILE *f;
@@ -82,13 +83,23 @@ int main(int argc, char **argv) {
   frames = atoi(argv[3]);
   pace = atoi(argv[4]);
 
-  f = fopen("/sys/class/video4linux/video1/name", "r");
-  if (!f || !fgets(name, sizeof(name), f) ||
-      strncmp(name, "qcom-iris-encoder", 17))
-    return fprintf(stderr, "video1 is not the encoder: %s\n", name), 1;
-  fclose(f);
+  /* the nodes' numbers change from boot to boot */
+  for (node = 0; node < 64; node++) {
+    snprintf(path, sizeof(path), "/sys/class/video4linux/video%d/name", node);
+    f = fopen(path, "r");
+    if (!f)
+      continue;
+    if (!fgets(name, sizeof(name), f))
+      name[0] = 0;
+    fclose(f);
+    if (!strncmp(name, "qcom-iris-encoder", 17))
+      break;
+  }
+  if (node == 64)
+    return fprintf(stderr, "no iris encoder node\n"), 1;
+  snprintf(path, sizeof(path), "/dev/video%d", node);
   f = fopen(argv[5], "wb");
-  fd = open("/dev/video1", O_RDWR | O_NONBLOCK);
+  fd = open(path, O_RDWR | O_NONBLOCK);
   if (!f || fd < 0)
     return perror("open"), 1;
 

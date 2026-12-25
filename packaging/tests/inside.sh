@@ -18,6 +18,13 @@ check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 
 esp_sums() { sha256sum /boot/efi/loader/entries/duo2.conf /boot/efi/loader/entries/rescue.conf /boot/efi/duo2/*; }
 
+DOCKER_POLICY=21a8dca0d6a52cbac52cb7a86178d973616ffb42ea08747e6ff311659ab095e1
+policy_is_ours() { grep -qx '# openduo-policy-rc.d' /usr/sbin/policy-rc.d; }
+policy() { # UNIT ACTION: policy-rc.d's answer on a running system
+    DUO2_RUNDIR=/tmp/run /usr/sbin/policy-rc.d "$1" "$2"
+    echo $?
+}
+
 manifest_checks() { # every package's check list (packages.toml)
     python3 - <<'EOF'
 import tomllib
@@ -101,6 +108,9 @@ stage_install() {
     check "our repository is pinned for the camera rebuilds" "grep -q 'o=OpenDuo' /tmp/policy.txt"
     check "OpenDuo's libfprint is pinned over Debian's" "grep -q 'libfprint-2-2 -> .* with priority 990' /tmp/policy.txt"
     esp_sums >/tmp/esp.sums
+    check "the base has the Docker image's policy-rc.d" \
+        "[ \"\$(sha256sum </usr/sbin/policy-rc.d | cut -d ' ' -f 1)\" = $DOCKER_POLICY ]"
+    cp -a /usr/sbin/policy-rc.d /tmp/policy-rc.docker
     echo "== install openduo-surface-duo2 (stable)"
     if "${APT[@]}" install openduo-surface-duo2 >/tmp/install.log 2>&1; then
         ok "apt-get install openduo-surface-duo2"
@@ -109,6 +119,11 @@ stage_install() {
         tail -40 /tmp/install.log
     fi
     common_checks
+    check "the Docker policy-rc.d is replaced by OpenDuo's" policy_is_ours
+    mkdir -p /tmp/run/systemd/system
+    check "policy-rc.d: a compositor's seat is not restarted" "[ \$(policy seatd.service restart) = 101 ]"
+    check "policy-rc.d: an ordinary service is" "[ \$(policy upower.service restart) = 0 ]"
+    check "policy-rc.d: nothing without systemd" "! /usr/sbin/policy-rc.d upower.service restart"
     REL=$(dpkg-query -W -f '${Depends}' openduo-kernel-surface-duo2 | sed 's/^openduo-kernel-surface-duo2-\([^ ]*\).*/\1/')
     echo "$REL" >/tmp/rel.first
     kernel_entry "$REL"
@@ -138,9 +153,16 @@ stage_upgrade() {
     local before
     before=$(dpkg-query -W -f '${Version}' openduo-maint)
     esp_sums >/tmp/esp.sums
+    # a phone installed from an earlier image: OpenDuo there, the Docker file too
+    cp -a /tmp/policy-rc.docker /usr/sbin/policy-rc.d
     if "${APT[@]}" dist-upgrade >/tmp/upgrade.log 2>&1; then ok "apt-get dist-upgrade"; else bad "apt-get dist-upgrade"; tail -40 /tmp/upgrade.log; fi
     check "openduo-maint upgraded" "dpkg --compare-versions \"\$(dpkg-query -W -f '\${Version}' openduo-maint)\" gt '$before'"
     common_checks
+    check "upgrade: the Docker policy-rc.d is replaced" policy_is_ours
+    printf '#!/bin/sh\n# the administrator\nexit 101\n' >/usr/sbin/policy-rc.d
+    cp /usr/sbin/policy-rc.d /tmp/policy-rc.admin
+    "${APT[@]}" install --reinstall openduo-maint >/tmp/reinstall.log 2>&1 || bad "reinstall openduo-maint"
+    check "an administrator's own policy-rc.d is kept" "cmp -s /usr/sbin/policy-rc.d /tmp/policy-rc.admin"
     check "the new version's file landed" "grep -q 'container-test: the next version' /etc/duo-firewall/firewall.nft"
     check "the owner's hotspot setting kept" "grep -qx 'MAX_CLIENTS=3' /etc/duo2/hotspot.conf"
     check "the owner's duo-wc.conf edit kept" "grep -q '# a local edit' /etc/duo-wc/duo-wc.conf"

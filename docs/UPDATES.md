@@ -66,6 +66,19 @@ below). The state of a typical phone and what is done about each:
 | Waydroid | from repo.waydro.id (pinned) | local patches | re-applied after every dpkg run (`80duo2-waydroid`), checked afterwards |
 | recommended packages | `APT::Install-Recommends "1"` (Debian's default) | an upgrade would pull in new recommends | updates run without recommends |
 
+**Services during an update.** Debian's packages restart their services as they
+are upgraded. `openduo-maint`'s `/usr/sbin/policy-rc.d` (`maint/policy-rc.d`)
+holds back the ones whose restart would interrupt the person holding the phone:
+`dbus`, `systemd-logind`, `seatd` (the compositor's seat), `ModemManager`,
+`rmtfs` (it restarts the modem), `qrtr-ns`, `tqftpserv`, `wpa_supplicant`,
+`bluetooth`, `hexagonrpcd`, `iio-sensor-proxy`, `nftables` and
+`waydroid-container`. A held service that is running marks
+`/run/reboot-required`, so Settings offers the restart. It does not cover
+scripts that call `systemctl` directly (systemd's own, and OpenDuo's packages,
+which restart only what `packaging/packages.toml` lists). Until this file,
+images kept the Docker base image's, which forbade every start and restart; the
+update replaces exactly that file, never an administrator's own.
+
 ## The packages
 
 OpenDuo's own parts are Debian packages built from this repository

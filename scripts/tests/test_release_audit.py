@@ -152,6 +152,13 @@ class Audit(unittest.TestCase):
             {}, "not blessed", esp={"openduo/r/Image": "k", "loader/entries/openduo-r+3.conf": "x"}
         )
 
+    def test_policy_rc(self):
+        with open(os.path.join(HERE, "..", "..", "maint", "policy-rc.d")) as f:
+            own = f.read()
+        r = self.audit(dict(GOOD, **{"usr/sbin/policy-rc.d": own}))
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.bad({"usr/sbin/policy-rc.d": "#!/bin/sh\nexit 101\n"}, "policy-rc.d")
+
     def test_wifi(self):
         conf = "etc/wpa_supplicant/wpa_supplicant-wlan0.conf"
         self.bad(
