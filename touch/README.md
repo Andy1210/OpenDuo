@@ -116,7 +116,8 @@ modified for duo2-os; how it works and the history: docs/hardware/touch.md.
   address, type random, and the pen's AutoBond address comes from it.
   duo2-pend reads it from the HCI monitor channel, with a socket filter that
   lets only LE Set Random Address and Reset through (no traffic, no keys),
-  so its unit starts before bluetoothd (`Type=notify`). The kernel replaces
+  so its unit starts before bluetoothd (`Type=notify`); when the monitor cannot
+  be opened, privacy is not turned on and no address is asked for. The kernel replaces
   an address older than 15 min only when a scan starts, which a pairing's own
   scan would do after the pen was told the old one: so a pairing first makes
   the kernel replace an expired one (a made-up device on its list for a
@@ -158,6 +159,12 @@ modified for duo2-os; how it works and the history: docs/hardware/touch.md.
   and used there) it had to be held to the unlocked screen once, and
   connected 0.1 s later on the old bond, not paired anew. A mouse
   paired with privacy on came back by itself after two reboots.
+  **Waking with the button needs a known posture.** The posture sensor reports
+  on change; every logged start of duo-posed on an open phone (39) got its
+  posture at once. Should it ever stay silent there, the button does not wake
+  the screen until the phone is folded or opened once (the power key does):
+  duo-posed does not take "open" from the hinge angle, as it is not measured
+  that a closed phone's never says so at a start.
   The TK is wiped where duo2-pend holds it in a mutable buffer, as soon as
   the attempt ends; the copies Python makes on the way to the kernel and
   duo2-touchd are not (a best effort). When the mgmt socket fails while an

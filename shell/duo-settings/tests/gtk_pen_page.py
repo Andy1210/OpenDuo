@@ -644,7 +644,7 @@ def main():
     # says what to do instead.
     module = sys.modules[type(page).__module__]
     real_ready, devs = module.pend_ready, list(fake.devs)
-    module.pend_ready = lambda: (True, True)
+    module.pend_ready = lambda: (True, frozenset())
     page.update_bt()
     if page.pair_row.get_visible():
         failures.append("the Pair row shows although the pen pairs by itself")
@@ -658,7 +658,7 @@ def main():
         failures.append("Bluetooth off, no pen paired: %r" % page.paired_row.get_subtitle())
     del fake.powered
     fake.devs[:] = devs
-    module.pend_ready = lambda: (False, False)
+    module.pend_ready = lambda: (False, frozenset())
     page.update_bt()
     if not page.pair_row.get_visible():
         failures.append("no Pair row although the pen cannot pair by itself")

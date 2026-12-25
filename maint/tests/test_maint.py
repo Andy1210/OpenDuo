@@ -1,16 +1,59 @@
 """duo2-update / duo2-snapshot / duo2-backup, the pure parts:
 python3 -m unittest discover -s tests (from maint/)."""
 
+import importlib.machinery
+import importlib.util
 import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from duo2maint import aptplan, debver, system  # noqa: E402
 from duo2maint import backup as bk
 from duo2maint import snapshot as snap
+
+
+def load_update():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "duo2-update")
+    loader = importlib.machinery.SourceFileLoader("duo2_update", path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("duo2_update", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+class Rollback(unittest.TestCase):
+    def rollback(self, changed, apt_exit=0):
+        """What `rollback --yes` says, with `changed` packages to put back."""
+        update, said = load_update(), []
+        with tempfile.TemporaryDirectory() as d:
+            name = "20260101-000000-pre-update"
+            os.mkdir(os.path.join(d, name))
+            open(os.path.join(d, name, "packages.tsv"), "w").close()
+            changes = {"changed": changed, "removed": [], "added": []}
+            packages = {c[0]: (c[1],) for c in changed}
+            with (
+                mock.patch.object(update.snap, "ROOT", d),
+                mock.patch.object(update.snap, "is_name", return_value=True),
+                mock.patch.object(update.snap, "parse_packages", return_value=packages),
+                mock.patch.object(update.snap, "changes", return_value=changes),
+                mock.patch.object(update.system, "dpkg_packages_text", return_value=""),
+                mock.patch.object(update.system, "stream", return_value=apt_exit),
+                mock.patch.object(update.system, "run", return_value=(0, "", "")),
+                mock.patch.object(update, "find_repacked", return_value="/x.deb"),
+                mock.patch.object(update, "LOGDIR", d),
+                mock.patch.object(update, "say", said.append),
+            ):
+                update.cmd_rollback([name, "--yes"])
+        return "\n".join(said)
+
+    def test_says_to_restart(self):
+        pkg = [("openduo-base", "1", "2")]
+        self.assertIn("restart the phone", self.rollback(pkg))
+        self.assertNotIn("restart the phone", self.rollback(pkg, apt_exit=100))
+        self.assertNotIn("restart the phone", self.rollback([]))
 
 
 class Versions(unittest.TestCase):

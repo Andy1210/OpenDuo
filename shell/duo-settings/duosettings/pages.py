@@ -6,7 +6,7 @@ import time
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
-from . import bluetooth, conf, pen, pinpad, region, sim, system, touchcal, wallpaper, wifi
+from . import bluetooth, bterrors, conf, pen, pinpad, region, sim, system, touchcal, wallpaper, wifi
 from .main import (
     Page,
     SliderRow,
@@ -419,12 +419,21 @@ class BluetoothPage(Page):
 
     def pair(self, dev):
         self.toast(_("Pairing with %s...") % dev["alias"])
-        self.bt.pair(
-            dev["path"],
-            lambda err: self.toast(
-                _("Paired with %s") % dev["alias"] if err is None else _("Pairing failed: %s") % err
-            ),
-        )
+        self.bt.pair(dev["path"], self.answered(dev, "pair", _("Paired with %s") % dev["alias"]))
+
+    def answered(self, dev, action, what):
+        """BlueZ's answer to `action`: `what` as a toast, or what went wrong in a dialog
+        (a sentence with its advice does not fit a toast's one line)."""
+
+        def done(err):
+            if err is None:
+                self.toast(what)
+                return
+            text = bterrors.error_text(err, dev["alias"], action, dev["paired"])
+            if text:
+                inform(self.window, bterrors.HEADINGS[action], text)
+
+        return done
 
     def device_menu(self, dev):
         d = Adw.AlertDialog.new(dev["alias"], dev["address"])
@@ -438,16 +447,15 @@ class BluetoothPage(Page):
             d.set_response_appearance("connect", Adw.ResponseAppearance.SUGGESTED)
         d.set_close_response("cancel")
 
-        def done(what):
-            return lambda err: self.toast(err if err else what)
-
         def response(_d, r):
             if r == "connect":
-                self.bt.connect(dev["path"], done(_("Connected")))
+                self.bt.connect(dev["path"], self.answered(dev, "connect", _("Connected")))
             elif r == "disconnect":
-                self.bt.disconnect(dev["path"], done(_("Disconnected")))
+                self.bt.disconnect(dev["path"], self.answered(dev, "disconnect", _("Disconnected")))
             elif r == "forget":
-                self.bt.forget(dev["path"], done(_("Forgot %s") % dev["alias"]))
+                self.bt.forget(
+                    dev["path"], self.answered(dev, "forget", _("Forgot %s") % dev["alias"])
+                )
 
         d.connect("response", response)
         d.present(self.window)
@@ -507,7 +515,9 @@ class BluetoothPage(Page):
         d.present(self.window)
 
     def authorize(self, name, done):
-        ask(self.window, _("Pair with %s?") % name, None, _("Pair"), lambda: done(True))
+        d = ask(self.window, _("Pair with %s?") % name, None, _("Pair"), lambda: done(True))
+        d.connect("response", lambda _d, r: None if r == "ok" else done(False))
+        self.dialog = d
 
     def show_code(self, name, code):
         label = Gtk.Label(label=code)

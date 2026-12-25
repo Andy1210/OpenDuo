@@ -249,18 +249,19 @@ PEND_READY = "/run/duo2-pen/ready"
 
 
 def pend_ready(path=None, proc="/proc"):
-    """duo2-pend's word (its pid, while it runs, then "comes-back" or nothing) ->
+    """duo2-pend's word (its pid, while it runs, then "comes-back" and addresses, or nothing) ->
     (auto, back). auto: a pen near the unlocked screen pairs by itself (the pen key and a
-    kernel that can): no pairing by hand. back: the pen paired so connects when it is
-    picked up (it has the phone's identity key)."""
+    kernel that can): no pairing by hand. back: the addresses of the pens that connect when
+    they are picked up (they have the phone's identity key)."""
     try:
         with open(path or PEND_READY) as f:
             lines = f.read().split()
         pid = int(lines[0])
     except (OSError, ValueError, IndexError):
-        return False, False
+        return False, frozenset()
     auto = pid > 0 and os.path.exists(os.path.join(proc, str(pid)))
-    return auto, auto and "comes-back" in lines[1:]
+    back = lines[2:] if auto and lines[1:2] == ["comes-back"] else ()
+    return auto, frozenset(a.upper() for a in back)
 
 
 def unpaired_text(auto, powered=True):
@@ -275,7 +276,7 @@ def unpaired_text(auto, powered=True):
     return _("Pair the pen to use its top button")
 
 
-def pen_status(pen, auto=False, back=False, powered=True):
+def pen_status(pen, auto=False, back=frozenset(), powered=True):
     """The Pen page's line for a paired pen (bluetooth.Bluez.devices' dict). auto, back:
     pend_ready's. Pure."""
     if pen.get("connected"):
@@ -284,7 +285,7 @@ def pen_status(pen, auto=False, back=False, powered=True):
         return _("Connected")
     if not powered:
         return _("Not connected: Bluetooth is off")
-    if back:
+    if (pen.get("address") or "").upper() in back:
         return _("Not connected: pick the pen up and it connects by itself")
     if auto:
         return _("Not connected: hold it near the unlocked screen or press its top button")

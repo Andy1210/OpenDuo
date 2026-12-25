@@ -481,7 +481,8 @@ back):
   `update_initramfs=no`, no Debian kernel in `/boot`, our rebuilds still ours, no
   new failed unit, what still runs old code).
 - `rollback [SNAPSHOT] [--yes] [--remove-new]`: the packages back to a
-  snapshot's versions from its repacked packages.
+  snapshot's versions from its repacked packages; restart the phone after it
+  (it says so).
 - `status`.
 
 **`duo2-updates`** (Settings > Updates' one door; one JSON line per answer):

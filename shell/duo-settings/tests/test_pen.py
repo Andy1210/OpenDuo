@@ -156,30 +156,35 @@ class Bluetooth(unittest.TestCase):
         self.assertEqual(
             penpage.pen_status({"connected": True, "battery": 9}), "Connected · Battery 9 %"
         )
-        off = {"connected": False}
-        self.assertIn("pick the pen up", penpage.pen_status(off, True, True))
-        self.assertIn("near the unlocked screen", penpage.pen_status(off, True, False))
+        off = {"connected": False, "address": "C0:11:22:33:44:55"}
+        back = {"C0:11:22:33:44:55"}
+        self.assertIn("pick the pen up", penpage.pen_status(off, True, back))
+        self.assertIn("near the unlocked screen", penpage.pen_status(off, True))
+        other = dict(off, address="C0:11:22:33:44:66")  # a second pen, paired by hand
+        self.assertIn("near the unlocked screen", penpage.pen_status(other, True, back))
         self.assertIn("press the top button", penpage.pen_status(off))
-        self.assertIn("Bluetooth is off", penpage.pen_status(off, True, True, powered=False))
+        self.assertIn("Bluetooth is off", penpage.pen_status(off, True, back, powered=False))
 
     def test_pairs_by_itself(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "ready")
-            no = (False, False)
+            no = (False, frozenset())
+            line = "comes-back C0:11:22:33:44:55 c0:11:22:33:44:66\n"
+            both = frozenset(("C0:11:22:33:44:55", "C0:11:22:33:44:66"))
             self.assertEqual(penpage.pend_ready(path), no)
             pid = os.getpid()
             for text, want in (
-                ("%d\n" % pid, (True, False)),
-                ("%d\ncomes-back\n" % pid, (True, True)),
+                ("%d\n" % pid, (True, frozenset())),
+                ("%d\n%s" % (pid, line), (True, both)),
                 ("", no),
                 ("x", no),
-                ("0\ncomes-back\n", no),
+                ("0\n" + line, no),
             ):
                 with open(path, "w") as f:
                     f.write(text)
                 self.assertEqual(penpage.pend_ready(path), want)
             with open(path, "w") as f:
-                f.write("1\ncomes-back\n")
+                f.write("1\n" + line)
             self.assertEqual(penpage.pend_ready(path, proc=d), no)  # duo2-pend is gone
         self.assertIn("near the unlocked screen", penpage.unpaired_text(True))
         self.assertIn("Settings > Bluetooth", penpage.unpaired_text(True))
