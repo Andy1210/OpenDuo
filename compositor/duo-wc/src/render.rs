@@ -550,6 +550,15 @@ pub fn send_frames(state: &DuoWc, output: &Output) -> Vec<smithay::reexports::wa
             |_, _, _| true,
         );
     }
+    // The pointer's own picture: Xwayland sends the next shape only once the
+    // last one was shown, so without this the pointer keeps one shape.
+    if let Some(smithay::input::pointer::CursorImageStatus::Surface(surface)) = &state.pointer.image {
+        if smithay::utils::IsAlive::alive(surface) && state.pointer_output().as_ref() == Some(output) {
+            smithay::desktop::utils::send_frames_surface_tree(surface, output, time, None, |_, _| {
+                Some(output.clone())
+            });
+        }
+    }
     held
 }
 
