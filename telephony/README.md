@@ -322,9 +322,8 @@ duo2-volte restart`; for the same reason neither install.sh nor a package
 upgrade restarts 81voltd (a new build serves from the next boot).
 Instead install-files.sh asks for a restart (`/run/reboot-required`, shown
 by Settings > Updates) while an enabled 81voltd has not run since boot, or
-while it or ModemManager runs a binary an update replaced (dpkg starts or
-restarts no service on OpenDuo: the image keeps the Debian base image's
-`/usr/sbin/policy-rc.d`); an unchanged 81voltd is not replaced, so an update
+while it or ModemManager runs a binary an update replaced (no package may
+restart ModemManager in a running session: `maint/policy-rc.d`); an unchanged 81voltd is not replaced, so an update
 that touches neither asks for nothing. install-files.sh enables 81voltd only
 when it first arrives: `sudo systemctl disable 81voltd` (calls over 2G
 fallback) survives updates.

@@ -45,9 +45,8 @@ if [ -x 81voltd-bin/sbin/81voltd ]; then
 fi
 
 # On a running phone (an update, install.sh) VoLTE and a new ModemManager
-# take effect at the modem's next start, and dpkg starts or restarts no
-# service on OpenDuo (the image keeps the Debian base image's
-# /usr/sbin/policy-rc.d): ask for a restart (Settings > Updates) while an
+# take effect at the modem's next start, and no package may restart
+# ModemManager in a running session (maint/policy-rc.d): ask for a restart (Settings > Updates) while an
 # enabled 81voltd has not run since boot, or while it or ModemManager runs a
 # binary an update has replaced. A disabled or crashing 81voltd asks for
 # nothing.

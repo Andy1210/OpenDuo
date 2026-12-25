@@ -27,6 +27,10 @@ install -m 0644 backup.filter /etc/duo2/backup.filter
 # never a Debian kernel, boot loader installer or firmware package
 install -m 0644 apt/preferences.d/duo2-never /etc/apt/preferences.d/duo2-never
 
+# which services Debian's packages may restart mid-session (in place of the
+# Docker base image's file, which forbade them all)
+sh ./install-policy-rc.sh
+
 # the nightly backup: installed, NOT enabled (the owner sets the target first)
 install -m 0644 systemd/duo2-backup.service systemd/duo2-backup.timer /etc/systemd/system/
 install -d -m 0700 /var/backups/duo2

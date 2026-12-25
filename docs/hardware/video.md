@@ -7,7 +7,8 @@ The SM8350 video core is driven by the mainline `iris` driver
 `vpu20_4v.mbn` (Gen1 HFI; `scripts/collect-firmware.sh` assembles it from
 the phone's own vendor image; it is never committed). It provides
 `/dev/video0` ("Iris Decoder", V4L2 stateful mem2mem: H.264, HEVC and VP9 in,
-NV12 out) and `/dev/video1` ("Iris Encoder"). There is **no AV1** in this
+NV12 out) and `/dev/video1` ("Iris Encoder"); the numbers differ when the
+camera's nodes come first (`/sys/class/video4linux/*/name` tells). There is **no AV1** in this
 decoder, and 10-bit streams (VP9 profile 2, HEVC Main 10) are rejected by the
 Gen1 driver.
 

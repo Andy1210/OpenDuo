@@ -14,6 +14,8 @@ it is not set up the way a published image must be:
   of a pen used with it;
 - no ssh key anywhere, no ssh host key, an empty machine-id (D-Bus's copy
   a link to it), developer mode off and sshd not enabled;
+- no /usr/sbin/policy-rc.d but OpenDuo's own (maint/policy-rc.d): the Docker
+  base image's forbids every service start and restart on the phone;
 - every password locked, the GUI user USER without sudo rights beyond the
   components' own helper rules;
 - the import's first-boot unit enabled, the packages installed, the
@@ -57,6 +59,12 @@ KEY = re.compile(
 WPA_CONF_PATH = "etc/wpa_supplicant/wpa_supplicant-wlan0.conf"
 WPA_CONF = "ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev\nupdate_config=1\n"
 WPA_DROPIN = "etc/systemd/system/wpa_supplicant@.service.d/duo2.conf"
+
+
+def policy_rc():
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "..", "..", "maint", "policy-rc.d")) as f:
+        return f.read()
 
 
 def local_patterns():
@@ -138,6 +146,8 @@ def main(argv):
             bad.append("var/lib/dbus/machine-id holds an id (every phone would share it)")
         if (read("etc/duo2/gui-user") or "").strip() != user:
             bad.append("etc/duo2/gui-user is not %s" % user)
+        if exists("usr/sbin/policy-rc.d") and read("usr/sbin/policy-rc.d") != policy_rc():
+            bad.append("usr/sbin/policy-rc.d is not OpenDuo's (the Docker image's blocks restarts)")
         devmode = read("etc/duo-devmode.conf") or ""
         if not re.search(r"^developer_mode\s*=\s*off\s*$", devmode, re.M):
             bad.append("developer mode is not off (etc/duo-devmode.conf)")

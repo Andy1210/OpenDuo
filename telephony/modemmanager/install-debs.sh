@@ -3,8 +3,8 @@
 # out/modemmanager-debs/) on the running phone: apt installs, of the source's
 # packages, the ones the phone already has (modemmanager, libmm-glib0,
 # gir1.2-modemmanager-1.0: they share one version); then ModemManager restarts
-# on the new binary (dpkg restarts no service on OpenDuo: the image keeps the
-# Debian base image's /usr/sbin/policy-rc.d): duo2-wwan stopped, ModemManager
+# on the new binary (the packages' own scripts may not restart it:
+# /usr/sbin/policy-rc.d, maint/): duo2-wwan stopped, ModemManager
 # restarted, duo2-wwan started again. Mobile data and IMS drop for some
 # seconds; refused, before anything is installed, while a call is in progress.
 #

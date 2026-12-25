@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hardware video ENCODING on the phone (iris, /dev/video1), for a kernel with
+# Hardware video ENCODING on the phone (iris), for a kernel with
 # patches 0208-0213. Without 0208-0211 the first frame resets the phone, so
 # nothing here opens the encoder without the "non-pixel" node.
 #
@@ -56,6 +56,14 @@ end() {
     say "$*"
     exit 1
 }
+# The video nodes' numbers change from boot to boot (the camera has 17 of its own)
+node() { # decoder|encoder
+    local f
+    f=$(grep -lx "qcom-iris-$1" /sys/class/video4linux/video*/name) || end "STOPPED: no iris $1 node"
+    f=${f%/name}
+    echo "/dev/${f##*/}"
+}
+closed() { [ "$(stat -c %U:%a "$(node encoder)")" = root:600 ]; }
 kbad() { dmesg | grep -E "$BAD" | grep -vE "$FINE"; }
 hot() {
     local z m=0 t
@@ -113,8 +121,8 @@ midsleep() { # a suspend in the middle of an encode
 
 [ "$(uname -r)" = "$REL" ] || end "STOPPED: this is kernel $(uname -r), not $REL"
 [ -d $DEV/of_node/non-pixel ] || end "STOPPED: no non-pixel node, the encoder would reset the phone"
-[ "$(stat -c %U:%a /dev/video1)" = root:600 ] || end "STOPPED: /dev/video1 is open to others"
-[ -z "$(fuser /dev/video0 /dev/video1 2>/dev/null)" ] || end "STOPPED: the video core is in use"
+closed || end "STOPPED: the encoder's node is open to others"
+[ -z "$(fuser "$(node decoder)" "$(node encoder)" 2>/dev/null)" ] || end "STOPPED: the video core is in use"
 K0=$(kbad | wc -l)
 guard
 case $STEP in
@@ -193,7 +201,7 @@ reload)
         [ ! -e $DEV:non-pixel ] || end "FAILED: the non-pixel device is still there"
         timeout 30 modprobe qcom_iris || end "FAILED: load"
         sleep 3; udevadm settle; guard
-        [ "$(stat -c %U:%a /dev/video1)" = root:600 ] || end "FAILED: /dev/video1 is open to others"
+        closed || end "FAILED: the encoder's node is open to others"
     done
     enc 1280 720 300 ;;
 suspend)
@@ -252,7 +260,8 @@ PY
     # (SERIES.md). A crash of the firmware is one: guard sees it
     say "$((3 - bad)) of 3 runs of 40 VP9 seeks without an error" ;;
 opens) # open() of the decoder all the time, while encoders start, stop and die
-    (while :; do exec 3<> /dev/video0; exec 3>&-; done) 2> opens.err & o=$!
+    D=$(node decoder)
+    (while :; do exec 3<> "$D"; exec 3>&-; done) 2> opens.err & o=$!
     for i in 1 2 3 4 5 6; do
         ./encoder-test 1280 720 3000 0 /dev/null & p=$!
         sleep 0.$((i + 2)); kill -9 $p; wait $p 2>/dev/null; guard

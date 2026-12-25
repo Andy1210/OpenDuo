@@ -280,7 +280,7 @@ health checks and blessing) and duo2-updates (Settings > Updates), the apt pin
 against Debian kernel and firmware packages."""
 depends = ["python3", "sudo", "rsync", "dpkg-repack", "systemd", "util-linux"]
 check = ["/usr/local/sbin/duo2-update", "/usr/local/sbin/duo2-boot",
-         "/usr/local/sbin/duo2-updates", "/etc/apt/preferences.d/duo2-never",
+         "/usr/local/sbin/duo2-updates", "/etc/apt/preferences.d/duo2-never", "/usr/sbin/policy-rc.d",
          "/etc/sudoers.d/duo2-updates", "/etc/duo2/boot.conf", "enabled:duo2-boot-health.service",
          "enabled:duo2-boot-bless.service", "enabled:duo2-updates-check.timer",
          "enabled:duo2-updates-auto.timer"]
