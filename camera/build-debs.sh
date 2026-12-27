@@ -27,7 +27,7 @@ R=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$R/out/camera-debs
 W=$R/out/camera-debs-build
 JOBS=${JOBS:-12}
-LC_REV=0.7.2-1~duo2.3
+LC_REV=0.7.2-1~duo2.4
 PW_REV=1.4.2-1+duo2.1
 POOL=http://deb.debian.org/debian/pool/main
 
@@ -85,7 +85,8 @@ rm -f "$LS/debian/python3-libcamera.install"
     "Build-depend on EGL and GLES (the software ISP's GPU path; qt6-base-dev brought them)." \
     "Patches from camera/libcamera/patches: AWB statistics without saturated pixels (from 0.8)," \
     "  IMX481 and IMX563 sensor helpers, properties and tuning files, a faster soft AGC," \
-    "  the soft IPA takes the configured mode's sensor information."
+    "  the soft IPA takes the configured mode's sensor information," \
+    "  contrast autofocus in the software ISP."
   cat "$LS/debian/changelog"; } >"$LS/debian/changelog.new"
 mv "$LS/debian/changelog.new" "$LS/debian/changelog"
 
