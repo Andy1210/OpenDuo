@@ -1,7 +1,7 @@
 From 2fa1eb59c02f047054080e56b701c3cf82d9c444 Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 09:18:39 -0500
-Subject: [PATCH 218/218] arm64: dts: qcom: sm8350-microsoft-surface-duo2: Add
+Subject: [PATCH 254/254] arm64: dts: qcom: sm8350-microsoft-surface-duo2: Add
  the NFC controller
 
 The NXP SN1xx sits on QUP SE15 (i2c15) at 0x28: VEN on GPIO 62, the

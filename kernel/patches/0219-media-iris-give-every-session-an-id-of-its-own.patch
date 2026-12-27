@@ -1,0 +1,85 @@
+From 9b92a4d39c9773ce1e2b4dd11610b8d65e9c4276 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 01:42:32 +0100
+Subject: [PATCH 219/243] media: iris: give every session an id of its own
+
+The id of a session is a hash of the address of its instance. The memory of
+a closed instance is most often used again for the next one, which then has
+the same id: an answer of the firmware that comes after the driver has
+stopped waiting for it, an error or the end of the old session, is taken
+for one to the new session.
+
+Count the sessions and take the hash of that number. The multiplication is
+reversible: no id comes twice in 2^32 sessions.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_core.h |  2 ++
+ drivers/media/platform/qcom/iris/iris_vidc.c | 20 +++++++++++++++++++-
+ 2 files changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_core.h b/drivers/media/platform/qcom/iris/iris_core.h
+index d244e61961c5..dd2bf7223262 100644
+--- a/drivers/media/platform/qcom/iris/iris_core.h
++++ b/drivers/media/platform/qcom/iris/iris_core.h
+@@ -73,6 +73,7 @@ struct qcom_ubwc_cfg_data;
+  * @response_packet: a pointer to response packet from fw to driver
+  * @header_id: id of packet header
+  * @packet_id: id of packet
++ * @session_count: number of sessions so far, for their ids (under @lock)
+  * @power: a structure for clock and bw information
+  * @hfi_sys_ops: iris HFI system ops
+  * @core_init_done: structure of signal completion for system response
+@@ -123,6 +124,7 @@ struct iris_core {
+ 	u8					*response_packet;
+ 	u32					header_id;
+ 	u32					packet_id;
++	u32					session_count;
+ 	struct iris_core_power			power;
+ 	const struct iris_hfi_sys_ops		*hfi_sys_ops;
+ 	struct completion			core_init_done;
+diff --git a/drivers/media/platform/qcom/iris/iris_vidc.c b/drivers/media/platform/qcom/iris/iris_vidc.c
+index 43cd5814b1bf..e4c63e9e460a 100644
+--- a/drivers/media/platform/qcom/iris/iris_vidc.c
++++ b/drivers/media/platform/qcom/iris/iris_vidc.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+  */
+ 
++#include <linux/hash.h>
+ #include <linux/interrupt.h>
+ #include <linux/pm_runtime.h>
+ #include <media/v4l2-event.h>
+@@ -41,6 +42,23 @@ static void iris_v4l2_fh_deinit(struct iris_inst *inst, struct file *filp)
+ 	v4l2_fh_exit(&inst->fh);
+ }
+ 
++/*
++ * Never the id of an earlier session: a late answer to a session that is closed
++ * by now would be taken for one to the new session.
++ */
++static u32 iris_new_session_id(struct iris_core *core)
++{
++	u32 id;
++
++	mutex_lock(&core->lock);
++	do {
++		id = hash_32(++core->session_count, 32);
++	} while (!id);
++	mutex_unlock(&core->lock);
++
++	return id;
++}
++
+ static void iris_add_session(struct iris_inst *inst)
+ {
+ 	struct iris_core *core = inst->core;
+@@ -164,7 +182,7 @@ int iris_open(struct file *filp)
+ 
+ 	inst->core = core;
+ 	inst->domain = session_type;
+-	inst->session_id = hash32_ptr(inst);
++	inst->session_id = iris_new_session_id(core);
+ 	inst->state = IRIS_INST_DEINIT;
+ 
+ 	mutex_init(&inst->lock);

@@ -1,7 +1,7 @@
 From de5d6380cdbdb497897f5ed777cf6d244fb5061a Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 09:18:39 -0500
-Subject: [PATCH 217/218] NFC: nxp-nci: Send an optional vendor config after
+Subject: [PATCH 253/254] NFC: nxp-nci: Send an optional vendor config after
  CORE_INIT
 
 Controllers like the NXP SN100 need vendor settings before polling finds

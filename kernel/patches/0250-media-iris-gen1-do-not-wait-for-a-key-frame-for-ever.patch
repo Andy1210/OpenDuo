@@ -1,0 +1,90 @@
+From 14aa77eb3b36f18d2ce609feb325c65afd7329d1 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 27 Dec 2026 14:32:30 +0100
+Subject: [PATCH] media: iris: gen1: do not wait for a key frame for ever
+
+After a drain, or a restart of the capture queue in the middle, the driver
+gives H.264 and HEVC pictures back undecoded up to the next place where a
+decoder can start. A stream need not have one: with an intra refresh only
+the first picture is a key frame, and some streams do not mark their intra
+pictures with a recovery point. The client got no picture any more, until
+it stopped the bitstream queue.
+
+Go on after 300 pictures. The next ones can be wrong, as they were before
+the driver skipped any, and become right with the refresh. Not in VP9,
+where a picture without its references crashes the firmware.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_buffer.c   | 15 ++++++++++++---
+ drivers/media/platform/qcom/iris/iris_instance.h |  2 ++
+ 2 files changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+index 76c64e8c79a2..b9438265c33b 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -594,6 +594,9 @@ int iris_create_internal_buffers(struct iris_inst *inst, u32 plane)
+ 	return 0;
+ }
+ 
++/* More than there usually are between two key frames */
++#define MAX_SKIPPED_PICTURES 300
++
+ /* What a bitstream buffer is to a decoder that has no reference pictures */
+ enum iris_picture {
+ 	IRIS_PICTURE_NONE,	/* parameter sets alone, or nothing */
+@@ -780,7 +783,9 @@ static enum iris_picture iris_nal_picture(struct iris_inst *inst, const u8 *data
+  * The gen1 firmware forgets its reference pictures at the end of a drain and
+  * when both sides are flushed. It decodes the next pictures all the same: they
+  * come out wrong, or it crashes (VP9, which divides by their size). There is no
+- * way to decode them, so skip them up to a picture that needs no other.
++ * way to decode them, so skip them up to a picture that needs no other. An
++ * H.264 or HEVC stream need not have one, with an intra refresh for example: do
++ * not wait for ever there, the pictures become right with time.
+  */
+ void iris_need_key(struct iris_inst *inst)
+ {
+@@ -788,8 +793,10 @@ void iris_need_key(struct iris_inst *inst)
+ 		return;
+ 
+ 	/* Nothing to forget: the client starts where it wants to */
+-	if (!inst->refs_flushed)
++	if (!inst->refs_flushed) {
+ 		inst->key_needed = true;
++		inst->skipped_pictures = 0;
++	}
+ 	inst->refs_flushed = true;
+ }
+ 
+@@ -818,7 +825,9 @@ static bool iris_skip_buffer(struct iris_inst *inst, struct iris_buffer *buf)
+ 		return false;
+ 
+ 	if (inst->key_needed) {
+-		if (picture < IRIS_PICTURE_RECOVERY)
++		if (picture < IRIS_PICTURE_RECOVERY &&
++		    (inst->codec == V4L2_PIX_FMT_VP9 ||
++		     inst->skipped_pictures++ < MAX_SKIPPED_PICTURES))
+ 			return true;
+ 		inst->skip_leading = picture == IRIS_PICTURE_RECOVERY;
+ 	} else if (inst->skip_leading) {
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index 60df99340249..00329c695179 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -91,6 +91,7 @@ struct iris_saved_format {
+  * @drain_held: a drain waits, with the bitstream before it, for the capture queue
+  * @drain_empty: there was no picture between the last start or flush and the drain
+  * @key_needed: the firmware has no reference pictures for the bitstream that follows
++ * @skipped_pictures: how many were given back undecoded since then
+  * @recovery_point: the next H.264 picture is one, by a message in a buffer of its own
+  * @skip_leading: decoding began at a recovery point, or a CRA picture: some behind it need others
+  * @refs_flushed: the firmware was started, flushed or drained, and has had no picture since
+@@ -155,6 +156,7 @@ struct iris_inst {
+ 	bool				drain_held;
+ 	bool				drain_empty;
+ 	bool				key_needed;
++	u32				skipped_pictures;
+ 	bool				recovery_point;
+ 	bool				skip_leading;
+ 	bool				refs_flushed;

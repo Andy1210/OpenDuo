@@ -1,7 +1,7 @@
 From 46013f95b0c64b90e4f01be84326fdb97e2ff84e Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 09:18:39 -0500
-Subject: [PATCH 216/218] NFC: nxp-nci: Do not hold info_lock while
+Subject: [PATCH 252/254] NFC: nxp-nci: Do not hold info_lock while
  unregistering
 
 nxp_nci_remove() held info_lock around nci_unregister_device(), which
