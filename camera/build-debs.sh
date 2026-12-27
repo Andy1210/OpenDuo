@@ -19,7 +19,8 @@
 #   JOBS=n camera/build-debs.sh     # default 12
 #
 # Cross-built in a trixie container (camera/Dockerfile). The sources come from
-# deb.debian.org and are checked against the hashes below. Nothing here is
+# deb.debian.org (from snapshot.debian.org once Debian has moved on to a newer
+# version) and are checked against the hashes below. Nothing here is
 # a vendor file: the packages go into the image (scripts/build-images.sh) and
 # onto a running phone (camera/install-debs.sh).
 set -euo pipefail
@@ -30,6 +31,8 @@ JOBS=${JOBS:-12}
 LC_REV=0.7.2-1~duo2.3
 PW_REV=1.4.2-1+duo2.1
 POOL=http://deb.debian.org/debian/pool/main
+# the pool drops a version when Debian moves on; the archive of that day keeps it
+SNAPSHOT=https://snapshot.debian.org/archive/debian/20260711T022200Z/pool/main
 
 # file, sha256 (from the signed .dsc files of libcamera 0.7.2-1 and pipewire 1.4.2-1)
 SOURCES="libc/libcamera/libcamera_0.7.2.orig.tar.gz e27f5670fe9443eebc8e2f24235cd20b533324ef481a3684d34c78f1c3a12afb
@@ -46,7 +49,7 @@ echo "== sources"
 while read -r path sum; do
     f=$W/src/${path##*/}
     if ! echo "$sum  $f" | sha256sum -c --quiet 2>/dev/null; then
-        curl -sfL -o "$f" "$POOL/$path"
+        curl -sfL -o "$f" "$POOL/$path" || curl -sfL -o "$f" "$SNAPSHOT/$path"
         echo "$sum  $f" | sha256sum -c --quiet || { echo "checksum mismatch: $f" >&2; exit 1; }
     fi
 done <<<"$SOURCES"
