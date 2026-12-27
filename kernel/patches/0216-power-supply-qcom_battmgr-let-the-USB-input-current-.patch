@@ -1,0 +1,82 @@
+From 807166e9b0efeb359b118b80d14389f60464538f Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 15:14:54 -0500
+Subject: [PATCH] power: supply: qcom_battmgr: let the USB input current limit
+ be set
+
+On the SM8350 protocol the charger firmware keeps a USB data port (SDP) at
+its unconfigured input limit until the host side asks for more: the vendor
+kernel requests 500 or 900 mA with USB_INPUT_CURR_LIMIT once the gadget is
+configured. Mainline never sends it, so a phone in use on a computer port
+discharges (Surface Duo 2: 0.4 A in, about -0.4 A at the battery).
+
+Make input_current_limit of the USB supply writable and send it with
+BATTMGR_USB_PROPERTY_SET. With 500 mA requested the Duo 2 draws 0.5 A and
+the battery charges at about +0.37 A in the same state.
+
+Assisted-by: Claude:claude-fable-5-2
+---
+ drivers/power/supply/qcom_battmgr.c | 36 +++++++++++++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+index 80ba6149d..c71db1322 100644
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -1185,6 +1185,39 @@ static const struct power_supply_desc sc8280xp_usb_psy_desc = {
+ 		     BIT(POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID),
+ };
+ 
++/*
++ * The charger firmware keeps a USB data port (SDP) at its unconfigured limit
++ * until the host side asks for more: the vendor kernel's USB driver requests
++ * 500 mA (USB 2) or 900 mA (USB 3) once the gadget is configured. Let user
++ * space (or a USB notifier) do the same through input_current_limit.
++ */
++static int qcom_battmgr_usb_set_property(struct power_supply *psy,
++					 enum power_supply_property psp,
++					 const union power_supply_propval *val)
++{
++	struct qcom_battmgr *battmgr = power_supply_get_drvdata(psy);
++	int ret;
++
++	if (!battmgr->service_up)
++		return -EAGAIN;
++
++	if (psp != POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT || val->intval < 0)
++		return -EINVAL;
++
++	mutex_lock(&battmgr->lock);
++	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
++					    USB_INPUT_CURR_LIMIT, val->intval);
++	mutex_unlock(&battmgr->lock);
++
++	return ret;
++}
++
++static int qcom_battmgr_usb_is_writeable(struct power_supply *psy,
++					 enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT;
++}
++
+ static const enum power_supply_property sm8350_usb_props[] = {
+ 	POWER_SUPPLY_PROP_ONLINE,
+ 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+@@ -1201,6 +1234,8 @@ static const struct power_supply_desc sm8350_usb_psy_desc = {
+ 	.properties = sm8350_usb_props,
+ 	.num_properties = ARRAY_SIZE(sm8350_usb_props),
+ 	.get_property = qcom_battmgr_usb_get_property,
++	.set_property = qcom_battmgr_usb_set_property,
++	.property_is_writeable = qcom_battmgr_usb_is_writeable,
+ 	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
+ 		     BIT(POWER_SUPPLY_USB_TYPE_SDP)     |
+ 		     BIT(POWER_SUPPLY_USB_TYPE_DCP)     |
+@@ -1713,6 +1748,7 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
+ 		break;
+ 	case BATTMGR_REQUEST_NOTIFICATION:
+ 	case BATTMGR_CHG_CTRL_LIMIT_EN:
++	case BATTMGR_USB_PROPERTY_SET:
+ 		battmgr->error = 0;
+ 		break;
+ 	case BATTMGR_MS_PROP_GET:

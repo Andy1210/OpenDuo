@@ -42,6 +42,10 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   identity key.
 
 ### Fixed
+- The USB input current limit can be set from Linux
+  (`input_current_limit` of the USB supply). On a computer's USB port the
+  charger otherwise stays at its lowest limit and a phone in use drains; a
+  helper that asks for the port's current is not included yet.
 - Settings > Bluetooth and Settings > Pen say in plain words why a pairing or a
   connection failed and what to do (the device is not in pairing mode, not
   reachable, its pairing is lost...) instead of BlueZ's error text, and say
