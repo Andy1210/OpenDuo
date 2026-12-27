@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 252 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 253 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -228,6 +228,7 @@ behind a role switch down while nothing is attached). The GPU recovery fixes `00
 | 0045 | Fenglin Wu, linux-input, "input: misc: Add Qualcomm SPMI PMIC haptics driver" RESEND v7 2/2 (https://patchwork.kernel.org/project/linux-input/patch/20261103-qcom-spmi-haptics-v7-2-418de67ef84a@oss.qualcomm.com/), as posted |
 | 0138 | Hungyu Lin, "media: iris: cancel sys error work on driver removal", in linux-next as 4524809316482b64ff092afb7e7b0525ce137c75 (Bryan O'Donoghue's tree), cherry-picked as it is |
 | 0086-0103 | The out-of-tree q6voice series as collected in sc7280-mainline/linux PR #35 (postmarketOS): Stephan Gerhold's msm8916-mainline commits (`0086`-`0093`, cherry-pick ids in the messages), Otto Pflüger's VoiceMMode1 (`0094`, msm8953-mainline), Richard Acayan's CVD 2.3 and API updates (`0095`-`0101`), Bhushan Shah's (`0102`) and Val Packett's (`0103`) |
+| 0252 | David Collin, "usb: dwc3: host: fix dangling xhci pointer on init failure", upstream a3fee4e3cebe7094864b0c9d0a6176fc7941ff45, cherry-picked as it is |
 
 Unapplied work in progress lives in `kernel/drafts/` (GPU, video codec, pen
 charger). The video drafts `0006` and `0009` are applied now, as `0138` and
@@ -551,7 +552,8 @@ What is left, and why:
 | 0249 | 1 | media: iris | gen1: leave the buffers with the firmware after a drain | first | the driver answered the end of a drain with a flush and sent the same buffers again at START: with a slow client VP9 then stood still, and in rare cases the flush itself was not answered (3 times in some 140,000 drains). No flush there any more, but for an H.264 drain without a picture, which needs it (`0247`); a millisecond before one that follows the end of a drain at once. Proved on a phone for the standstill at START, likely for the flush without an answer |
 | 0250 | 1 | media: iris | gen1: do not wait for a key frame for ever | first | corrects `0248`: H.264 and HEVC without a place to start (intra refresh, intra pictures without a recovery point message) stayed without a picture after a drain or a restart of CAPTURE. The driver goes on after 300 pictures |
 | 0251 | 1 | media: iris | decoder: look into the bitstream for gen1 only | first | `0247` and `0248` had gen2 map and parse a picture for nothing. Found by reading, not tested on gen2 |
-| 0252 | 1 | usb: dwc3: host | Tell xHCI when the core was switched off for suspend | first | without a wakeup source dwc3 resets its core for a system suspend, and xHCI then asked the reset controller to restore its state: SMMU fault, Host System Error, the hub behind USB-C lost until a replug |
+| 0252 | 3 | usb: dwc3: host | Fix dangling xhci pointer on init failure (David Collin) | track | upstream (a3fee4e3cebe7094864b0c9d0a6176fc7941ff45); drop once the series is based on a kernel that has it. The next patch uses the pointer at every system suspend |
+| 0253 | 1 | usb: dwc3: host | Tell xHCI when the core was switched off for suspend | first | without a wakeup source dwc3 resets its core for a system suspend, and xHCI then asked the reset controller to restore its state: SMMU fault, Host System Error, the hub behind USB-C lost until a replug |
 
 `0216`-`0251` are for the **decoder**, which every app can open: what an audit of the
 driver (2026-12-25), two reviews, random calls on a phone and a last review

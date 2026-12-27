@@ -1,8 +1,8 @@
-From 36d16a1ab585ed895c79ab627d3dce58c6ff9bdf Mon Sep 17 00:00:00 2001
+From 2de8758f01f9fde72be3c3098b737d20d7141020 Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 17:52:04 -0500
-Subject: [PATCH] usb: dwc3: host: tell xHCI when the core was switched off for
- suspend
+Subject: [PATCH 253/253] usb: dwc3: host: tell xHCI when the core was switched
+ off for suspend
 
 In host mode dwc3_suspend_common() calls dwc3_core_exit() for a system
 suspend when the controller is not a wakeup source. That resets the
@@ -66,7 +66,7 @@ index f3dabb37f..b0ead650f 100644
  
  #if IS_ENABLED(CONFIG_USB_DWC3_GADGET) || IS_ENABLED(CONFIG_USB_DWC3_DUAL_ROLE)
 diff --git a/drivers/usb/dwc3/host.c b/drivers/usb/dwc3/host.c
-index c5674161b..981b990c5 100644
+index 74117cbb2..716dc3e65 100644
 --- a/drivers/usb/dwc3/host.c
 +++ b/drivers/usb/dwc3/host.c
 @@ -14,9 +14,7 @@
@@ -80,7 +80,7 @@ index c5674161b..981b990c5 100644
  #include "../host/xhci-plat.h"
  #include "core.h"
  
-@@ -233,3 +231,24 @@ void dwc3_host_exit(struct dwc3 *dwc)
+@@ -237,3 +235,24 @@ void dwc3_host_exit(struct dwc3 *dwc)
  	dwc->xhci = NULL;
  }
  EXPORT_SYMBOL_GPL(dwc3_host_exit);
