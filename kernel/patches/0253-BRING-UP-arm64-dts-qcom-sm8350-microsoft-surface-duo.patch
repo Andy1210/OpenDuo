@@ -1,0 +1,45 @@
+From 2208430c9af4f41a2c5e46a05ec5464fe6f21fc3 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 15:38:57 -0500
+Subject: [PATCH 253/257] BRING-UP: arm64: dts: qcom:
+ sm8350-microsoft-surface-duo2: Add a DisplayPort bring-up DTB
+
+bringup-j keeps USB at 2.0 and deletes the PHY <-> connector link, which
+also leaves DisplayPort without its USB-C path (aux_bridge: failed to
+acquire drm_bridge). Put the link back on top of bringup-j and let the PHY
+follow the altmode (mode-switch), keeping USB 2.0 for the USB console.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ .../qcom/sm8350-microsoft-surface-duo2-dp.dts | 21 +++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2-dp.dts
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2-dp.dts b/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2-dp.dts
+new file mode 100644
+index 000000000..37d4a1b9a
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2-dp.dts
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: BSD-3-Clause
++/*
++ * Surface Duo 2, bring-up DTB (bringup-j: USB 2.0 only, so the USB console
++ * keeps working) plus DisplayPort alt mode: the QMP combo PHY is linked to the
++ * pmic_glink USB-C connector again (bringup-j deletes that link) and follows
++ * the mode pmic_glink reports, so a dock or a USB-C monitor gets 4 lanes.
++ */
++
++#include "sm8350-microsoft-surface-duo2-bringup-j.dts"
++
++&usb_1_qmpphy {
++	mode-switch;
++};
++
++&usb_1_qmpphy_out {
++	remote-endpoint = <&pmic_glink_ss_in>;
++};
++
++&pmic_glink_ss_in {
++	remote-endpoint = <&usb_1_qmpphy_out>;
++};
