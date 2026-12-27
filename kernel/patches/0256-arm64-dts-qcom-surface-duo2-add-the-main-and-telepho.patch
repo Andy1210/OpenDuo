@@ -1,7 +1,7 @@
 From 0c6c99c207516027e967ce9b4b7c99bf668a5942 Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 21:16:02 -0500
-Subject: [PATCH 220/220] arm64: dts: qcom: surface-duo2: add the main and
+Subject: [PATCH 256/256] arm64: dts: qcom: surface-duo2: add the main and
  telephoto lens controllers
 
 Both modules have an LC898129 on the sensor's CCI bus (0x3b main, 0x3c

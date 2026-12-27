@@ -1,7 +1,7 @@
 From 8bc9c99304f00efac2dc82a6f30af53ce0331c71 Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 10:52:49 -0500
-Subject: [PATCH 216/220] dt-bindings: media: i2c: add onsemi LC898129 lens
+Subject: [PATCH 252/256] dt-bindings: media: i2c: add onsemi LC898129 lens
  controller
 
 Document the autofocus and stabilisation controller used in the main and

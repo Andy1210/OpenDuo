@@ -1,0 +1,49 @@
+From a7379a1cd932f4728f54d063fa9e417eb4a82ec4 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 02:31:45 +0100
+Subject: [PATCH 226/243] media: iris: give the buffers of a queue that did not
+ start back as queued
+
+When the capture queue cannot be started, the error path stops the session,
+which completes the buffers of the queue with an error. For a queue that
+was never started vb2 wants them back as queued: it warns, and they stay on
+its done list although the client still owns them.
+
+Give them back before the session is stopped.
+
+Seen with a model of the firmware that crashes while the queue is started.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vdec.c | 3 +++
+ drivers/media/platform/qcom/iris/iris_venc.c | 3 +++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index e26f3b1f5192..d595083e3491 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -524,6 +524,9 @@ int iris_vdec_streamon_output(struct iris_inst *inst)
+ 	return ret;
+ 
+ error:
++	/* vb2 wants them back like this from a queue that did not start */
++	iris_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
++				 VB2_BUF_STATE_QUEUED);
+ 	iris_session_streamoff(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+ 
+ 	return ret;
+diff --git a/drivers/media/platform/qcom/iris/iris_venc.c b/drivers/media/platform/qcom/iris/iris_venc.c
+index a945992f63aa..a6a17f3ee2f4 100644
+--- a/drivers/media/platform/qcom/iris/iris_venc.c
++++ b/drivers/media/platform/qcom/iris/iris_venc.c
+@@ -523,6 +523,9 @@ int iris_venc_streamon_output(struct iris_inst *inst)
+ 	return ret;
+ 
+ error:
++	/* vb2 wants them back like this from a queue that did not start */
++	iris_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
++				 VB2_BUF_STATE_QUEUED);
+ 	iris_session_streamoff(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+ 
+ 	return ret;

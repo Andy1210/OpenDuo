@@ -1,7 +1,7 @@
 From b223d0e7e2468e11d49951d787acdff25569e38f Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 11:18:10 -0500
-Subject: [PATCH 219/220] media: i2c: lc898129: add the image stabiliser
+Subject: [PATCH 255/256] media: i2c: lc898129: add the image stabiliser
 
 The controller also drives the X/Y actuators of the lens and has its own
 gyroscope input. Expose the stabiliser as V4L2_CID_IMAGE_STABILIZATION:

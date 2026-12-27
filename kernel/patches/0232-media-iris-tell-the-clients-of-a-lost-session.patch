@@ -1,0 +1,50 @@
+From 29561c5e0d21482c83c2711535763cf8ccfb08f3 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 11:34:28 +0100
+Subject: [PATCH 232/243] media: iris: tell the clients of a lost session
+
+After a crash of a gen1 firmware its sessions are lost, but the clients do
+not learn it: VIDIOC_QBUF succeeds, and the buffer comes back at once with
+V4L2_BUF_FLAG_ERROR, which only says that the data in it is bad. A client
+that queues it again does so for ever.
+
+Mark both queues, as gen2 does at such an error: VIDIOC_QBUF and
+VIDIOC_DQBUF fail with -EIO and poll() reports EPOLLERR until the client
+stops the queue. Do the same when a session was lost in another way, for
+example by a command without an answer: the first buffer that is queued
+after it tells.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c | 4 +++-
+ drivers/media/platform/qcom/iris/iris_vb2.c               | 1 +
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 80db475c66fc..a67fdbd809c8 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -282,8 +282,10 @@ static void iris_hfi_gen1_sys_error(struct iris_core *core)
+ 	core->state = IRIS_CORE_ERROR;
+ 
+ 	mutex_lock(&core->lock);
+-	list_for_each_entry(instance, &core->instances, list)
++	list_for_each_entry(instance, &core->instances, list) {
+ 		iris_inst_change_state(instance, IRIS_INST_ERROR);
++		iris_vb2_queue_error(instance);
++	}
+ 	mutex_unlock(&core->lock);
+ 
+ 	schedule_delayed_work(&core->sys_error_handler, msecs_to_jiffies(10));
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index e2dddabdd446..358d7ba2463e 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -397,6 +397,7 @@ void iris_vb2_buf_queue(struct vb2_buffer *vb2)
+ 	if (ret) {
+ 		iris_inst_change_state(inst, IRIS_INST_ERROR);
+ 		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
++		iris_vb2_queue_error(inst);
+ 	}
+ unlock:
+ 	mutex_unlock(&inst->lock);

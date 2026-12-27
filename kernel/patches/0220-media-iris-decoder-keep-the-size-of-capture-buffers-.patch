@@ -1,0 +1,118 @@
+From 7e4d3be461cb1c01f8c1d30e2a5e684bac931983 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 01:44:14 +0100
+Subject: [PATCH 220/243] media: iris: decoder: keep the size of capture
+ buffers up to date
+
+VIDIOC_S_FMT on the bitstream queue changes the width and the height of the
+capture format, but neither the size of its buffers nor the length of a
+line: VIDIOC_G_FMT reports, and VIDIOC_REQBUFS allocates, buffers for the
+size before. They are refused at VIDIOC_QBUF then.
+
+Do the same for both queues.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vdec.c | 75 ++++++++++----------
+ 1 file changed, 36 insertions(+), 39 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index b80f658ff87a..a1f51fbb5873 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -194,6 +194,40 @@ int iris_vdec_try_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ 	return 0;
+ }
+ 
++/* The capture format for pictures of this size, in the pixel format that is set */
++static void iris_vdec_set_capture_size(struct iris_inst *inst, u32 width, u32 height)
++{
++	struct v4l2_pix_format_mplane *pixmp = &inst->fmt_dst->fmt.pix_mp;
++
++	pixmp->num_planes = 1;
++	switch (pixmp->pixelformat) {
++	case V4L2_PIX_FMT_P010:
++		pixmp->width = ALIGN(width, 128);
++		pixmp->height = ALIGN(height, 32);
++		pixmp->plane_fmt[0].bytesperline = ALIGN(width * 2, 256);
++		break;
++	case V4L2_PIX_FMT_QC10C:
++		pixmp->width = roundup(width, 192);
++		pixmp->height = ALIGN(height, 16);
++		pixmp->plane_fmt[0].bytesperline = ALIGN(width * 4 / 3, 256);
++		break;
++	case V4L2_PIX_FMT_NV12:
++	case V4L2_PIX_FMT_QC08C:
++		pixmp->width = ALIGN(width, 128);
++		pixmp->height = ALIGN(height, 32);
++		pixmp->plane_fmt[0].bytesperline = ALIGN(width, 128);
++		break;
++	}
++	pixmp->plane_fmt[0].sizeimage = iris_get_buffer_size(inst, BUF_OUTPUT);
++	inst->buffers[BUF_OUTPUT].min_count = iris_vpu_buf_count(inst, BUF_OUTPUT);
++	inst->buffers[BUF_OUTPUT].size = pixmp->plane_fmt[0].sizeimage;
++
++	inst->crop.left = 0;
++	inst->crop.top = 0;
++	inst->crop.width = width;
++	inst->crop.height = height;
++}
++
+ int iris_vdec_s_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ {
+ 	struct v4l2_format *fmt, *output_fmt;
+@@ -245,15 +279,7 @@ int iris_vdec_s_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ 		output_fmt->fmt.pix_mp.quantization = f->fmt.pix_mp.quantization;
+ 
+ 		/* Update capture format based on new ip w/h */
+-		output_fmt->fmt.pix_mp.width = ALIGN(f->fmt.pix_mp.width, 128);
+-		output_fmt->fmt.pix_mp.height = ALIGN(f->fmt.pix_mp.height, 32);
+-		inst->buffers[BUF_OUTPUT].min_count = iris_vpu_buf_count(inst, BUF_OUTPUT);
+-		inst->buffers[BUF_OUTPUT].size = iris_get_buffer_size(inst, BUF_OUTPUT);
+-
+-		inst->crop.left = 0;
+-		inst->crop.top = 0;
+-		inst->crop.width = f->fmt.pix_mp.width;
+-		inst->crop.height = f->fmt.pix_mp.height;
++		iris_vdec_set_capture_size(inst, f->fmt.pix_mp.width, f->fmt.pix_mp.height);
+ 		break;
+ 	case V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE:
+ 		if (!check_format(inst, f->fmt.pix_mp.pixelformat, f->type))
+@@ -262,36 +288,7 @@ int iris_vdec_s_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ 		fmt = inst->fmt_dst;
+ 		fmt->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+ 		fmt->fmt.pix_mp.pixelformat = f->fmt.pix_mp.pixelformat;
+-		fmt->fmt.pix_mp.num_planes = 1;
+-		switch (f->fmt.pix_mp.pixelformat) {
+-		case V4L2_PIX_FMT_P010:
+-			fmt->fmt.pix_mp.width = ALIGN(f->fmt.pix_mp.width, 128);
+-			fmt->fmt.pix_mp.height = ALIGN(f->fmt.pix_mp.height, 32);
+-			fmt->fmt.pix_mp.plane_fmt[0].bytesperline =
+-				ALIGN(f->fmt.pix_mp.width * 2, 256);
+-			break;
+-		case V4L2_PIX_FMT_QC10C:
+-			fmt->fmt.pix_mp.width = roundup(f->fmt.pix_mp.width, 192);
+-			fmt->fmt.pix_mp.height = ALIGN(f->fmt.pix_mp.height, 16);
+-			fmt->fmt.pix_mp.plane_fmt[0].bytesperline =
+-				ALIGN(f->fmt.pix_mp.width * 4 / 3, 256);
+-			break;
+-		case V4L2_PIX_FMT_NV12:
+-		case V4L2_PIX_FMT_QC08C:
+-			fmt->fmt.pix_mp.width = ALIGN(f->fmt.pix_mp.width, 128);
+-			fmt->fmt.pix_mp.height = ALIGN(f->fmt.pix_mp.height, 32);
+-			fmt->fmt.pix_mp.plane_fmt[0].bytesperline =
+-				ALIGN(f->fmt.pix_mp.width, 128);
+-			break;
+-		}
+-		fmt->fmt.pix_mp.plane_fmt[0].sizeimage = iris_get_buffer_size(inst, BUF_OUTPUT);
+-		inst->buffers[BUF_OUTPUT].min_count = iris_vpu_buf_count(inst, BUF_OUTPUT);
+-		inst->buffers[BUF_OUTPUT].size = fmt->fmt.pix_mp.plane_fmt[0].sizeimage;
+-
+-		inst->crop.top = 0;
+-		inst->crop.left = 0;
+-		inst->crop.width = f->fmt.pix_mp.width;
+-		inst->crop.height = f->fmt.pix_mp.height;
++		iris_vdec_set_capture_size(inst, f->fmt.pix_mp.width, f->fmt.pix_mp.height);
+ 		break;
+ 	default:
+ 		return -EINVAL;

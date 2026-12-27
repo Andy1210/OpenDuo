@@ -1,0 +1,36 @@
+From a27ccd1e31f65de9f00d0ffdf400f528b4fff4c5 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 21:45:41 +0100
+Subject: [PATCH 241/243] media: iris: gen1: queue the DPB buffers again after
+ a drain
+
+The driver answers the end of a drain with a flush of the output. The
+firmware gives the buffers back then that it decodes into, those of the
+driver among them. V4L2_DEC_CMD_START sends it the capture buffers only, so
+a client that goes on with the stream gets no picture any more, until it
+stops and starts a queue.
+
+Send it the ones that came back, as the start of a queue does.
+
+Seen with a model of the firmware.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vdec.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index b24c34d53180..a762855074ea 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -801,6 +801,10 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
+ 		return ret;
+ 
+ 	if (inst->state == IRIS_INST_STREAMING && hfi_ops->session_renew) {
++		/* The flush at the end of the drain gave them back */
++		ret = iris_queue_internal_deferred_buffers(inst, BUF_DPB);
++		if (ret)
++			return ret;
+ 		ret = iris_queue_deferred_buffers(inst, BUF_OUTPUT);
+ 		if (ret)
+ 			return ret;

@@ -1,7 +1,7 @@
 From 85148b0cbe8a5f32382fe2e23ac596a899ea9ed3 Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 21:56:58 -0500
-Subject: [PATCH 218/220] media: i2c: lc898129: power the lens with its sensor,
+Subject: [PATCH 254/256] media: i2c: lc898129: power the lens with its sensor,
  not with open()
 
 libcamera, and so PipeWire and WirePlumber, keep the lens node open for as

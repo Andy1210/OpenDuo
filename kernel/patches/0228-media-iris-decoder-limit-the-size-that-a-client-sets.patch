@@ -1,0 +1,51 @@
+From bcba4928ae4e4fc70b36eccd78353ca45eefe5a8 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 11:34:28 +0100
+Subject: [PATCH 228/243] media: iris: decoder: limit the size that a client
+ sets
+
+The decoder takes any width and height for its formats. The largest ones
+become 0 when they are aligned, and so does the size of the buffer. A
+width of 0 next to a height that is not 0 is taken as it is, too:
+
+  WARNING: drivers/media/common/videobuf2/videobuf2-core.c:951 at
+  vb2_core_reqbufs
+
+Worse, the capture side goes to the firmware with that: an output of
+0x256 pixels and buffers of 0 bytes. It stops with an assertion when the
+session is loaded (decoders/common/src/video_decoder.c:3375 on SM8350),
+which ends the sessions of all other clients as well.
+
+Keep the size between 1 and the largest one of the platform, as
+VIDIOC_ENUM_FRAMESIZES reports it. A size below the smallest stays
+possible, because clients set placeholders until the stream tells the
+real one; iris_check_resolution_supported() refuses to start with it.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vdec.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index d595083e3491..b45769e1a934 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -150,6 +150,7 @@ int iris_vdec_enum_fmt(struct iris_inst *inst, struct v4l2_fmtdesc *f)
+ 
+ int iris_vdec_try_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ {
++	const struct platform_inst_caps *caps = inst->core->iris_platform_data->inst_caps;
+ 	struct v4l2_pix_format_mplane *pixmp = &f->fmt.pix_mp;
+ 	struct v4l2_m2m_ctx *m2m_ctx = inst->m2m_ctx;
+ 	struct v4l2_format *f_inst;
+@@ -201,6 +202,10 @@ int iris_vdec_try_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ 
+ 	pixmp->num_planes = 1;
+ 
++	/* Not more than a u32 holds after the alignment, and never nothing */
++	pixmp->width = clamp(pixmp->width, 1U, caps->max_frame_width);
++	pixmp->height = clamp(pixmp->height, 1U, caps->max_frame_height);
++
+ 	return 0;
+ }
+ 

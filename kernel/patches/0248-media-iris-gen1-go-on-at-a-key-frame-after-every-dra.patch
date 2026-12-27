@@ -1,0 +1,425 @@
+From 99a7de649f1e54538496f100b615509ee873f5e6 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 27 Dec 2026 10:05:37 +0100
+Subject: [PATCH] media: iris: gen1: go on at a key frame after every drain and
+ flush
+
+The firmware forgets its reference pictures at the end of a drain, and when
+the capture queue is stopped in the middle of a stream, which flushes both
+sides. The driver knew this only for VP9, where the next picture crashes
+the firmware. In H.264 and HEVC a client that goes on with
+V4L2_DEC_CMD_START got wrong pictures, up to the next key frame, without a
+sign of it. Leaving out the flush at the end of the drain does not help:
+the references are gone with the end marker itself.
+
+Give these pictures back without decoding them, in all codecs. Start again
+at a key frame, or where a stream without them can be entered: at an H.264
+intra picture with a recovery point message, or a CRA picture in HEVC. The
+pictures behind these that need older ones are skipped, too. A stream with
+nothing but an intra refresh stays without a picture then until the client
+seeks.
+
+A client that starts the bitstream queue may begin where it wants to, as
+before. In VP9 that was only a key frame. Accept an intra-only frame that
+replaces all references, too: a stream that was cut begins with one, and
+the driver gave its pictures back undecoded and reported no format.
+
+A picture that the driver has sent and that a flush gives back needs no
+note of its own any more.
+
+On SM8350, streams of 120 pictures with a drain after 35 of them: 22 wrong
+ones in H.264, 19 in HEVC before, none now, and all from the next key frame
+or recovery point on are the same as in software.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../media/platform/qcom/iris/iris_buffer.c    | 230 +++++++++++++++---
+ .../qcom/iris/iris_hfi_gen1_command.c         |  12 +-
+ .../qcom/iris/iris_hfi_gen1_response.c        |   4 +-
+ .../media/platform/qcom/iris/iris_instance.h  |   8 +-
+ drivers/media/platform/qcom/iris/iris_vdec.c  |   9 +-
+ 5 files changed, 212 insertions(+), 51 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+index 85290c6ef796..76c64e8c79a2 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -3,6 +3,8 @@
+  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+  */
+ 
++#include <linux/bits.h>
++#include <linux/unaligned.h>
+ #include <media/v4l2-event.h>
+ #include <media/v4l2-mem2mem.h>
+ 
+@@ -592,77 +594,241 @@ int iris_create_internal_buffers(struct iris_inst *inst, u32 plane)
+ 	return 0;
+ }
+ 
+-/* Whether a VP9 frame can be decoded without others, from its first byte */
+-static bool iris_vp9_is_key(const u8 *data)
++/* What a bitstream buffer is to a decoder that has no reference pictures */
++enum iris_picture {
++	IRIS_PICTURE_NONE,	/* parameter sets alone, or nothing */
++	IRIS_PICTURE_OTHER,	/* it may need pictures from before */
++	IRIS_PICTURE_LEADING,	/* the same, also behind a recovery point */
++	IRIS_PICTURE_RECOVERY,	/* a start, with leading pictures behind it */
++	IRIS_PICTURE_KEY,
++};
++
++/*
++ * A key frame, or an intra-only frame that replaces all references: a stream
++ * that was cut can begin with one.
++ */
++static enum iris_picture iris_vp9_picture(const u8 *data, u32 size)
+ {
+ 	/* Two bits of marker, two of profile, one reserved in profile 3 */
+ 	u32 shift = (data[0] & 0x30) == 0x30 ? 1 : 2;
++	u64 header;
+ 
+ 	/* show_existing_frame, and frame_type, which is 0 for a key frame */
+-	return !((data[0] >> shift) & 3);
++	if (!((data[0] >> shift) & 3))
++		return IRIS_PICTURE_KEY;
++
++	/* Profile 0, frame_type 1, show_frame 0; the last bit is error_resilient_mode */
++	if ((data[0] & 0xfe) != 0x84 || size < 6)
++		return IRIS_PICTURE_OTHER;
++
++	/* intra_only, two bits of reset_frame_context if not resilient, sync code, refresh flags */
++	header = (u64)get_unaligned_be32(data + 1) << 8 | data[5];
++	if (data[0] & 1)
++		header >>= 7;
++	else
++		header = (header >> 5 & GENMASK_ULL(31, 0)) | (header >> 39) << 32;
++
++	return header == 0x1498342ffULL ? IRIS_PICTURE_KEY : IRIS_PICTURE_OTHER;
++}
++
++struct iris_nal {
++	const u8 *data;
++	u32 size;
++	u32 zeros;
++};
++
++/* The next byte of a NAL unit without the emulation prevention, -1 at its end */
++static int iris_nal_byte(struct iris_nal *nal)
++{
++	u8 byte;
++
++	while (nal->size) {
++		byte = *nal->data++;
++		nal->size--;
++		if (nal->zeros >= 2) {
++			nal->zeros = 0;
++			if (byte == 3)
++				continue;
++			if (byte < 3) {
++				nal->size = 0;
++				break;
++			}
++		}
++		nal->zeros = byte ? 0 : nal->zeros + 1;
++		return byte;
++	}
++
++	return -1;
++}
++
++/* A recovery point SEI message with a recovery_frame_cnt of 0 */
++static bool iris_h264_is_recovery(struct iris_nal nal)
++{
++	u32 type, size;
++	int byte;
++
++	while (nal.size) {
++		type = 0;
++		do {
++			byte = iris_nal_byte(&nal);
++			type += byte;
++		} while (byte == 0xff);
++		if (byte < 0)
++			break;
++		size = 0;
++		do {
++			byte = iris_nal_byte(&nal);
++			size += byte;
++		} while (byte == 0xff);
++		if (byte < 0)
++			break;
++		/* Exp-Golomb: a 1 in front is the 0 */
++		if (type == 6)
++			return size && iris_nal_byte(&nal) >= 0x80;
++		while (size-- && iris_nal_byte(&nal) >= 0)
++			;
++	}
++
++	return false;
++}
++
++/* slice_type modulo 5: 0 P, 1 B, 2 I; -1 if it cannot be read */
++static int iris_h264_slice_type(struct iris_nal nal)
++{
++	u32 value = 0, zeros, i;
++	u64 bits = 0;
++
++	for (i = 0; i < 8; i++)
++		bits = bits << 8 | max(iris_nal_byte(&nal), 0);
++
++	/* first_mb_in_slice, slice_type */
++	for (i = 0; i < 2; i++) {
++		if (bits < BIT_ULL(48))
++			return -1;
++		zeros = 63 - __fls(bits);
++		value = (bits >> (63 - 2 * zeros)) - 1;
++		bits <<= 2 * zeros + 1;
++	}
++
++	return value % 5;
+ }
+ 
+-/* The type of the first H.264 slice: 5 in a key frame, 1 to 4 in others, 0 if there is none */
+-static u32 iris_h264_slice_type(const u8 *data, u32 size)
++/*
++ * The first picture in a buffer of an H.264 or HEVC stream. In HEVC the type of
++ * the NAL unit tells it all. In H.264 a stream without IDR pictures has
++ * recovery points: intra pictures, and only B pictures that come before them on
++ * the screen refer to older ones. An intra refresh, which needs more than one
++ * picture, is none. The message for it may be in the buffer before.
++ */
++static enum iris_picture iris_nal_picture(struct iris_inst *inst, const u8 *data, u32 size)
+ {
++	struct iris_nal nal = {};
++	bool recovery;
+ 	u32 i, type;
+ 
+ 	for (i = 0; i + 3 < size; i++) {
+ 		if (data[i] || data[i + 1] || data[i + 2] != 1)
+ 			continue;
+-		type = data[i + 3] & 0x1f;
+-		if (type >= 1 && type <= 5)
+-			return type;
++
++		nal.data = &data[i + 4];
++		nal.size = size - i - 4;
+ 		i += 3;
++
++		if (inst->codec == V4L2_PIX_FMT_HEVC) {
++			type = data[i] >> 1 & 0x3f;
++			if (type > 31)
++				continue;
++			switch (type) {
++			case 8:		/* RASL_N */
++			case 9:		/* RASL_R */
++				return IRIS_PICTURE_LEADING;
++			case 16:	/* BLA_W_LP */
++			case 21:	/* CRA_NUT */
++				return IRIS_PICTURE_RECOVERY;
++			case 17 ... 20:	/* BLA and IDR without RASL pictures */
++				return IRIS_PICTURE_KEY;
++			default:
++				return IRIS_PICTURE_OTHER;
++			}
++		}
++
++		type = data[i] & 0x1f;
++		if (type == 6 && iris_h264_is_recovery(nal))
++			inst->recovery_point = true;
++		if (type < 1 || type > 5)
++			continue;
++
++		recovery = inst->recovery_point;
++		inst->recovery_point = false;
++		if (type == 5)
++			return IRIS_PICTURE_KEY;
++
++		switch (iris_h264_slice_type(nal)) {
++		case 1:
++			return IRIS_PICTURE_LEADING;
++		case 2:
++			return recovery ? IRIS_PICTURE_RECOVERY : IRIS_PICTURE_OTHER;
++		default:
++			return IRIS_PICTURE_OTHER;
++		}
+ 	}
+ 
+-	return 0;
++	return IRIS_PICTURE_NONE;
+ }
+ 
+ /*
+- * The gen1 firmware crashes at a picture that names reference pictures it does
+- * not have. In VP9, which divides by their size, they are gone with the end of
+- * each drain. In H.264, where they stay, this takes a drain straight after
+- * they were flushed: the hardware is given an address that is none then.
+- * There is no way to decode these pictures, so skip them up to a key frame.
++ * The gen1 firmware forgets its reference pictures at the end of a drain and
++ * when both sides are flushed. It decodes the next pictures all the same: they
++ * come out wrong, or it crashes (VP9, which divides by their size). There is no
++ * way to decode them, so skip them up to a picture that needs no other.
+  */
+ void iris_need_key(struct iris_inst *inst)
+ {
+ 	if (inst->domain != DECODER || !inst->hfi_session_ops->session_renew)
+ 		return;
+ 
+-	if (inst->codec == V4L2_PIX_FMT_VP9 ||
+-	    (inst->codec == V4L2_PIX_FMT_H264 && inst->refs_flushed))
++	/* Nothing to forget: the client starts where it wants to */
++	if (!inst->refs_flushed)
+ 		inst->key_needed = true;
++	inst->refs_flushed = true;
+ }
+ 
+ static bool iris_skip_buffer(struct iris_inst *inst, struct iris_buffer *buf)
+ {
+-	bool is_key = true;
++	enum iris_picture picture = IRIS_PICTURE_KEY;
+ 	const u8 *data;
+-	u32 type;
+ 
+-	if (buf->type != BUF_INPUT || !(inst->key_needed || inst->refs_flushed))
++	if (buf->type != BUF_INPUT ||
++	    !(inst->key_needed || inst->refs_flushed || inst->skip_leading))
+ 		return false;
+ 
+ 	data = vb2_plane_vaddr(&buf->vb2.vb2_buf, 0);
+-	if (data && buf->data_size) {
++	if (!buf->data_size) {
++		picture = IRIS_PICTURE_NONE;
++	} else if (data) {
+ 		data += buf->data_offset;
+-		if (inst->codec == V4L2_PIX_FMT_VP9) {
+-			is_key = iris_vp9_is_key(data);
+-		} else if (inst->codec == V4L2_PIX_FMT_H264) {
+-			type = iris_h264_slice_type(data, buf->data_size);
+-			/* Parameter sets in a buffer of their own: the key frame needs them */
+-			if (!type)
+-				return false;
+-			is_key = type == 5;
+-		}
+-		if (inst->key_needed && !is_key)
++		if (inst->codec == V4L2_PIX_FMT_VP9)
++			picture = iris_vp9_picture(data, buf->data_size);
++		else
++			picture = iris_nal_picture(inst, data, buf->data_size);
++	}
++
++	/* Parameter sets in a buffer of their own: the key frame needs them */
++	if (picture == IRIS_PICTURE_NONE)
++		return false;
++
++	if (inst->key_needed) {
++		if (picture < IRIS_PICTURE_RECOVERY)
++			return true;
++		inst->skip_leading = picture == IRIS_PICTURE_RECOVERY;
++	} else if (inst->skip_leading) {
++		if (picture == IRIS_PICTURE_LEADING)
+ 			return true;
++		/* In HEVC others can be between the leading ones */
++		if (inst->codec == V4L2_PIX_FMT_H264 || picture >= IRIS_PICTURE_RECOVERY)
++			inst->skip_leading = false;
+ 	}
+ 
+-	if (inst->key_needed)
+-		inst->key_sent = true;
+ 	inst->key_needed = false;
+ 	inst->refs_flushed = false;
+ 
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index ea0439efcfab..34a7e652baca 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -346,8 +346,8 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 			else
+ 				/*
+ 				 * In the middle of decoding, an output flush alone
+-				 * can crash the firmware. The reference frames go
+-				 * with it, so nothing is lost by flushing both.
++				 * can crash the firmware. It forgets the reference
++				 * pictures with both.
+ 				 */
+ 				flush_type = HFI_FLUSH_ALL;
+ 
+@@ -362,16 +362,10 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 			if (!ret) {
+ 				inst->flush_responses_pending++;
+ 				if (flush_type == HFI_FLUSH_ALL)
+-					inst->refs_flushed = true;
++					iris_need_key(inst);
+ 				ret = iris_wait_for_session_response(inst, true);
+ 			}
+ 
+-			/* The key frame came back undecoded: what follows cannot do without it */
+-			if (flush_type == HFI_FLUSH_ALL && inst->key_sent) {
+-				inst->key_sent = false;
+-				inst->key_needed = true;
+-			}
+-
+ 			/*
+ 			 * The end marker of a drain went with the input, or came
+ 			 * out just now. A client that keeps the capture queue has
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 120a0dfe162f..ff5f1a9ae2d7 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -605,10 +605,8 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
+ 	buf->data_size = filled_len;
+ 
+ 	/* A format that did not change is not reported, but a picture proves it */
+-	if (filled_len) {
++	if (filled_len)
+ 		inst->sequence_known = true;
+-		inst->key_sent = false;
+-	}
+ 
+ 	if (filled_len) {
+ 		timestamp_us = timestamp_hi;
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index 1f70bf0cfa82..60df99340249 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -91,8 +91,9 @@ struct iris_saved_format {
+  * @drain_held: a drain waits, with the bitstream before it, for the capture queue
+  * @drain_empty: there was no picture between the last start or flush and the drain
+  * @key_needed: the firmware has no reference pictures for the bitstream that follows
+- * @key_sent: the key frame that was needed is with the firmware, no picture has come of it yet
+- * @refs_flushed: the firmware was started or flushed, and has had no picture since
++ * @recovery_point: the next H.264 picture is one, by a message in a buffer of its own
++ * @skip_leading: decoding began at a recovery point, or a CRA picture: some behind it need others
++ * @refs_flushed: the firmware was started, flushed or drained, and has had no picture since
+  * @held_before_drain: how many of the bitstream buffers kept back belong before it
+  * @prev_format: the format before the last source change in the middle of a stream
+  * @session_used: the firmware session has been started before
+@@ -154,7 +155,8 @@ struct iris_inst {
+ 	bool				drain_held;
+ 	bool				drain_empty;
+ 	bool				key_needed;
+-	bool				key_sent;
++	bool				recovery_point;
++	bool				skip_leading;
+ 	bool				refs_flushed;
+ 	u32				held_before_drain;
+ 	bool				session_used;
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index 8b6b4f1f8606..cfaffec0730b 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -496,11 +496,12 @@ int iris_vdec_streamon_input(struct iris_inst *inst)
+ 
+ 	inst->frame_counter = 0;
+ 	inst->drain_held = false;
+-	inst->key_needed = false;
+-	inst->key_sent = false;
++	/* In VP9 pictures without a reference crash the firmware here, too */
++	inst->key_needed = inst->codec == V4L2_PIX_FMT_VP9 &&
++		inst->hfi_session_ops->session_renew;
++	inst->recovery_point = false;
++	inst->skip_leading = false;
+ 	inst->refs_flushed = true;
+-	if (inst->codec == V4L2_PIX_FMT_VP9)
+-		iris_need_key(inst);
+ 
+ 	return iris_process_streamon_input(inst);
+ }

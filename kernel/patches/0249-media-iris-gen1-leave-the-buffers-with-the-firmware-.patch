@@ -1,0 +1,188 @@
+From 06b9ca0fe1e6af0c7b9c6476d2b67179b32b2333 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 27 Dec 2026 14:32:29 +0100
+Subject: [PATCH] media: iris: gen1: leave the buffers with the firmware after
+ a drain
+
+The driver answers the end marker of a drain with a flush of the output,
+and sends the same buffers again at V4L2_DEC_CMD_START. A VP9 stream can
+stand still then: the firmware takes the next picture and the next end
+marker, and gives nothing back, though it has capture buffers. The client
+waits for ever. In rare cases the firmware does not even answer the flush,
+and the driver has to restart it, which ends the sessions of all clients.
+
+The flush is of no use to a client that goes on. One that stops a queue
+gets its buffers back by the flush, or the unload, that comes with the
+stop. Leave it out. Only an H.264 stream needs one, after a drain without
+a picture: there it keeps the hardware from writing to a wrong address.
+
+Where a flush or a stop can still follow the end of a drain at once, wait
+a millisecond before it: the firmware is busy with the end of the drain
+when the driver reads the message.
+
+On SM8350 a client that drains and goes on at once, and writes a log to
+the disk before each call, stood still in 4 of 4 runs with the flush, also
+with one of both sides, and in none of 3 without it.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../qcom/iris/iris_hfi_gen1_command.c         | 10 +++-
+ .../qcom/iris/iris_hfi_gen1_response.c        | 49 +++++++++++++------
+ drivers/media/platform/qcom/iris/iris_vdec.c  |  8 +--
+ 3 files changed, 46 insertions(+), 21 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 34a7e652baca..13e8a7a6b2dc 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -3,6 +3,8 @@
+  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+  */
+ 
++#include <linux/delay.h>
++
+ #include <media/v4l2-mem2mem.h>
+ 
+ #include "iris_hfi_gen1.h"
+@@ -328,8 +330,8 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 
+ 	if (inst->domain == DECODER) {
+ 		/*
+-		 * At a change of format and at the end of a drain the output is
+-		 * flushed already. Another flush, of the input or of both,
++		 * At a change of format the output is flushed already, and at the
++		 * end of a drain it can be. Another flush, of the input or of both,
+ 		 * crashes the firmware then: unload the session instead. So does
+ 		 * new bitstream after a flush if the firmware made nothing of the
+ 		 * stream before.
+@@ -338,6 +340,10 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 		unload = V4L2_TYPE_IS_OUTPUT(plane) &&
+ 			(ended || inst->sub_state & IRIS_INST_SUB_DRC || !inst->sequence_known);
+ 
++		/* A flush in the moment that a drain ends can hang the firmware */
++		if (ended)
++			usleep_range(1000, 1500);
++
+ 		if (inst->state == IRIS_INST_STREAMING && !unload) {
+ 			if (V4L2_TYPE_IS_OUTPUT(plane))
+ 				flush_type = HFI_FLUSH_ALL;
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index ff5f1a9ae2d7..4593998793f7 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -5,6 +5,7 @@
+ 
+ #include <linux/bitfield.h>
+ #include <linux/ctype.h>
++#include <linux/delay.h>
+ #include <linux/string.h>
+ #include <media/v4l2-mem2mem.h>
+ 
+@@ -494,13 +495,44 @@ static void iris_hfi_gen1_session_etb_done(struct iris_inst *inst, void *packet)
+ 	dev_err(inst->core->dev, "error in etb done\n");
+ }
+ 
++/*
++ * The decoder keeps its buffers over the end of a drain: the client goes on with
++ * them, or stops a queue, which flushes them. If they are flushed here and sent
++ * again, a VP9 stream can stand still at the next picture.
++ *
++ * But after a drain that had no picture since the start or a flush the hardware
++ * writes the next H.264 picture to an address that nobody gave it, unless there
++ * is another flush: of both sides, or of the output if the firmware does not
++ * know the stream yet. The firmware is still busy with the end of the drain when
++ * its message is here, and a flush in that moment can hang it.
++ */
++static void iris_hfi_gen1_flush_at_eos(struct iris_inst *inst)
++{
++	struct hfi_session_flush_pkt flush_pkt;
++
++	if (inst->domain == DECODER) {
++		if (!inst->drain_empty || inst->codec != V4L2_PIX_FMT_H264)
++			return;
++		usleep_range(1000, 1500);
++	}
++
++	reinit_completion(&inst->flush_completion);
++
++	flush_pkt.shdr.hdr.size = sizeof(struct hfi_session_flush_pkt);
++	flush_pkt.shdr.hdr.pkt_type = HFI_CMD_SESSION_FLUSH;
++	flush_pkt.shdr.session_id = inst->session_id;
++	flush_pkt.flush_type = inst->domain == DECODER && inst->sequence_known ?
++		HFI_FLUSH_ALL : HFI_FLUSH_OUTPUT;
++	if (!iris_hfi_queue_cmd_write(inst, &flush_pkt, flush_pkt.shdr.hdr.size))
++		inst->flush_responses_pending++;
++}
++
+ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
+ {
+ 	struct hfi_msg_session_fbd_uncompressed_plane0_pkt *uncom_pkt = packet;
+ 	struct hfi_msg_session_fbd_compressed_pkt *com_pkt = packet;
+ 	struct v4l2_m2m_ctx *m2m_ctx = inst->m2m_ctx;
+ 	struct v4l2_m2m_buffer *m2m_buffer, *n;
+-	struct hfi_session_flush_pkt flush_pkt;
+ 	u32 timestamp_hi;
+ 	u32 timestamp_lo;
+ 	struct iris_core *core = inst->core;
+@@ -535,20 +567,7 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
+ 
+ 	/* At a stop comes the end of a drain without a picture: too late for a flush */
+ 	if ((hfi_flags & HFI_BUFFERFLAG_EOS) && !filled_len && !inst->session_stopping) {
+-		reinit_completion(&inst->flush_completion);
+-
+-		flush_pkt.shdr.hdr.size = sizeof(struct hfi_session_flush_pkt);
+-		flush_pkt.shdr.hdr.pkt_type = HFI_CMD_SESSION_FLUSH;
+-		flush_pkt.shdr.session_id = inst->session_id;
+-		/*
+-		 * After a drain that had no picture since both sides were flushed
+-		 * the hardware writes the next H.264 picture to an address that
+-		 * nobody gave it, unless both are flushed once more.
+-		 */
+-		flush_pkt.flush_type = inst->drain_empty ? HFI_FLUSH_ALL : HFI_FLUSH_OUTPUT;
+-		if (!iris_hfi_queue_cmd_write(inst, &flush_pkt, flush_pkt.shdr.hdr.size))
+-			inst->flush_responses_pending++;
+-
++		iris_hfi_gen1_flush_at_eos(inst);
+ 		iris_inst_sub_state_change_drain_last(inst);
+ 	}
+ 
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index cfaffec0730b..96efd69b7b3b 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -575,7 +575,7 @@ bool iris_vdec_is_changing(struct iris_inst *inst)
+ 		!(inst->sub_state & IRIS_INST_SUB_FIRST_IPSC);
+ }
+ 
+-/* The end of a drain is answered with a flush, in which a buffer hangs the gen1 firmware */
++/* The end of a drain can be answered with a flush: a buffer in it hangs the gen1 firmware */
+ static bool iris_vdec_is_drained(struct iris_inst *inst)
+ {
+ 	return inst->hfi_session_ops->session_renew &&
+@@ -623,7 +623,7 @@ int iris_vdec_release_input(struct iris_inst *inst)
+ 	}
+ 
+ 	inst->drain_held = false;
+-	inst->drain_empty = inst->sequence_known && inst->refs_flushed;
++	inst->drain_empty = inst->refs_flushed;
+ 	iris_need_key(inst);
+ 
+ 	return inst->hfi_session_ops->session_drain(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+@@ -808,7 +808,7 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
+ 	inst->last_buffer_dequeued = false;
+ 
+ 	if (inst->state == IRIS_INST_STREAMING && hfi_ops->session_renew) {
+-		/* The flush at the end of the drain gave them back */
++		/* A flush at the end of the drain gave them back */
+ 		ret = iris_queue_internal_deferred_buffers(inst, BUF_DPB);
+ 		if (ret)
+ 			return ret;
+@@ -830,7 +830,7 @@ int iris_vdec_stop_cmd(struct iris_inst *inst)
+ 		inst->drain_held = true;
+ 		inst->held_before_drain = iris_vdec_held_buffers(inst);
+ 	} else {
+-		inst->drain_empty = inst->sequence_known && inst->refs_flushed;
++		inst->drain_empty = inst->refs_flushed;
+ 		ret = hfi_ops->session_drain(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+ 		if (ret)
+ 			return ret;
