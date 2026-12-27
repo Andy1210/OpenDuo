@@ -1,0 +1,120 @@
+From 23a50269385e45591251359a4eebd47479e0ae05 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 13:38:01 +0100
+Subject: [PATCH 238/243] media: iris: gen1: forget a drain that ends in a
+ flush or a stop
+
+A stop of the capture queue during a drain flushes the input and the
+output. The driver forgets the drain then, but the firmware may still
+report its end during the flush, and that stays set. With the next drain
+the driver takes that for ended at once, and flushes only the output at the
+next stop. An output flush in an unfinished drain stops the firmware, for
+all clients:
+
+  firmware: failure reason:
+  decoders/common/src/video_decoder.c:1577
+
+Seen on SM8350 in each of 9 rounds of the same calls, and in none of 10
+with this.
+
+Forget both. Only a client that stops the bitstream queue alone has the
+last buffer of the drain by then and has to answer it, as it has to if the
+drain ended before.
+
+The driver answers each end of a drain, and each change of the format, with
+a flush of the output. Both can come while the session is being stopped:
+the end of a drain without any picture before it comes only then, and the
+first format may just have been found. The firmware refuses a flush at that
+point, and the client has to open the device again, after a seek at the
+wrong moment. Do not send the flush while the session stops.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../platform/qcom/iris/iris_hfi_gen1_command.c    | 15 ++++++++++++---
+ .../platform/qcom/iris/iris_hfi_gen1_response.c   |  7 +++++--
+ drivers/media/platform/qcom/iris/iris_instance.h  |  2 ++
+ 3 files changed, 19 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index dea119c86de7..6711f014574f 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -356,9 +356,16 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 				ret = iris_wait_for_session_response(inst, true);
+ 			}
+ 
+-			/* The end marker of a drain went with the input */
+-			if (!ret && flush_type == HFI_FLUSH_ALL)
+-				iris_inst_change_sub_state(inst, IRIS_INST_SUB_DRAIN, 0);
++			/*
++			 * The end marker of a drain went with the input, or came
++			 * out just now. A client that keeps the capture queue has
++			 * the last buffer then, and has to answer it.
++			 */
++			if (!ret && flush_type == HFI_FLUSH_ALL &&
++			    (V4L2_TYPE_IS_CAPTURE(plane) ||
++			     !(inst->sub_state & IRIS_INST_SUB_DRAIN_LAST)))
++				iris_inst_change_sub_state(inst, IRIS_INST_SUB_DRAIN |
++							   IRIS_INST_SUB_DRAIN_LAST, 0);
+ 		} else if (inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES) {
+ 			/* The driver's own flush, sent with the report of the change */
+ 			if (inst->flush_responses_pending) {
+@@ -366,11 +373,13 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 				iris_wait_for_session_response(inst, true);
+ 			}
+ 
++			inst->session_stopping = true;
+ 			reinit_completion(&inst->completion);
+ 			iris_hfi_gen1_packet_session_cmd(inst, &pkt, HFI_CMD_SESSION_STOP);
+ 			ret = iris_hfi_queue_cmd_write(inst, &pkt, pkt.shdr.hdr.size);
+ 			if (!ret)
+ 				ret = iris_wait_for_session_response(inst, false);
++			inst->session_stopping = false;
+ 
+ 			/*
+ 			 * The next start sets a new set of internal buffers:
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 9b53346bc8c3..520eeb94ebe5 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -214,7 +214,9 @@ static void iris_hfi_gen1_event_seq_changed(struct iris_inst *inst,
+ 
+ 	inst->sequence_known = true;
+ 
+-	if (inst->state != IRIS_INST_ERROR && !(inst->sub_state & IRIS_INST_SUB_FIRST_IPSC)) {
++	/* The firmware refuses a flush, and the session with it, while it stops */
++	if (inst->state != IRIS_INST_ERROR && !(inst->sub_state & IRIS_INST_SUB_FIRST_IPSC) &&
++	    !inst->session_stopping) {
+ 
+ 		flush_pkt.shdr.hdr.size = sizeof(struct hfi_session_flush_pkt);
+ 		flush_pkt.shdr.hdr.pkt_type = HFI_CMD_SESSION_FLUSH;
+@@ -531,7 +533,8 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
+ 		offset = com_pkt->offset;
+ 	}
+ 
+-	if ((hfi_flags & HFI_BUFFERFLAG_EOS) && !filled_len) {
++	/* At a stop comes the end of a drain without a picture: too late for a flush */
++	if ((hfi_flags & HFI_BUFFERFLAG_EOS) && !filled_len && !inst->session_stopping) {
+ 		reinit_completion(&inst->flush_completion);
+ 
+ 		flush_pkt.shdr.hdr.size = sizeof(struct hfi_session_flush_pkt);
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index f19b71eec71e..f86470b7e7c6 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -95,6 +95,7 @@ struct iris_saved_format {
+  * @prev_format: the format before the last source change in the middle of a stream
+  * @session_used: the firmware session has been started before
+  * @session_lost: the session was closed and the firmware has not confirmed its end
++ * @session_stopping: the firmware was asked to stop the session
+  * @session_stale: the firmware session knows a format that is not the client's
+  * @last_buf_ns: start time of received input buffer for current one second FPS window
+  * @frame_counter: input buffer counter for current one second FPS window
+@@ -153,6 +154,7 @@ struct iris_inst {
+ 	u32				held_before_drain;
+ 	bool				session_used;
+ 	bool				session_lost;
++	bool				session_stopping;
+ 	bool				session_stale;
+ 	struct iris_saved_format	prev_format;
+ 	u64				last_buf_ns;

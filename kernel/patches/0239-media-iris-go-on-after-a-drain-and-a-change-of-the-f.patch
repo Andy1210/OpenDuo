@@ -1,0 +1,55 @@
+From 2f5215a115352d92addc8ca7c28eab2b030241cb Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 18:59:47 +0100
+Subject: [PATCH 239/243] media: iris: go on after a drain and a change of the
+ format at once
+
+A client that restarts only the bitstream queue after the end of a drain
+leaves the drain to be answered. If the new stream has another format, or a
+new session reports the same one again (each start of a VP9 stream), both
+are pending when the client starts the capture queue. The driver takes the
+start for the answer to the drain only: a gen1 firmware is never told to go
+on, is sent buffers that it refuses, and the client waits for ever. The
+drain stays set, so that all later buffers are kept back, too.
+
+The start of the capture queue answers both: go on after the change, and
+forget the drain.
+
+Seen with a model of the firmware.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_common.c | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_common.c b/drivers/media/platform/qcom/iris/iris_common.c
+index d3195f2daf3a..eb7d62f102e1 100644
+--- a/drivers/media/platform/qcom/iris/iris_common.c
++++ b/drivers/media/platform/qcom/iris/iris_common.c
+@@ -103,10 +103,15 @@ int iris_process_streamon_output(struct iris_inst *inst)
+ 	drc_active = inst->sub_state & IRIS_INST_SUB_DRC &&
+ 		inst->sub_state & IRIS_INST_SUB_DRC_LAST;
+ 
++	/*
++	 * Both, when a client has started only the bitstream queue again after
++	 * the end of a drain, and the new stream has another format. This start
++	 * answers the drain, too.
++	 */
+ 	if (drc_active)
+ 		clear_sub_state = IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST;
+-	else if (drain_active)
+-		clear_sub_state = IRIS_INST_SUB_DRAIN | IRIS_INST_SUB_DRAIN_LAST;
++	if (drain_active)
++		clear_sub_state |= IRIS_INST_SUB_DRAIN | IRIS_INST_SUB_DRAIN_LAST;
+ 
+ 	/* Input internal buffer reconfiguration required in case of resolution change */
+ 	if (first_ipsc || drc_active) {
+@@ -123,7 +128,7 @@ int iris_process_streamon_output(struct iris_inst *inst)
+ 
+ 	if (inst->state == IRIS_INST_INPUT_STREAMING &&
+ 	    inst->sub_state & IRIS_INST_SUB_INPUT_PAUSE) {
+-		if (!drain_active)
++		if (drc_active || !drain_active)
+ 			ret = hfi_ops->session_resume_drc(inst,
+ 							  V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+ 		else if (hfi_ops->session_resume_drain)
