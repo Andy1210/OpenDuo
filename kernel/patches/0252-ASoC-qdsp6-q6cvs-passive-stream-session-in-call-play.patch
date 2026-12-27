@@ -1,7 +1,7 @@
 From b7d4ab2b1b4eab5e1aea63d8f0d38d6901a20d39 Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 18:24:00 -0500
-Subject: [PATCH 216/222] ASoC: qdsp6: q6cvs: passive stream session + in-call
+Subject: [PATCH 252/258] ASoC: qdsp6: q6cvs: passive stream session + in-call
  playback/record commands
 
 The modem owns the voice stream of a call. Open a passive control

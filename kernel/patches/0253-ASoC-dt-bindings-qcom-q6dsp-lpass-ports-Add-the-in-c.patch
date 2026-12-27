@@ -1,7 +1,7 @@
 From 9d7b5cb232ec13f0536b2cb7d1d72ffc27f2a3da Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 09:39:30 -0500
-Subject: [PATCH 217/222] ASoC: dt-bindings: qcom,q6dsp-lpass-ports: Add the
+Subject: [PATCH 253/258] ASoC: dt-bindings: qcom,q6dsp-lpass-ports: Add the
  in-call pseudo-ports
 
 What is played into one DSP pseudo-port is mixed into the uplink of a

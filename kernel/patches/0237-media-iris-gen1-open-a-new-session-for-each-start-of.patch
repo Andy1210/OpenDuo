@@ -1,0 +1,52 @@
+From 54380b82069fcb38f755caf4707d23c9db5b8459 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 13:08:02 +0100
+Subject: [PATCH 237/243] media: iris: gen1: open a new session for each start
+ of a VP9 stream
+
+A VP9 session that is stopped at a change of the format and loaded again
+crashes the firmware, for all clients, at a later flush:
+
+  firmware: failure reason: decoders/vpx/src/vpx_decoder.c:5655
+
+The driver opens a new session if it knows of the change. The firmware can
+also meet it between the last bitstream buffer and the command to stop, and
+then the driver took the old session when the capture queue was started
+first. With the same calls over and over on SM8350, about every second
+round crashed.
+
+Open a new session for each start of a VP9 stream: 20 rounds without a
+crash.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 702fe2fb050d..dea119c86de7 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -194,8 +194,10 @@ static int iris_hfi_gen1_session_close(struct iris_inst *inst)
+  * report: give it a session that knows nothing yet. The same when a change of
+  * the format was dropped with the old session (session_stale): the firmware
+  * takes the new format for known, the client has the buffers of the old one.
+- * And a VP9 session loaded again after that crashes the firmware at its first
+- * flush (an assertion in vpx_decoder.c).
++ * And a VP9 session loaded again after that crashes the firmware at a later
++ * flush (an assertion in vpx_decoder.c), also if the firmware met the change
++ * while it was told to stop, and the driver has not seen it: open a new one for
++ * each start.
+  *
+  * The codec is told once, when the session is opened: another one needs another
+  * session, too.
+@@ -215,7 +217,8 @@ static int iris_hfi_gen1_session_renew(struct iris_inst *inst)
+ 
+ 	if (inst->codec == inst->session_codec &&
+ 	    (!inst->session_used ||
+-	     (state == IRIS_INST_OUTPUT_STREAMING && !inst->session_stale)))
++	     (state == IRIS_INST_OUTPUT_STREAMING && !inst->session_stale &&
++	      inst->codec != V4L2_PIX_FMT_VP9)))
+ 		return 0;
+ 
+ 	reinit_completion(&inst->completion);

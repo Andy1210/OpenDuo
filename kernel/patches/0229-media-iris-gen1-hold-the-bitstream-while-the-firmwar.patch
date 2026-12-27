@@ -1,0 +1,212 @@
+From 81ac85bb49ac72213576b08b7ceaf80b05d063b5 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 11:34:28 +0100
+Subject: [PATCH 229/243] media: iris: gen1: hold the bitstream while the
+ firmware has no output
+
+A client may stop the capture queue in the middle of a stream and leave
+the bitstream queue running. The driver flushes the session then, but goes
+on to give the firmware each bitstream buffer that the client queues. The
+firmware parses them without any buffer for the pictures. When it gets
+some with the next VIDIOC_STREAMON, it has the hardware write to an
+address that is none of them:
+
+  arm-smmu 15000000.iommu: Unhandled context fault: fsr=0x402,
+  iova=0x64081700, fsynr=0x1a0011, cbfrsynra=0x2500, cb=9
+
+All buffers are far above that address. The firmware stops with an
+exception, for all clients. An H.264 stream of 320x240 and two pictures
+queued between the stop and the start are enough on SM8350. It is the same
+with bitstream that is queued after V4L2_DEC_CMD_STOP, when the client
+restarts the capture queue to go on after the drain.
+
+Keep the bitstream buffers in the driver until the capture queue runs and
+the firmware has its buffers, or until V4L2_DEC_CMD_START. The same for
+the end marker of a drain, which must not overtake the buffers before it.
+A change of the format is not affected: the firmware waits by itself until
+the client has reacted.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../media/platform/qcom/iris/iris_instance.h  |  4 +
+ drivers/media/platform/qcom/iris/iris_vb2.c   |  2 +
+ drivers/media/platform/qcom/iris/iris_vdec.c  | 90 ++++++++++++++++++-
+ drivers/media/platform/qcom/iris/iris_vdec.h  |  1 +
+ 4 files changed, 93 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index ceaaaff24b51..80a4247abf78 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -87,6 +87,8 @@ struct iris_saved_format {
+  * @session_codec: codec the firmware session was opened for, 0 without a session
+  * @last_buffer_dequeued: a flag to indicate that last buffer is sent by driver
+  * @sequence_known: the firmware has reported the stream's format since the session was started
++ * @drain_held: a drain waits, with the bitstream before it, for the capture queue
++ * @held_before_drain: how many of the bitstream buffers kept back belong before it
+  * @prev_format: the format before the last source change in the middle of a stream
+  * @session_used: the firmware session has been started before
+  * @session_lost: the session was closed and the firmware has not confirmed its end
+@@ -141,6 +143,8 @@ struct iris_inst {
+ 	u32				session_codec;
+ 	bool				last_buffer_dequeued;
+ 	bool				sequence_known;
++	bool				drain_held;
++	u32				held_before_drain;
+ 	bool				session_used;
+ 	bool				session_lost;
+ 	bool				session_stale;
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index c38d58cecfb7..e2dddabdd446 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -236,6 +236,8 @@ int iris_vb2_start_streaming(struct vb2_queue *q, unsigned int count)
+ 			ret = iris_queue_internal_deferred_buffers(inst, BUF_DPB);
+ 			if (!ret)
+ 				ret = iris_queue_deferred_buffers(inst, BUF_OUTPUT);
++			if (!ret && buf_type == BUF_OUTPUT)
++				ret = iris_vdec_release_input(inst);
+ 		}
+ 	} else {
+ 		if (inst->state == IRIS_INST_STREAMING) {
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index b45769e1a934..aa817231895c 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -495,6 +495,7 @@ int iris_vdec_streamon_input(struct iris_inst *inst)
+ 	}
+ 
+ 	inst->frame_counter = 0;
++	inst->drain_held = false;
+ 
+ 	return iris_process_streamon_input(inst);
+ }
+@@ -537,6 +538,72 @@ int iris_vdec_streamon_output(struct iris_inst *inst)
+ 	return ret;
+ }
+ 
++/*
++ * A gen1 firmware goes on with the bitstream when it has no capture buffers: the
++ * client stopped that queue in the middle of a stream, or the stream was drained.
++ * Once it gets new ones it stops with an assertion, or has the hardware write to
++ * an address that it made up. Keep the bitstream back until the capture queue is
++ * started, or the client goes on after the drain. At a change of format the
++ * firmware waits by itself.
++ */
++static bool iris_vdec_holds_input(struct iris_inst *inst)
++{
++	if (!inst->sequence_known || !(inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES) ||
++	    inst->sub_state & IRIS_INST_SUB_FIRST_IPSC)
++		return false;
++
++	if (inst->sub_state & IRIS_INST_SUB_DRAIN)
++		return true;
++
++	return inst->state == IRIS_INST_INPUT_STREAMING &&
++		!(inst->sub_state & IRIS_INST_SUB_DRC);
++}
++
++static u32 iris_vdec_held_buffers(struct iris_inst *inst)
++{
++	struct v4l2_m2m_buffer *buffer, *n;
++	u32 count = 0;
++
++	v4l2_m2m_for_each_src_buf_safe(inst->m2m_ctx, buffer, n) {
++		if (to_iris_buffer(&buffer->vb)->attr & BUF_ATTR_DEFERRED)
++			count++;
++	}
++
++	return count;
++}
++
++/* The firmware can go on: send what was kept back */
++int iris_vdec_release_input(struct iris_inst *inst)
++{
++	struct v4l2_m2m_buffer *buffer, *n;
++	struct iris_buffer *buf;
++	int ret;
++
++	if (inst->state != IRIS_INST_STREAMING || !inst->sequence_known)
++		return 0;
++
++	if (!inst->drain_held)
++		return iris_vdec_holds_input(inst) ? 0 :
++			iris_queue_deferred_buffers(inst, BUF_INPUT);
++
++	/* The end marker behind what was queued before it, the rest after the drain */
++	v4l2_m2m_for_each_src_buf_safe(inst->m2m_ctx, buffer, n) {
++		if (!inst->held_before_drain)
++			break;
++		buf = to_iris_buffer(&buffer->vb);
++		if (!(buf->attr & BUF_ATTR_DEFERRED))
++			continue;
++		ret = iris_queue_buffer(inst, buf);
++		if (ret)
++			return ret;
++		inst->held_before_drain--;
++	}
++
++	inst->drain_held = false;
++
++	return inst->hfi_session_ops->session_drain(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++}
++
+ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
+ {
+ 	struct iris_buffer *buf = to_iris_buffer(vbuf);
+@@ -586,6 +653,11 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
+ 		return 0;
+ 	}
+ 
++	if (buf->type == BUF_INPUT && iris_vdec_holds_input(inst)) {
++		buf->attr |= BUF_ATTR_DEFERRED;
++		return 0;
++	}
++
+ 	iris_scale_power(inst);
+ 
+ 	return iris_queue_buffer(inst, buf);
+@@ -660,7 +732,11 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
+ 		return -EBUSY;
+ 	}
+ 
+-	return iris_inst_change_sub_state(inst, clear_sub_state, 0);
++	ret = iris_inst_change_sub_state(inst, clear_sub_state, 0);
++	if (ret)
++		return ret;
++
++	return iris_vdec_release_input(inst);
+ }
+ 
+ int iris_vdec_stop_cmd(struct iris_inst *inst)
+@@ -668,9 +744,15 @@ int iris_vdec_stop_cmd(struct iris_inst *inst)
+ 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
+ 	int ret;
+ 
+-	ret = hfi_ops->session_drain(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+-	if (ret)
+-		return ret;
++	if (iris_vdec_holds_input(inst)) {
++		/* Not before the bitstream that it ends */
++		inst->drain_held = true;
++		inst->held_before_drain = iris_vdec_held_buffers(inst);
++	} else {
++		ret = hfi_ops->session_drain(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++		if (ret)
++			return ret;
++	}
+ 
+ 	return iris_inst_change_sub_state(inst, 0, IRIS_INST_SUB_DRAIN);
+ }
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.h b/drivers/media/platform/qcom/iris/iris_vdec.h
+index 16ebb2385a24..c5ea68b621a7 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.h
++++ b/drivers/media/platform/qcom/iris/iris_vdec.h
+@@ -19,6 +19,7 @@ void iris_vdec_save_format(struct iris_inst *inst);
+ void iris_vdec_drop_src_change(struct iris_inst *inst);
+ int iris_vdec_streamon_input(struct iris_inst *inst);
+ int iris_vdec_streamon_output(struct iris_inst *inst);
++int iris_vdec_release_input(struct iris_inst *inst);
+ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf);
+ int iris_vdec_start_cmd(struct iris_inst *inst);
+ int iris_vdec_stop_cmd(struct iris_inst *inst);

@@ -1,7 +1,7 @@
 From d1e8d2216dd2d56a54862dadd9078bc4d381511c Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 20:46:13 -0500
-Subject: [PATCH 221/222] ASoC: qcom: common: Allow a DSP back end without a
+Subject: [PATCH 257/258] ASoC: qcom: common: Allow a DSP back end without a
  codec
 
 A back end that lives entirely inside the DSP, such as the q6afe in-call

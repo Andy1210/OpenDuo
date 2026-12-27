@@ -1,7 +1,7 @@
 From 75eac2ee1a806e18b4b4a434666d4f3195e2180a Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 20:46:13 -0500
-Subject: [PATCH 222/222] arm64: dts: qcom: sm8350-microsoft-surface-duo2: Add
+Subject: [PATCH 258/258] arm64: dts: qcom: sm8350-microsoft-surface-duo2: Add
  the in-call music and record links
 
 Back-end links for the q6afe pseudo-ports VOICE_PLAYBACK_TX (in-call

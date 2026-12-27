@@ -1,7 +1,7 @@
 From 53f19d55abf11031a0134c0f522557d340c74eb4 Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 09:39:30 -0500
-Subject: [PATCH 218/222] ASoC: qdsp6: q6afe: in-call record/playback
+Subject: [PATCH 254/258] ASoC: qdsp6: q6afe: in-call record/playback
  pseudo-ports (0x8003-0x8005)
 
 The DSP offers a call's audio as AFE ports of their own: 0x8003 gives the
