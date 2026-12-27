@@ -99,7 +99,8 @@ static void model_clips(void) {
                                    V4L2_PIX_FMT_VP9};
   static const uint32_t size[][2] = {
       {320, 240}, {640, 360}, {854, 480}, {720, 1280}, {1920, 1080}};
-  /* Behind the structure: SEI and slice of an H.264 picture, or a slice of HEVC */
+  /* Behind the structure: SEI and slice of an H.264 picture, or a slice of HEVC
+   */
   enum { KEY, INTER, RECOVERY, LEADING, KINDS };
   static const uint8_t h264[KINDS][11] = {
       {0, 0, 1, 0x65, 0xb0},
@@ -2152,9 +2153,9 @@ static int way_capture_again(struct player *p, const struct clip *c,
 }
 
 /*
- * After a drain in the middle comes no place for long where a decoder can start,
- * as in a stream with an intra refresh. The pictures may be wrong, but there
- * have to be some again.
+ * After a drain in the middle comes no place for long where a decoder can
+ * start, as in a stream with an intra refresh. The pictures may be wrong, but
+ * there have to be some again.
  */
 static int way_no_start(struct player *p, const struct clip *c,
                         struct result *res) {
@@ -2296,15 +2297,14 @@ static int run_streams(void) {
       else if (r)
         verdict = "FAILED";
       else
-        verdict = way[w].drain && res.bad                       ? "DIFFERENT"
+        verdict = way[w].drain && res.bad                         ? "DIFFERENT"
                   : way[w].exact && !odd && (res.want || res.bad) ? "DIFFERENT"
                                                                   : "note";
       different += !strcmp(verdict, "DIFFERENT");
-      printf(
-          "stream %-9s %s: of %d pictures %d lost, %d wrong; %d others, %d "
-          "between%s%s\n",
-          verdict, line, res.want, res.lost, res.bad, res.other, res.between,
-          r ? "; " : "", r ? strerror(-r) : "");
+      printf("stream %-9s %s: of %d pictures %d lost, %d wrong; %d others, %d "
+             "between%s%s\n",
+             verdict, line, res.want, res.lost, res.bad, res.other, res.between,
+             r ? "; " : "", r ? strerror(-r) : "");
       fflush(stdout);
       bad |= !!r;
       if (r) /* the driver may have to start the firmware again */
