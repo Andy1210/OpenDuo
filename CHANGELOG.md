@@ -60,6 +60,8 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   calibration.
 - hexagonrpcd: a use after free, a read out of bounds and a wrong `fflush` that
   the sensor DSP could reach.
+- The pointer of an X11 program (Xwayland) changes its shape again: it kept the
+  first one, an arrow where a text or resize pointer belonged.
 - The notifications of an available or finished update, and "Pen paired",
   never appeared: `busctl` took their timeout of -1 for an option.
 - A newly paired Surface pen that BlueZ shows late is still marked trusted.
