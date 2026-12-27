@@ -10,6 +10,7 @@ motor: L9 main, L11 telephoto, 2.96 V as the vendor tree asks). Link them
 to their sensors with lens-focus.
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  .../qcom/sm8350-microsoft-surface-duo2.dts    | 24 +++++++++++++++++--
  1 file changed, 22 insertions(+), 2 deletions(-)

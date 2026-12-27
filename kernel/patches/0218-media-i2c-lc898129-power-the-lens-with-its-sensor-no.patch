@@ -13,6 +13,7 @@ it (a stateless device link). The lens is then on exactly while its sensor
 runs, and a position set while it is off is applied at the next power on.
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/media/i2c/lc898129.c | 55 +++++++++++++++++++++++++++---------
  1 file changed, 41 insertions(+), 14 deletions(-)

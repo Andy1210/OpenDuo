@@ -13,6 +13,7 @@ Stabilisation is left off.
 Tested on the Surface Duo 2 (main IMX563 and telephoto IMX481 modules).
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/media/i2c/Kconfig    |  12 ++
  drivers/media/i2c/Makefile   |   1 +

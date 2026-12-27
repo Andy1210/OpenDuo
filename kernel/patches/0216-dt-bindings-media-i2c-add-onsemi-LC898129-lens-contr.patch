@@ -8,6 +8,7 @@ Document the autofocus and stabilisation controller used in the main and
 telephoto camera modules of the Microsoft Surface Duo 2.
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  .../bindings/media/i2c/onnn,lc898129.yaml     | 58 +++++++++++++++++++
  1 file changed, 58 insertions(+)

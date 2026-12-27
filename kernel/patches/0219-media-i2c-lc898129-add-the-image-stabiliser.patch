@@ -10,6 +10,7 @@ the stabiliser in movie mode. The setting is applied again each time the
 controller is powered.
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/media/i2c/lc898129.c | 42 +++++++++++++++++++++++++++++++++---
  1 file changed, 39 insertions(+), 3 deletions(-)
