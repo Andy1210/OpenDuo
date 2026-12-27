@@ -1,0 +1,31 @@
+From e234461cb54d9feb752993576dac938bd7b00411 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 22:33:30 +0100
+Subject: [PATCH 242/243] media: iris: decoder: mark the last buffer of every
+ drain
+
+The driver flags only the first last buffer until a queue is started again.
+V4L2_DEC_CMD_START ends a drain, too, but does not clear the note, so the
+next drain has no last buffer, and the client waits for it for ever. The
+encoder's V4L2_ENC_CMD_START clears it already.
+
+Seen with a model of the firmware.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vdec.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index a762855074ea..124af04ada30 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -800,6 +800,8 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
+ 	if (ret)
+ 		return ret;
+ 
++	inst->last_buffer_dequeued = false;
++
+ 	if (inst->state == IRIS_INST_STREAMING && hfi_ops->session_renew) {
+ 		/* The flush at the end of the drain gave them back */
+ 		ret = iris_queue_internal_deferred_buffers(inst, BUF_DPB);

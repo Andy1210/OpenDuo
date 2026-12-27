@@ -1,0 +1,30 @@
+From 8e596e25dd0bcbd9058350b9aaf3afe1cc305211 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 23:38:04 +0100
+Subject: [PATCH 223/243] media: iris: do not put a runtime PM reference twice
+
+pm_runtime_resume_and_get() drops its reference itself when it fails.
+iris_hfi_queue_cmd_write() dropped it again, so that the count of another
+user could be used up and the core suspended under it.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_hfi_queue.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_queue.c b/drivers/media/platform/qcom/iris/iris_hfi_queue.c
+index bf6db23b53e2..107b597135fa 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_queue.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_queue.c
+@@ -130,9 +130,10 @@ int iris_hfi_queue_cmd_write(struct iris_core *core, void *pkt, u32 pkt_size)
+ {
+ 	int ret;
+ 
++	/* On failure it has put the reference back itself */
+ 	ret = pm_runtime_resume_and_get(core->dev);
+ 	if (ret < 0)
+-		goto exit;
++		return ret;
+ 
+ 	mutex_lock(&core->lock);
+ 	ret = iris_hfi_queue_cmd_write_locked(core, pkt, pkt_size);

@@ -1,0 +1,36 @@
+From 36818acfa8d19c392fa34060438c76560f8bce3a Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 23:38:36 +0100
+Subject: [PATCH 224/243] media: iris: gen1: ignore the events of closed
+ sessions
+
+An event for a session that the driver does not know is taken for an
+error of the system: the core is restarted, and the sessions of all
+clients end. An error of a session that was closed in the meantime is
+none of that. Ignore session events without a session, as the venus
+driver does.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 6839adcbc345..78b5532e9143 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -293,6 +293,14 @@ iris_hfi_gen1_sys_event_notify(struct iris_core *core, void *packet)
+ {
+ 	struct hfi_msg_event_notify_pkt *pkt = packet;
+ 
++	/* A late event of a session that is closed by now: no concern of the others */
++	if (pkt->event_id == HFI_EVENT_SESSION_ERROR ||
++	    pkt->event_id == HFI_EVENT_SESSION_SEQUENCE_CHANGED) {
++		dev_dbg(core->dev, "event %x of the closed session %x\n",
++			pkt->event_id, pkt->shdr.session_id);
++		return;
++	}
++
+ 	if (pkt->event_id == HFI_EVENT_SYS_ERROR)
+ 		dev_err(core->dev, "sys error (type: %x, session id:%x, data1:%x, data2:%x)\n",
+ 			pkt->event_id, pkt->shdr.session_id, pkt->event_data1,

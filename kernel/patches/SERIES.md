@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 215 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 251 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -515,6 +515,151 @@ What is left, and why:
 | 0213 | 1 | media: iris | gen1: give the encoder the selected picture size | first | a 1920x1080 stream said 1920x1088, with GStreamer too: the selected crop goes to the firmware, as venus sends it, for input and output or for neither (the input alone is an upscale and crashes the firmware). A client that selects none (FFmpeg) still gets 1088 lines |
 | 0214 | 1 | media: iris | gen1: let the firmware report its errors | first | the firmware refused good VP9 frames at random ("unsupported stream"), in plain playback and most of all in seeks: it polls too briefly for the hardware's header parser. With its error messages on, as venus always has them, it goes on and the pictures are right |
 | 0215 | 1 | media: iris | take the core lock to look for an instance | first | a REQBUFS walked the list of open instances without the lock: a kernel oops (and a restart) while another client opened and closed the decoder in a loop. Older than this series |
+| 0216 | 1 | media: iris | keep an instance until its last message is handled | first | close() freed the m2m context and then ended the session, and the interrupt thread could still hold an instance being freed: a use after free, for the decoder too |
+| 0217 | 1 | media: v4l2-mem2mem | wait for the job work before freeing the device | first | v4l2_m2m_release() with the job work still queued or running: a use after free at close(), most likely after a crash of the firmware. In the core, for every m2m driver |
+| 0218 | 1 | media: iris | open the session for VIDIOC_CREATE_BUFS, too | first | with CREATE_BUFS alone nothing checked the picture size and no session was opened, and yet the queues started; each such client left 200 KB lent to the non-pixel VM |
+| 0219 | 1 | media: iris | give every session an id of its own | first | the id was a hash of the instance's address, which the next instance often gets again: a late answer went to the wrong session |
+| 0220 | 1 | media: iris | decoder: keep the size of capture buffers up to date | first | S_FMT of OUTPUT changed the capture format's width and height, not its buffer size and stride |
+| 0221 | 1 | media: iris | decoder: open a new session for another codec or size | first | after 0204, 0207. Another codec on an open device works with free buffers in every order; -EBUSY only while the session is loaded (OUTPUT alone stopped) and with gen2. The internal buffers could be sized for another codec than the firmware's |
+| 0222 | 1 | media: iris | decoder: check that the capture buffers are large enough | first | when they go to the firmware, not only at QBUF: at STREAMON (-EINVAL), at a QBUF during a change of size (kept back), at V4L2_DEC_CMD_START after the stream has grown (-EBUSY, the internal buffers count too) |
+| 0223 | 1 | media: iris | do not put a runtime PM reference twice | first | after a failed resume |
+| 0224 | 1 | media: iris | gen1: ignore the events of closed sessions | first | an error of a session just closed restarted the core for everybody |
+| 0225 | 1 | media: iris | gen1: limit the debug messages read at once | first | after 0214; a message shorter than a word is an error |
+| 0226 | 1 | media: iris | give the buffers of a queue that did not start back as queued | first | a kernel warning when the capture queue cannot be started, after a crash for example; seen on the PC |
+| 0227 | 1 | media: iris | send nothing to the sessions of a firmware that is gone | first | after a crash the new firmware got the commands to stop and end the old sessions, and close() waited seconds for answers; seen on the PC |
+| 0228 | 1 | media: iris | decoder: limit the size that a client sets | first | S_FMT with 0 or 0xffffffff came to the firmware as a size of 0: an assertion (video_decoder.c:3375), and a kernel warning in vb2 at REQBUFS |
+| 0229 | 1 | media: iris | gen1: hold the bitstream while the firmware has no output | first | CAPTURE stopped in the middle of a stream (or a drain under way) while bitstream still went to the firmware: it parsed it without capture buffers, and the hardware then wrote to an address that nobody had given it (context faults on stream 0x2500), or the firmware stopped. The bitstream waits in the driver now until CAPTURE runs again |
+| 0230 | 1 | media: iris | gen1: keep the capture buffers until the session is loaded | first | CAPTURE started before OUTPUT, then QBUF: error 0x1006, "error in ftb done", the session lost |
+| 0231 | 1 | media: iris | gen1: open a new session after a stream that made no sense | first | bitstream in which the firmware found no stream, then a new start: an assertion (video_decoder_utils.c:3056). Not seen since, the cause is likely, not proved |
+| 0232 | 1 | media: iris | tell the clients of a lost session | first | after a crash of the firmware QBUF went on without an error, and a client could loop for ever: poll() and DQBUF report it now, for the encoder too |
+| 0233 | 1 | media: iris | gen1: restart a firmware that does not answer | first | the firmware can hang without its watchdog: every later session waited in vain, until the module was loaded again. When a command gets no answer, and no other message came either, the driver restarts the core. Messages that wait for the interrupt thread mean that the firmware lives (review, fix 0003: a client that held its instance for a second made the driver restart the firmware for everybody) |
+| 0234 | 1 | media: iris | gen1: no START command after a change of the format | first | changes 0222: V4L2_DEC_CMD_START after a source change is always -EBUSY. The firmware hears of the new format only when CAPTURE is started: error 0x1009, the session lost |
+| 0235 | 1 | media: iris | gen1: skip pictures without a reference | first | a client that goes on after a drain in the middle of a VP9 stream: a division by zero in the firmware; H.264 pictures after a restart of CAPTURE and a drain at once: a write to an address the firmware made up. These pictures are given back without being decoded, up to the next key frame. A buffer with parameter sets alone is passed on, and does not count as a picture (review, fix 0004, changed). H.264 without IDR pictures: see "Known" below |
+| 0236 | 1 | media: iris | gen1: keep capture buffers back while they are flushed | first | a QBUF of a large enough buffer between a source change and STREAMOFF, or a start of OUTPUT alone there (review, fix 0001): error 0x1009, the session lost. A QBUF at the end of a drain, or a START in that moment, which waits for the flush now (review, fix 0005, changed): in rare cases the firmware hung, in ordinary use of VP9 |
+| 0237 | 1 | media: iris | gen1: open a new session for each start of a VP9 stream | first | after 0207, which missed a change of size that the firmware met while it was stopped: vpx_decoder.c:5655 at a later flush, in 21 of 38 rounds of the same calls; 0 of 20 with it |
+| 0238 | 1 | media: iris | gen1: forget a drain that ends in a flush or a stop | first | the end of a drain that came during the flush of a stopped CAPTURE counted for the next drain, too: an output flush alone, and the firmware stopped (video_decoder.c:1577), in 9 of 9 rounds of the same calls; 0 of 10 with it. And the end of a drain, or a new format, that comes with the stop of the session is not answered with a flush, which cost the client its session |
+| 0239 | 1 | media: iris | go on after a drain and a change of the format at once | first | OUTPUT alone started again after the end of a drain, as the V4L2 text has it for a seek, then another size, or any VP9 stream since 0237: the client waited for ever (review, fix 0002). Older than this series, but 0237 made it more common; gen2 has the same code and was not tried |
+| 0240 | 1 | media: iris | take a buffer that was not sent off the queue | first | a QBUF just after a crash of the firmware: the buffer was completed twice, a kernel warning (review, fix 0006). Older than this series |
+| 0241 | 1 | media: iris | gen1: queue the DPB buffers again after a drain | first | V4L2_DEC_CMD_START after the end of a drain sent the capture buffers only, not the internal ones that the flush had given back: no picture came any more. Older than this series, found by the new test that counts the pictures; how the real firmware behaves there is not known yet |
+| 0242 | 1 | media: iris | decoder: mark the last buffer of every drain | first | after V4L2_DEC_CMD_START the next drain had no last buffer, and the client waited for ever; the encoder clears that note already. Older than this series, for gen2 too; found by the same test |
+| 0243 | 1 | media: iris | gen1: send nothing to a session after its end | first | when the answer to SESSION_END was late, more commands went to the session that was gone, each waited for a second, and 0233 then took the firmware for hung and restarted it for everybody |
+| 0244 | 1 | media: iris | gen1: a key frame that was flushed is still needed | first | 0235 took a key frame for decoded as soon as it was sent. If CAPTURE stopped before that, the next pictures reached the firmware without their references (second review of 2026-12-27; proved on the model by the case "key picture flushed", not seen on a phone) |
+| 0245 | 1 | media: iris | wait for the end of a session, not for any answer | first | after 0243: a late answer to the command before it ended the wait at the close, and buffers were freed before the firmware had ended the session. Found by reading, not seen |
+| 0246 | 1 | media: iris | gen1: tell the DPB buffers of two formats apart | first | a VP9 stream that changes its size without a key frame, in plain playback: a context fault or an assertion in the firmware at the second or third size, on the released kernel too. The firmware keeps old reference buffers over the change; the driver matched a returned buffer by its index alone, took a new one for an old one and freed memory still in use. Proved on a phone |
+| 0247 | 1 | media: iris | gen1: flush both sides after a drain without a picture | first | CAPTURE (or both queues) stopped and started, a drain without a new picture, then the next H.264 picture, a key frame too: a write to nowhere. `0235` had taken it for a picture without its references. Proved on a phone |
+| 0248 | 1 | media: iris | gen1: go on at a key frame after every drain and flush | first | corrects `0235`, `0241`, `0244`: the firmware forgets its references with the end marker of a drain in H.264 and HEVC, too, and when CAPTURE alone is stopped in the middle; the pictures up to the next key frame came out wrong. They are given back without being decoded. H.264 recovery points and HEVC CRA pictures are a start, without the leading pictures behind them; so is a VP9 intra-only frame that replaces all references, which `0235` skipped (the stream then never got a format, and STREAMON was -EBUSY). Proved on a phone |
+| 0249 | 1 | media: iris | gen1: leave the buffers with the firmware after a drain | first | the driver answered the end of a drain with a flush and sent the same buffers again at START: with a slow client VP9 then stood still, and in rare cases the flush itself was not answered (3 times in some 140,000 drains). No flush there any more, but for an H.264 drain without a picture, which needs it (`0247`); a millisecond before one that follows the end of a drain at once. Proved on a phone for the standstill at START, likely for the flush without an answer |
+| 0250 | 1 | media: iris | gen1: do not wait for a key frame for ever | first | corrects `0248`: H.264 and HEVC without a place to start (intra refresh, intra pictures without a recovery point message) stayed without a picture after a drain or a restart of CAPTURE. The driver goes on after 300 pictures |
+| 0251 | 1 | media: iris | decoder: look into the bitstream for gen1 only | first | `0247` and `0248` had gen2 map and parse a picture for nothing. Found by reading, not tested on gen2 |
+
+`0216`-`0251` are for the **decoder**, which every app can open: what an audit of the
+driver (2026-12-25), two reviews, random calls on a phone and a last review
+(2026-12-26 and 27) found there. They need nothing after them. The encoder's own patches were
+written on top of `0238`, as `0239`-`0250`: they are not part of the series yet and will be
+`0252`-`0263`. Tried on the first version of `0249` with
+`git am -3`: all apply but "give the ARP buffers of lost sessions back" (`0247` there), which needs a hand, as
+`0243` has taken over the part that sends the end of a session once.
+The encoder's node stays closed to apps.
+
+The last review's six fixes, each judged again: `0001` and `0005` are folded into `0236`,
+`0003` into `0233`, `0004` into `0235`, since they correct those patches; `0002` and `0006`
+cure older faults and are `0239` and `0240`. Two are not as the review had them. `0004`: a buffer
+with parameter sets alone also counted as the picture after which nothing is missing any more, so an
+empty drain and a P picture after it would have reached the firmware as before `0235`.
+`0005`: START gives the instance's lock back while it waits, so it looks at the state
+again afterwards; and all who wait for a flush are woken, as a STREAMOFF can wait beside it.
+
+`0241`-`0243` are not from the review. The new tests of 2026-12-26, which count and compare the pictures,
+found the first two on the PC: a client that went on with V4L2_DEC_CMD_START after a drain got no
+picture any more, and no end of the next drain. `0243` came up when a lock was held for a second and a half at random.
+
+`0246`-`0248` and the first version of `0249` are what the first run on a phone (2026-12-27, `7.3.4-duo2-g3f3458e6e`) found within
+minutes. Pictures came after V4L2_DEC_CMD_START, but 22 of 120 H.264 pictures were wrong; an IDR picture after
+a drain of nothing made the hardware write to nowhere; a VP9 stream with an intra-only start never got a
+format. Tried there with switches in the module: leaving out the flush at the end of a drain does
+not keep the references (`0248`), and flushing both sides after a drain without a picture ends the crash
+(`0247`). The model knows these now.
+
+**State of `0216`-`0251` (`7.3.4-duo2-g96c0daeb0`), 2026-12-27: the whole run passed on a phone, with one known limit.**
+In one run on that kernel: the streams with a drain; every step of `scripts/duo2-decoder-test` (seeks in GStreamer and mpv,
+changes of size, cases, cuts, valid use, 2160p, several players, opens, suspend) and the encoder's short list;
+`scripts/duo2-decoder-stress run decoder` with seeds 1 and 2; all the streams: 95 right, 23 notes, none failed. The
+released kernel (`7.3.4-duo2-gaefa481a3`), in the 46 of them that it is known to live through: 36 right, 6 notes, 4 failed.
+No reset, no crash of the firmware. An earlier run on the same kernel stopped at the limit below, which the test let count as a
+failure then.
+
+- **Known limit: a single VP9 picture can stay with the firmware.** After a drain that the client answers with a restart
+  of CAPTURE (not with START), one picture and the next end marker go in; the firmware takes both, gives
+  nothing back, and the client waits for good. The picture comes out with the next flush; closing the file works. Seen
+  with a 720x1280 stream and a client that writes a log to the disk before each call. In
+  `240 drains with CAPTURE again at once` 9 of 14 runs had it, and 1 of the 2 of the whole run (1 stream of 4 there).
+  It is older than these patches: the driver of `aefa481a3` as a module on the test kernel has it, too (1 of 1 run with that
+  stream alone). On the released kernel itself 4 runs did not show it, only one of their streams being of that size.
+  No help: a flush of both sides, 100 ms before the flush, the end marker 10 ms later, the flush at the end of the
+  drain as before `0249`. The cause is not known. `decoder-stress` reports exactly this ("known: ...") and does not fail
+  for it; every other failure in that case counts.
+- `0249`: `1200 drains with START at once` stood still in 4 of 4 runs with a flush at the end of the drain, of
+  the output or of both sides. Without it: none in 3 runs with a switch in the module, none in 10 of the final
+  driver as a module (4 of them with the 720x1280 stream alone), none in the whole run. The released kernel fails there at the second
+  drain, 3 of 3 seeds, but probably for what `0241` cures. The flush that is never answered: 3 hangs in some 117 runs
+  before, none in 190 with a pause before the flush; likely, not proved.
+
+`kernel/tests/iris/run` has the driver's own code in an x86_64 kernel with KASAN and lockdep against a model of the Gen1
+firmware. This driver passed every part with seeds 1 to 3, without a complaint. The complaints about the first `0249` (a flush
+within 0.9 ms of the end of a drain) were the check's fault: a trace has the flush 2.4 ms after the message, but the model
+took the time after it had sent the message, and its thread had lost the CPU in between. It takes it before now. The model
+also gives the capture buffers back at SESSION_STOP now, as the phone does in a trace. It answers as the driver and these patches
+describe the firmware, so it cannot show that the real one takes the new sequences: it does not know the limit above.
+
+**Earlier versions on a Surface Duo 2** (2026-12-26, all with the encoder's patches on
+top, booted for the tests, not promoted). What random calls found there, each with the calls that
+show it in `scripts/lib/decoder-stress.c`:
+
+| Patch | What stopped the firmware or the driver | How sure |
+|---|---|---|
+| `0228` | a size of 0 in S_FMT: the WARNING in `vb2_core_reqbufs()`, `video_decoder.c:3375` | proved |
+| `0229` | CAPTURE stopped while bitstream is parsed: a write to an address that the firmware made up. No buffer of the driver was too small | proved |
+| `0230` | capture buffers for a session without resources: error 0x1006 | proved |
+| `0231` | `video_decoder_utils.c:3056`: a stream that made no sense, then a new one | likely, not seen since |
+| `0234`, `0236` | START, or capture buffers, during a change of the format: error 0x1009 | proved |
+| `0235` | pictures without their references: in VP9 a division by zero, in H.264 another write to nowhere | proved |
+| `0236` | a firmware that hangs at the end of a VP9 drain, in ordinary use: 2 of 8 minutes, 1 of some 700 drains. The driver restarted it, the clients lost their sessions | likely |
+| `0237` | `vpx_decoder.c:5655`, VP9 started again in the same session: 21 of 38 rounds, 0 of 20 with it | proved |
+| `0238` | `video_decoder.c:1577`: 9 of 9 rounds, 0 of 10 with it | proved |
+
+`0232` and `0233` are for a firmware that crashed or hangs; both were seen at work. The last of
+those versions, `7.3.4-duo2-gefea55872`, has `0216`-`0238` without the review's fixes. It passed
+the decoder's steps of that day's `scripts/duo2-decoder-test`, then valid use (72 rounds), the
+cases of `decoder-stress` and `careless` (111 rounds) with seed 1, and `valid` 8 more times, 60 s
+each, without a reset or a crash of the firmware.
+
+Two failures on the way there were not the driver's, and are the same on
+`7.3.4-duo2-gaefa481a3` (without these patches): `decoder-stress`'s 50 seeks ended with -EBUSY (the
+program started CAPTURE again at the last buffer of a change whose event it had dropped; it stops
+both queues then now), and FFmpeg, and mpv with it, hang for good where a stream changes its size
+(docs/hardware/video.md, "Streams that change their size").
+
+Known:
+
+- **A single VP9 picture can stay with the firmware** when it is all that comes between a drain that the client
+  answers with a restart of CAPTURE and the next drain: see above. On the released kernel's driver, too.
+- H.264 with an intra refresh and no intra pictures (the same for open groups whose intra pictures have no
+  recovery point message) has no picture at which the decoder could start again after a drain that
+  the client answers with V4L2_DEC_CMD_START, or after CAPTURE alone was restarted in the middle: 300 pictures come
+  back undecoded, then it goes on (`0250`), at first with wrong pictures. A seek (OUTPUT stopped and started) helps at once.
+- H.264 whose pictures behind a recovery point are all B pictures: they are skipped up to the next other picture,
+  after a drain or a restart of CAPTURE only.
+- After a seek the pictures come out as the firmware decodes them, as before: at an H.264 recovery point the
+  B pictures in front of it, and in a stream with intra refresh the first two rounds (some 58 pictures of 30 a
+  round), are not those of a software decoder. The released kernel gives the same ones.
+- OUTPUT alone stopped at a change of the size drops the event, but not the last buffer that came with it:
+  the client has to stop and start CAPTURE then (older).
+- A client that stops a session whose drain ended without an answer to it gets -EBUSY for a second STOP
+  (older).
+- The check of `0235` looks at a picture when it goes to the firmware. A client that writes to a buffer
+  that it has queued can change it after that, and stop the firmware as with any other nonsense
+  in a stream.
+- A firmware that hangs may still use buffers that are unmapped after a STOP or END without an answer.
 
 The first version of `0208`-`0211`, without `0212` and `0213`, on a Surface
 Duo 2 (2026-12-25, `7.3.4-duo2-g9f25e1342`, booted
