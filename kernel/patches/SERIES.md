@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 215 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 216 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -515,6 +515,7 @@ What is left, and why:
 | 0213 | 1 | media: iris | gen1: give the encoder the selected picture size | first | a 1920x1080 stream said 1920x1088, with GStreamer too: the selected crop goes to the firmware, as venus sends it, for input and output or for neither (the input alone is an upscale and crashes the firmware). A client that selects none (FFmpeg) still gets 1088 lines |
 | 0214 | 1 | media: iris | gen1: let the firmware report its errors | first | the firmware refused good VP9 frames at random ("unsupported stream"), in plain playback and most of all in seeks: it polls too briefly for the hardware's header parser. With its error messages on, as venus always has them, it goes on and the pictures are right |
 | 0215 | 1 | media: iris | take the core lock to look for an instance | first | a REQBUFS walked the list of open instances without the lock: a kernel oops (and a restart) while another client opened and closed the decoder in a loop. Older than this series |
+| 0216 | 1 | drm/msm/dp | Store the connector for the debugfs test files | first | reading `dp_test_type`, `dp_test_data` or `dp_test_active` was a NULL pointer dereference: the connector was handed over and never stored |
 
 The first version of `0208`-`0211`, without `0212` and `0213`, on a Surface
 Duo 2 (2026-12-25, `7.3.4-duo2-g9f25e1342`, booted
