@@ -42,6 +42,9 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   identity key.
 
 ### Fixed
+- The boot splash is in the middle of every screen when a USB-C monitor is
+  connected, also one that shows up late. It was far right of the middle on the
+  monitor and missing on the phone's own panels.
 - Settings > Bluetooth and Settings > Pen say in plain words why a pairing or a
   connection failed and what to do (the device is not in pairing mode, not
   reachable, its pairing is lost...) instead of BlueZ's error text, and say
