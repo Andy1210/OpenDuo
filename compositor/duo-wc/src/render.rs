@@ -552,8 +552,14 @@ pub fn send_frames(state: &DuoWc, output: &Output) -> Vec<smithay::reexports::wa
     }
     // The pointer's own picture: Xwayland sends the next shape only once the
     // last one was shown, so without this the pointer keeps one shape.
+    // Not while a touch hides it: nothing is drawn then, and a client that
+    // animates its pointer would commit and be called back without a pause.
+    // The next motion queues a redraw, which sends the callback.
     if let Some(smithay::input::pointer::CursorImageStatus::Surface(surface)) = &state.pointer.image {
-        if smithay::utils::IsAlive::alive(surface) && state.pointer_output().as_ref() == Some(output) {
+        if state.pointer.shown
+            && smithay::utils::IsAlive::alive(surface)
+            && state.pointer_output().as_ref() == Some(output)
+        {
             smithay::desktop::utils::send_frames_surface_tree(surface, output, time, None, |_, _| {
                 Some(output.clone())
             });
