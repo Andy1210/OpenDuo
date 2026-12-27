@@ -249,6 +249,15 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   [docs/hardware/dual-boot.md](docs/hardware/dual-boot.md).
 
 ### Security
+- The video decoder's driver checks what an app asks of it: sizes, buffers that
+  became too small, another codec on an open device, a file closed while the
+  firmware still answers, a queue stopped in the middle of a stream (kernel patches
+  `0216`-`0251`). Unusual calls could crash the video firmware for all apps and make
+  the hardware access memory outside the buffers. A firmware that hangs is restarted.
+  Not released yet: all tests passed on a phone (`7.3.4-duo2-g96c0daeb0`), with one known
+  limit in VP9 that the driver had before (docs/hardware/video.md).
+- A VP9 video that changes its size without a key frame no longer crashes the video
+  firmware (`0246`).
 - Firewall closed by default; SSH only in developer mode, key login only.
 - Optional encryption of user data tied to the PIN (fscrypt, direct boot,
   recovery key).

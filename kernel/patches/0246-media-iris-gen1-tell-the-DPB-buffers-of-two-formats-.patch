@@ -1,0 +1,119 @@
+From 2320b025ff7008c620cfff982ec0415548ba656a Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 27 Dec 2026 10:05:36 +0100
+Subject: [PATCH] media: iris: gen1: tell the DPB buffers of two formats apart
+
+At a change of the format the firmware keeps those of the driver's DPB
+buffers that the next pictures refer to, and gives the others back. The
+driver frees these, makes a new set, and leaves the ones that the firmware
+still has in the same list: two buffers have the same index then. When the
+firmware returns one, the driver looks for the first one with that index.
+It takes a new buffer for an old one, and frees memory at the next change
+that the hardware still reads from. This happens in a VP9 stream that
+changes its size without a key frame: a context fault or an assertion in
+the firmware, and the sessions of all clients are lost, at the second or
+third size.
+
+Compare the address, too. And do not send an old buffer again once it has
+come back, for example after a drain: it is too small, or of no use.
+
+On SM8350 a stream of four parts in three sizes failed in every one of 9
+tries. With the address compared all its pictures are the same as in
+software. H.264 and HEVC streams come with an IDR picture at a new size,
+and were not seen to fail.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_buffer.c    | 15 +++++++++++++++
+ drivers/media/platform/qcom/iris/iris_buffer.h    |  1 +
+ .../platform/qcom/iris/iris_hfi_gen1_command.c    |  4 +++-
+ .../platform/qcom/iris/iris_hfi_gen1_response.c   |  8 +++++++-
+ drivers/media/platform/qcom/iris/iris_vdec.c      |  2 ++
+ 5 files changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+index d68d0f07e24e..85290c6ef796 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -691,6 +691,21 @@ int iris_queue_buffer(struct iris_inst *inst, struct iris_buffer *buf)
+ 	return 0;
+ }
+ 
++/*
++ * The DPB buffers that the firmware has kept at a change of the format, as
++ * pictures to come refer to them: not to be sent again when they come back.
++ */
++void iris_retire_dpb_buffers(struct iris_inst *inst)
++{
++	struct iris_buffer *buffer;
++
++	if (!inst->hfi_session_ops->session_renew)
++		return;
++
++	list_for_each_entry(buffer, &inst->buffers[BUF_DPB].list, list)
++		buffer->attr |= BUF_ATTR_PENDING_RELEASE;
++}
++
+ int iris_queue_internal_deferred_buffers(struct iris_inst *inst, enum iris_buffer_type buffer_type)
+ {
+ 	struct iris_buffer *buffer, *next;
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.h b/drivers/media/platform/qcom/iris/iris_buffer.h
+index 81cf7c6fe68a..567bf642cbd1 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.h
++++ b/drivers/media/platform/qcom/iris/iris_buffer.h
+@@ -122,6 +122,7 @@ int iris_alloc_and_queue_persist_bufs(struct iris_inst *inst, enum iris_buffer_t
+ int iris_alloc_and_queue_input_int_bufs(struct iris_inst *inst);
+ int iris_release_input_internal_buffers(struct iris_inst *inst);
+ void iris_need_key(struct iris_inst *inst);
++void iris_retire_dpb_buffers(struct iris_inst *inst);
+ int iris_queue_buffer(struct iris_inst *inst, struct iris_buffer *buf);
+ bool iris_queued_buffers_fit(struct iris_inst *inst, enum iris_buffer_type buf_type);
+ bool iris_vdec_internal_buffers_fit(struct iris_inst *inst);
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 9b93e41d11e8..ea0439efcfab 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -259,7 +259,9 @@ static int iris_hfi_gen1_session_renew(struct iris_inst *inst)
+ 
+ 	/* What the old session was given for its pictures, the new one has not seen */
+ 	list_for_each_entry(buf, &inst->buffers[BUF_DPB].list, list) {
+-		if (buf->attr & BUF_ATTR_QUEUED)
++		if (buf->attr & BUF_ATTR_PENDING_RELEASE)
++			buf->attr &= ~BUF_ATTR_QUEUED;
++		else if (buf->attr & BUF_ATTR_QUEUED)
+ 			buf->attr = BUF_ATTR_DEFERRED;
+ 	}
+ 	v4l2_m2m_for_each_dst_buf_safe(inst->m2m_ctx, buffer, n) {
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index b32740299bed..29e9b73c24f5 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -558,8 +558,14 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
+ 			if (!(iter->attr & BUF_ATTR_QUEUED))
+ 				continue;
+ 
++			/*
++			 * After a change of the format the firmware still holds
++			 * the old buffers that the next pictures refer to, next
++			 * to new ones with the same index.
++			 */
+ 			found = (iter->index == output_tag &&
+-				iter->data_offset == offset);
++				 iter->device_addr == uncom_pkt->packet_buffer &&
++				 iter->data_offset == offset);
+ 
+ 			if (found) {
+ 				buf = iter;
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index d04ff6bafa29..d5f628133f29 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -520,6 +520,8 @@ int iris_vdec_streamon_output(struct iris_inst *inst)
+ 	if (ret)
+ 		return ret;
+ 
++	iris_retire_dpb_buffers(inst);
++
+ 	ret = iris_create_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+ 	if (ret)
+ 		return ret;

@@ -1,0 +1,192 @@
+From fbd64e2459571d58632b577a028116f8801deed6 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 12:01:44 +0100
+Subject: [PATCH 233/243] media: iris: gen1: restart a firmware that does not
+ answer
+
+The firmware can hang without its watchdog. It has been seen on SM8350
+with two players, one HEVC and one H.264 stream: the flush that the driver
+sends at the end of a drain was not answered, the other session went on
+for a few milliseconds, and the flush of that one was not answered either.
+From then on the firmware takes no command at all. Its CPU is idle, so the
+driver can neither suspend it:
+
+  qcom-iris aa00000.video-codec: skip power collapse, wfi=0x1,
+  idle=0x40000000, pcr=0x0, ctrl=0x40000001)
+
+nor open a session. No client gets a picture before the driver is loaded
+again.
+
+When a command has no answer within the timeout, and no other message of
+the firmware has come since it was sent, do what is done after a crash:
+end all sessions and start the firmware again.
+
+Messages that wait in the queue mean that the firmware lives: the interrupt
+thread may be waiting for the lock of an instance that allocates its
+buffers, for longer than the timeout, and the answer to another session is
+behind that. The sessions of all clients must not end for it.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_core.h  |  2 ++
+ .../platform/qcom/iris/iris_hfi_common.h      |  1 +
+ .../media/platform/qcom/iris/iris_hfi_gen1.h  |  2 ++
+ .../qcom/iris/iris_hfi_gen1_command.c         |  1 +
+ .../qcom/iris/iris_hfi_gen1_response.c        | 29 +++++++++++++++++++
+ .../media/platform/qcom/iris/iris_hfi_queue.c |  1 +
+ .../media/platform/qcom/iris/iris_instance.h  |  2 ++
+ drivers/media/platform/qcom/iris/iris_utils.c |  3 ++
+ 8 files changed, 41 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_core.h b/drivers/media/platform/qcom/iris/iris_core.h
+index 96c57c12cf8e..0b5f34db6ae4 100644
+--- a/drivers/media/platform/qcom/iris/iris_core.h
++++ b/drivers/media/platform/qcom/iris/iris_core.h
+@@ -74,6 +74,7 @@ struct qcom_ubwc_cfg_data;
+  * @header_id: id of packet header
+  * @packet_id: id of packet
+  * @session_count: number of sessions so far, for their ids (under @lock)
++ * @msg_count: number of messages that the firmware has sent
+  * @boot_count: number of times that the firmware was taken down (under @lock)
+  * @power: a structure for clock and bw information
+  * @hfi_sys_ops: iris HFI system ops
+@@ -126,6 +127,7 @@ struct iris_core {
+ 	u32					header_id;
+ 	u32					packet_id;
+ 	u32					session_count;
++	u32					msg_count;
+ 	u32					boot_count;
+ 	struct iris_core_power			power;
+ 	const struct iris_hfi_sys_ops		*hfi_sys_ops;
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_common.h b/drivers/media/platform/qcom/iris/iris_hfi_common.h
+index a95e2d2ed6e7..90f978e0bce2 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_common.h
++++ b/drivers/media/platform/qcom/iris/iris_hfi_common.h
+@@ -113,6 +113,7 @@ struct iris_hfi_sys_ops {
+ 	int (*sys_pc_prep)(struct iris_core *core);
+ 
+ 	void (*sys_hfi_response_handler)(struct iris_core *core);
++	void (*sys_hung)(struct iris_inst *inst);
+ 
+ 	struct iris_inst *(*sys_get_instance)(void);
+ };
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1.h b/drivers/media/platform/qcom/iris/iris_hfi_gen1.h
+index c37adf65055a..dbe889a50665 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1.h
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1.h
+@@ -7,8 +7,10 @@
+ #define __IRIS_HFI_GEN1_H__
+ 
+ struct iris_core;
++struct iris_inst;
+ 
+ void iris_hfi_gen1_sys_ops_init(struct iris_core *core);
+ void iris_hfi_gen1_response_handler(struct iris_core *core);
++void iris_hfi_gen1_sys_hung(struct iris_inst *inst);
+ 
+ #endif
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index b5bd2fd771e7..ac1da9e586f5 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -1354,6 +1354,7 @@ static const struct iris_hfi_sys_ops iris_hfi_gen1_sys_ops = {
+ 	.sys_pc_prep = iris_hfi_gen1_sys_pc_prep,
+ 
+ 	.sys_hfi_response_handler = iris_hfi_gen1_response_handler,
++	.sys_hung = iris_hfi_gen1_sys_hung,
+ 
+ 	.sys_get_instance = iris_hfi_gen1_get_instance,
+ };
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index a67fdbd809c8..2bbd24cc24b4 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -291,6 +291,34 @@ static void iris_hfi_gen1_sys_error(struct iris_core *core)
+ 	schedule_delayed_work(&core->sys_error_handler, msecs_to_jiffies(10));
+ }
+ 
++/* A command had no answer, nor has the firmware said anything else since */
++void iris_hfi_gen1_sys_hung(struct iris_inst *inst)
++{
++	struct iris_hfi_queue_header *msgs;
++	struct iris_core *core = inst->core;
++	bool hung;
++
++	mutex_lock(&core->lock);
++	/* It may be a new firmware by now */
++	hung = core->state == IRIS_CORE_INIT && inst->session_boot == core->boot_count;
++	/*
++	 * Or it has answered, and the interrupt thread waits for the lock of
++	 * another instance, which allocates its buffers under it.
++	 */
++	msgs = core->message_queue.qhdr;
++	if (hung && READ_ONCE(msgs->read_idx) != READ_ONCE(msgs->write_idx))
++		hung = false;
++	if (hung)
++		core->state = IRIS_CORE_ERROR;
++	mutex_unlock(&core->lock);
++
++	if (!hung)
++		return;
++
++	dev_err(core->dev, "driver watchdog: the firmware does not answer\n");
++	iris_hfi_gen1_sys_error(core);
++}
++
+ static void
+ iris_hfi_gen1_sys_event_notify(struct iris_core *core, void *packet)
+ {
+@@ -815,6 +843,7 @@ void iris_hfi_gen1_response_handler(struct iris_core *core)
+ 
+ 	memset(core->response_packet, 0, sizeof(struct hfi_pkt_hdr));
+ 	while (!iris_hfi_queue_msg_read(core, core->response_packet)) {
++		WRITE_ONCE(core->msg_count, core->msg_count + 1);
+ 		iris_hfi_gen1_handle_response(core, core->response_packet);
+ 		memset(core->response_packet, 0, sizeof(struct hfi_pkt_hdr));
+ 	}
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_queue.c b/drivers/media/platform/qcom/iris/iris_hfi_queue.c
+index fc566d94cbe7..cffeddd1df39 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_queue.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_queue.c
+@@ -140,6 +140,7 @@ int iris_hfi_queue_cmd_write(struct iris_inst *inst, void *pkt, u32 pkt_size)
+ 		return ret;
+ 
+ 	mutex_lock(&core->lock);
++	inst->msgs_at_cmd = READ_ONCE(core->msg_count);
+ 	if (inst->session_boot == core->boot_count)
+ 		ret = iris_hfi_queue_cmd_write_locked(core, pkt, pkt_size);
+ 	else
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index 80a4247abf78..8721f4bad16c 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -54,6 +54,7 @@ struct iris_saved_format {
+  * @list: used for attach an instance to the core
+  * @core: pointer to core structure
+  * @session_id: id of current video session
++ * @msgs_at_cmd: msg_count of the core when the session's last command was sent
+  * @session_boot: boot count of the core when the session was opened
+  * @hfi_session_ops: iris HFI session ops
+  * @ctx_q_lock: lock to serialize queues related ioctls
+@@ -110,6 +111,7 @@ struct iris_inst {
+ 	struct list_head		list;
+ 	struct iris_core		*core;
+ 	u32				session_id;
++	u32				msgs_at_cmd;
+ 	u32				session_boot;
+ 	const struct iris_hfi_session_ops	*hfi_session_ops;
+ 	struct mutex			ctx_q_lock;/* lock to serialize queues related ioctls */
+diff --git a/drivers/media/platform/qcom/iris/iris_utils.c b/drivers/media/platform/qcom/iris/iris_utils.c
+index ba5c8dc1280c..4b0db938a79e 100644
+--- a/drivers/media/platform/qcom/iris/iris_utils.c
++++ b/drivers/media/platform/qcom/iris/iris_utils.c
+@@ -78,6 +78,9 @@ int iris_wait_for_session_response(struct iris_inst *inst, bool is_flush)
+ 	ret = wait_for_completion_timeout(done, msecs_to_jiffies(HW_RESPONSE_TIMEOUT_VALUE));
+ 	mutex_lock(&inst->lock);
+ 	if (!ret) {
++		if (inst->core->hfi_sys_ops->sys_hung &&
++		    READ_ONCE(inst->core->msg_count) == inst->msgs_at_cmd)
++			inst->core->hfi_sys_ops->sys_hung(inst);
+ 		iris_inst_change_state(inst, IRIS_INST_ERROR);
+ 		return -ETIMEDOUT;
+ 	}

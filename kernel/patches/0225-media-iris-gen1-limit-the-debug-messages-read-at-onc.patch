@@ -1,0 +1,63 @@
+From dc92a4721459d3bc2353b01446a8a4403eff5e21 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 23:38:51 +0100
+Subject: [PATCH 225/243] media: iris: gen1: limit the debug messages read at
+ once
+
+The debug queue is read until it is empty. The firmware can write at the
+same time, and a packet with a corrupt size of less than a word does not
+move the read index at all: the interrupt thread would never return, and
+no client would get an answer again.
+
+Take such a size for the error that a size of zero is, and read 256
+messages at most. The rest waits for the next message from the firmware;
+there is no interrupt of its own for the debug queue.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c | 8 +++++++-
+ drivers/media/platform/qcom/iris/iris_hfi_queue.c         | 3 ++-
+ 2 files changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 78b5532e9143..774d65b1147c 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -15,6 +15,7 @@
+ #include "iris_vpu_buffer.h"
+ #include "iris_vpu_common.h"
+ 
++#define MAX_DEBUG_MESSAGES	256
+ #define MAX_LAST_MESSAGES	32
+ #define MAX_LAST_MESSAGE_LEN	200
+ /* Starts with a version string and the full path of a source file */
+@@ -778,8 +779,13 @@ static void iris_hfi_gen1_handle_response(struct iris_core *core, void *response
+ static void iris_hfi_gen1_flush_debug_queue(struct iris_core *core, u8 *packet)
+ {
+ 	struct hfi_msg_sys_coverage_pkt *pkt;
++	u32 count = 0;
+ 
+-	while (!iris_hfi_queue_dbg_read(core, packet)) {
++	/*
++	 * The rest waits for the next message: a firmware that writes without an
++	 * end must not hold the thread up.
++	 */
++	while (count++ < MAX_DEBUG_MESSAGES && !iris_hfi_queue_dbg_read(core, packet)) {
+ 		pkt = (struct hfi_msg_sys_coverage_pkt *)packet;
+ 
+ 		if (pkt->hdr.pkt_type != HFI_MSG_SYS_COV) {
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_queue.c b/drivers/media/platform/qcom/iris/iris_hfi_queue.c
+index 107b597135fa..70d72c4b1ece 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_queue.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_queue.c
+@@ -80,8 +80,9 @@ static int iris_hfi_queue_read(struct iris_iface_q_info *qinfo, void *packet)
+ 	    IFACEQ_QUEUE_SIZE - sizeof(*read_ptr)))
+ 		return -ENODATA;
+ 
++	/* Less than a word would leave the read index where it is */
+ 	packet_size = *read_ptr;
+-	if (!packet_size)
++	if (packet_size < sizeof(u32))
+ 		return -EINVAL;
+ 
+ 	new_read_idx = read_idx + packet_size;
