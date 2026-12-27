@@ -1,0 +1,111 @@
+From 71fea2c525728de588d4bf357468c149ca4b944e Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 27 Dec 2026 02:36:38 +0100
+Subject: [PATCH 244/245] media: iris: gen1: a key frame that was flushed is
+ still needed
+
+The driver gives pictures back undecoded up to the next key frame when the
+firmware has no references for them, and stops doing so when it sends that
+key frame. If the client stops the capture queue before the firmware has
+decoded it, the flush gives it back, and the pictures behind it reach the
+firmware without their references: what the check is there to prevent. In
+VP9 that is a division by zero on the real firmware, in H.264 a write to
+nowhere, and the sessions of all clients are lost.
+
+It takes a stop of the capture queue right after the first picture of a VP9
+stream, or a START command after a drain, a key frame, and a stop while no
+capture buffer is there. Remember the key frame until a picture has come
+back, and wait for another one if it was flushed.
+
+Seen with a model of the firmware, with this order of calls.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_buffer.c            | 2 ++
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c  | 6 ++++++
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c | 4 +++-
+ drivers/media/platform/qcom/iris/iris_instance.h          | 2 ++
+ drivers/media/platform/qcom/iris/iris_vdec.c              | 1 +
+ 5 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+index 302db5c6f774..d68d0f07e24e 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -661,6 +661,8 @@ static bool iris_skip_buffer(struct iris_inst *inst, struct iris_buffer *buf)
+ 			return true;
+ 	}
+ 
++	if (inst->key_needed)
++		inst->key_sent = true;
+ 	inst->key_needed = false;
+ 	inst->refs_flushed = false;
+ 
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 9f9ce829a3c9..9b93e41d11e8 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -364,6 +364,12 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 				ret = iris_wait_for_session_response(inst, true);
+ 			}
+ 
++			/* The key frame came back undecoded: what follows cannot do without it */
++			if (flush_type == HFI_FLUSH_ALL && inst->key_sent) {
++				inst->key_sent = false;
++				inst->key_needed = true;
++			}
++
+ 			/*
+ 			 * The end marker of a drain went with the input, or came
+ 			 * out just now. A client that keeps the capture queue has
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 520eeb94ebe5..b32740299bed 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -594,8 +594,10 @@ static void iris_hfi_gen1_session_ftb_done(struct iris_inst *inst, void *packet)
+ 	buf->data_size = filled_len;
+ 
+ 	/* A format that did not change is not reported, but a picture proves it */
+-	if (filled_len)
++	if (filled_len) {
+ 		inst->sequence_known = true;
++		inst->key_sent = false;
++	}
+ 
+ 	if (filled_len) {
+ 		timestamp_us = timestamp_hi;
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index d6ee5562f7b6..074b1fef63ad 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -90,6 +90,7 @@ struct iris_saved_format {
+  * @sequence_known: the firmware has reported the stream's format since the session was started
+  * @drain_held: a drain waits, with the bitstream before it, for the capture queue
+  * @key_needed: the firmware has no reference pictures for the bitstream that follows
++ * @key_sent: the key frame that was needed is with the firmware, no picture has come of it yet
+  * @refs_flushed: the firmware was started or flushed, and has had no picture since
+  * @held_before_drain: how many of the bitstream buffers kept back belong before it
+  * @prev_format: the format before the last source change in the middle of a stream
+@@ -151,6 +152,7 @@ struct iris_inst {
+ 	bool				sequence_known;
+ 	bool				drain_held;
+ 	bool				key_needed;
++	bool				key_sent;
+ 	bool				refs_flushed;
+ 	u32				held_before_drain;
+ 	bool				session_used;
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index 124af04ada30..d04ff6bafa29 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -497,6 +497,7 @@ int iris_vdec_streamon_input(struct iris_inst *inst)
+ 	inst->frame_counter = 0;
+ 	inst->drain_held = false;
+ 	inst->key_needed = false;
++	inst->key_sent = false;
+ 	inst->refs_flushed = true;
+ 	if (inst->codec == V4L2_PIX_FMT_VP9)
+ 		iris_need_key(inst);
+-- 
+2.43.0
+

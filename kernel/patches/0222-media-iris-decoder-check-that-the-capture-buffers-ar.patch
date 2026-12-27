@@ -1,0 +1,178 @@
+From 2cfe2f4c9e4ed11abb0b4b5fa489548c26ed15a1 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 01:45:26 +0100
+Subject: [PATCH 222/243] media: iris: decoder: check that the capture buffers
+ are large enough
+
+iris_vb2_buf_prepare() compares a buffer with the format at the time of
+VIDIOC_QBUF, and does not compare at all while a change of the format is
+pending. The buffers go to the firmware later, and the format can be larger
+by then: the hardware would write a picture into a buffer that is too small
+for it. All clients share one address space there, so what follows can be
+the buffer of another one.
+
+There are three ways for that:
+
+- VIDIOC_STREAMON of the capture queue with buffers for an older format.
+  Refuse to start, and leave the session as it is.
+
+- VIDIOC_QBUF in the middle of a change of the format, or of a buffer that
+  was prepared before it. Keep such a buffer in the driver.
+
+- V4L2_DEC_CMD_START after a change of the format, which goes on with the
+  buffers for the old one. That is allowed if they are large enough, and
+  has to be for the internal ones, too, which nobody replaces then. Refuse
+  it with -EBUSY otherwise: the client can still restart the capture
+  queue.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../media/platform/qcom/iris/iris_buffer.c    | 54 +++++++++++++++++++
+ .../media/platform/qcom/iris/iris_buffer.h    |  2 +
+ drivers/media/platform/qcom/iris/iris_vb2.c   |  8 +++
+ drivers/media/platform/qcom/iris/iris_vdec.c  | 21 ++++++++
+ 4 files changed, 85 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+index 4f34bee8ee08..1b4528298ad4 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -812,6 +812,52 @@ int iris_alloc_and_queue_input_int_bufs(struct iris_inst *inst)
+ 	return iris_queue_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+ }
+ 
++/* The format may have changed since iris_vb2_buf_prepare() */
++bool iris_queued_buffers_fit(struct iris_inst *inst, enum iris_buffer_type buf_type)
++{
++	struct v4l2_m2m_ctx *m2m_ctx = inst->m2m_ctx;
++	u32 size = iris_get_buffer_size(inst, buf_type);
++	struct v4l2_m2m_buffer *buffer, *n;
++
++	/* A bitstream may come in smaller buffers, a picture not */
++	if (buf_type == BUF_INPUT)
++		return true;
++
++	v4l2_m2m_for_each_dst_buf_safe(m2m_ctx, buffer, n) {
++		if (vb2_plane_size(&buffer->vb.vb2_buf, 0) < size)
++			return false;
++	}
++
++	return true;
++}
++
++/* The buffers that a stop leaves out: BUF_PERSIST does not depend on the format */
++bool iris_vdec_internal_buffers_fit(struct iris_inst *inst)
++{
++	static const u32 planes[] = {
++		V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
++		V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
++	};
++	const u32 *internal_buf_type;
++	u32 count, size, i, j;
++	struct iris_buffer *buf;
++
++	for (i = 0; i < ARRAY_SIZE(planes); i++) {
++		iris_get_int_buf_tbl(inst, planes[i], &internal_buf_type, &count);
++		for (j = 0; j < count; j++) {
++			size = inst->core->iris_firmware_desc->get_vpu_buffer_size(inst,
++									internal_buf_type[j]);
++			list_for_each_entry(buf, &inst->buffers[internal_buf_type[j]].list, list) {
++				if (!(buf->attr & BUF_ATTR_PENDING_RELEASE) &&
++				    buf->buffer_size < size)
++					return false;
++			}
++		}
++	}
++
++	return true;
++}
++
+ int iris_queue_deferred_buffers(struct iris_inst *inst, enum iris_buffer_type buf_type)
+ {
+ 	struct v4l2_m2m_ctx *m2m_ctx = inst->m2m_ctx;
+@@ -835,6 +881,14 @@ int iris_queue_deferred_buffers(struct iris_inst *inst, enum iris_buffer_type bu
+ 			buf = to_iris_buffer(&buffer->vb);
+ 			if (!(buf->attr & BUF_ATTR_DEFERRED))
+ 				continue;
++			if (inst->domain == DECODER &&
++			    vb2_plane_size(&buffer->vb.vb2_buf, 0) <
++			    iris_get_buffer_size(inst, BUF_OUTPUT)) {
++				/* The client has yet to react to the change of format */
++				if (inst->sub_state & IRIS_INST_SUB_DRC)
++					continue;
++				return -EINVAL;
++			}
+ 			ret = iris_queue_buffer(inst, buf);
+ 			if (ret)
+ 				return ret;
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.h b/drivers/media/platform/qcom/iris/iris_buffer.h
+index 14234c35c3b0..3a776386427a 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.h
++++ b/drivers/media/platform/qcom/iris/iris_buffer.h
+@@ -122,6 +122,8 @@ int iris_alloc_and_queue_persist_bufs(struct iris_inst *inst, enum iris_buffer_t
+ int iris_alloc_and_queue_input_int_bufs(struct iris_inst *inst);
+ int iris_release_input_internal_buffers(struct iris_inst *inst);
+ int iris_queue_buffer(struct iris_inst *inst, struct iris_buffer *buf);
++bool iris_queued_buffers_fit(struct iris_inst *inst, enum iris_buffer_type buf_type);
++bool iris_vdec_internal_buffers_fit(struct iris_inst *inst);
+ int iris_queue_deferred_buffers(struct iris_inst *inst, enum iris_buffer_type buf_type);
+ int iris_vb2_buffer_done(struct iris_inst *inst, struct iris_buffer *buf);
+ void iris_vb2_queue_error(struct iris_inst *inst);
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index d34ee5024aca..c38d58cecfb7 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -198,6 +198,14 @@ int iris_vb2_start_streaming(struct vb2_queue *q, unsigned int count)
+ 		return -EBUSY;
+ 	}
+ 
++	/* The hardware would write behind the end of them. The session is fine. */
++	if (inst->domain == DECODER && V4L2_TYPE_IS_CAPTURE(q->type) &&
++	    !iris_queued_buffers_fit(inst, BUF_OUTPUT)) {
++		iris_helper_buffers_done(inst, q->type, VB2_BUF_STATE_QUEUED);
++		mutex_unlock(&inst->lock);
++		return -EINVAL;
++	}
++
+ 	iris_scale_power(inst);
+ 
+ 	ret = iris_check_session_supported(inst);
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index 757acc90cb0c..e26f3b1f5192 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -566,6 +566,18 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
+ 		}
+ 	}
+ 
++	/*
++	 * iris_vb2_buf_prepare() lets any size pass while a change of format is
++	 * pending, and VIDIOC_PREPARE_BUF can have been before the change.
++	 */
++	if (buf->type == BUF_OUTPUT &&
++	    vb2_plane_size(vb2, 0) < iris_get_buffer_size(inst, BUF_OUTPUT)) {
++		if (!(inst->sub_state & IRIS_INST_SUB_DRC))
++			return -EINVAL;
++		buf->attr |= BUF_ATTR_DEFERRED;
++		return 0;
++	}
++
+ 	iris_scale_power(inst);
+ 
+ 	return iris_queue_buffer(inst, buf);
+@@ -582,6 +594,15 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
+ 
+ 	if (inst->sub_state & IRIS_INST_SUB_DRC &&
+ 	    inst->sub_state & IRIS_INST_SUB_DRC_LAST) {
++		/*
++		 * Going on with the buffers for the old format is allowed if the
++		 * new one is not larger. Otherwise the client has to stop the
++		 * capture queue and to start it with new ones.
++		 */
++		if (!iris_queued_buffers_fit(inst, BUF_OUTPUT) ||
++		    !iris_vdec_internal_buffers_fit(inst))
++			return -EBUSY;
++
+ 		vb2_clear_last_buffer_dequeued(dst_vq);
+ 		clear_sub_state = IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST;
+ 

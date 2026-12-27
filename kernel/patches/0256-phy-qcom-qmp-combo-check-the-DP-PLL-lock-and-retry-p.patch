@@ -1,7 +1,7 @@
 From b83f651078be755f102a7786fdc5b5f5ded103a1 Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 17:27:49 -0500
-Subject: [PATCH 220/221] phy: qcom-qmp-combo: check the DP PLL lock and retry
+Subject: [PATCH 256/264] phy: qcom-qmp-combo: check the DP PLL lock and retry
  power-on
 
 qmp_combo_dp_power_on() dropped configure_dp_phy()'s result. On the

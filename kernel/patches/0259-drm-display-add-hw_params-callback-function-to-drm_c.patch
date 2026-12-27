@@ -1,7 +1,7 @@
 From 660712423131b38ad4d6329301276aa2f79d8f9c Mon Sep 17 00:00:00 2001
 From: Jianfeng Liu <liujianfeng1994@gmail.com>
 Date: Thu, 25 Sep 2025 00:06:02 -0400
-Subject: [PATCH 223/228] drm/display: add hw_params callback function to
+Subject: [PATCH 259/264] drm/display: add hw_params callback function to
  drm_connector_hdmi_audio_ops
 
 After reusing drm_hdmi_audio_* helpers and drm_bridge_connector

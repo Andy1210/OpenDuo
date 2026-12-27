@@ -1,0 +1,119 @@
+From 0fb40aa0a0176fc379fc6d97bbe2fab7c2f64c98 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 27 Dec 2026 00:53:51 +0100
+Subject: [PATCH 243/243] media: iris: gen1: send nothing to a session after
+ its end
+
+The driver asks the firmware to end a session when a stop fails, or to open
+a new one. If the answer is late, the client's next calls send more
+commands to the session, and the close asks for the end once more. The
+firmware does not know the session any more, and does not answer. Each of
+these commands waits for a second, and as no other message may come in that
+time, the driver takes the firmware for hung and restarts it, which ends
+the sessions of all other clients, too.
+
+Remember that the end was asked for, and refuse all further commands. The
+close waits for the answer to the first one, if it has not come yet.
+
+Seen with a model of the firmware, when the interrupt thread had to wait
+for the lock of another instance.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../media/platform/qcom/iris/iris_hfi_gen1_command.c   | 10 +++++++++-
+ drivers/media/platform/qcom/iris/iris_hfi_queue.c      |  4 ++--
+ drivers/media/platform/qcom/iris/iris_instance.h       |  2 ++
+ drivers/media/platform/qcom/iris/iris_vidc.c           |  7 +++++++
+ 4 files changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 6711f014574f..9f9ce829a3c9 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -159,6 +159,7 @@ static int iris_hfi_gen1_session_open(struct iris_inst *inst)
+ 	packet.session_codec = codec;
+ 
+ 	inst->session_boot = READ_ONCE(inst->core->boot_count);
++	inst->session_ending = false;
+ 
+ 	reinit_completion(&inst->completion);
+ 
+@@ -181,10 +182,17 @@ static void iris_hfi_gen1_packet_session_cmd(struct iris_inst *inst,
+ static int iris_hfi_gen1_session_close(struct iris_inst *inst)
+ {
+ 	struct hfi_session_pkt packet;
++	int ret;
+ 
+ 	iris_hfi_gen1_packet_session_cmd(inst, &packet, HFI_CMD_SYS_SESSION_END);
+ 
+-	return iris_hfi_queue_cmd_write(inst, &packet, packet.shdr.hdr.size);
++	ret = iris_hfi_queue_cmd_write(inst, &packet, packet.shdr.hdr.size);
++	if (!ret) {
++		inst->session_lost = true;
++		inst->session_ending = true;
++	}
++
++	return ret;
+ }
+ 
+ /*
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_queue.c b/drivers/media/platform/qcom/iris/iris_hfi_queue.c
+index cffeddd1df39..3e3c51a81096 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_queue.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_queue.c
+@@ -128,7 +128,7 @@ int iris_hfi_queue_cmd_write_locked(struct iris_core *core, void *pkt, u32 pkt_s
+ 	return 0;
+ }
+ 
+-/* A command to a session, if the firmware that opened it still runs */
++/* A command to a session, if it has not ended, and the firmware that opened it still runs */
+ int iris_hfi_queue_cmd_write(struct iris_inst *inst, void *pkt, u32 pkt_size)
+ {
+ 	struct iris_core *core = inst->core;
+@@ -141,7 +141,7 @@ int iris_hfi_queue_cmd_write(struct iris_inst *inst, void *pkt, u32 pkt_size)
+ 
+ 	mutex_lock(&core->lock);
+ 	inst->msgs_at_cmd = READ_ONCE(core->msg_count);
+-	if (inst->session_boot == core->boot_count)
++	if (inst->session_boot == core->boot_count && !inst->session_ending)
+ 		ret = iris_hfi_queue_cmd_write_locked(core, pkt, pkt_size);
+ 	else
+ 		ret = -EIO;
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index f86470b7e7c6..d6ee5562f7b6 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -95,6 +95,7 @@ struct iris_saved_format {
+  * @prev_format: the format before the last source change in the middle of a stream
+  * @session_used: the firmware session has been started before
+  * @session_lost: the session was closed and the firmware has not confirmed its end
++ * @session_ending: the firmware was asked to end the session
+  * @session_stopping: the firmware was asked to stop the session
+  * @session_stale: the firmware session knows a format that is not the client's
+  * @last_buf_ns: start time of received input buffer for current one second FPS window
+@@ -154,6 +155,7 @@ struct iris_inst {
+ 	u32				held_before_drain;
+ 	bool				session_used;
+ 	bool				session_lost;
++	bool				session_ending;
+ 	bool				session_stopping;
+ 	bool				session_stale;
+ 	struct iris_saved_format	prev_format;
+diff --git a/drivers/media/platform/qcom/iris/iris_vidc.c b/drivers/media/platform/qcom/iris/iris_vidc.c
+index e4c63e9e460a..4f8343bd7888 100644
+--- a/drivers/media/platform/qcom/iris/iris_vidc.c
++++ b/drivers/media/platform/qcom/iris/iris_vidc.c
+@@ -253,6 +253,13 @@ static void iris_session_close(struct iris_inst *inst)
+ 	if (inst->state == IRIS_INST_DEINIT)
+ 		return;
+ 
++	/* A stop or a new session that failed has asked for the end already */
++	if (inst->session_ending) {
++		if (inst->session_lost)
++			iris_wait_for_session_response(inst, false);
++		return;
++	}
++
+ 	reinit_completion(&inst->completion);
+ 
+ 	/*

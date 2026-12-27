@@ -1,7 +1,7 @@
 From 226d6b8dd18e35351926eed4be5aeeca11dfe664 Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 17:54:26 -0500
-Subject: [PATCH 227/228] ASoC: qcom: sm8250: fix the back end format instead
+Subject: [PATCH 263/264] ASoC: qcom: sm8250: fix the back end format instead
  of adding to it
 
 snd_mask_set_format() on the front end's mask leaves the front end's own

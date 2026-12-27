@@ -1,7 +1,7 @@
 From 7176abc79d03870fe2fb23ea4e2cd0e4c16ac490 Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 17:54:26 -0500
-Subject: [PATCH 225/228] ASoC: qdsp6: q6afe-dai: ask again when a port start
+Subject: [PATCH 261/264] ASoC: qdsp6: q6afe-dai: ask again when a port start
  got no reply
 
 Seen on the SM8350 DisplayPort port: the first start request can go

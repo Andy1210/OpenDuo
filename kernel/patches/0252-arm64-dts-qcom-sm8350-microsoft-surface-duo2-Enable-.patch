@@ -1,7 +1,7 @@
 From 6d6dbf6701dcc26117514fb60eeaf75e6a6c698e Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 15:33:34 -0500
-Subject: [PATCH 216/221] arm64: dts: qcom: sm8350-microsoft-surface-duo2:
+Subject: [PATCH 252/264] arm64: dts: qcom: sm8350-microsoft-surface-duo2:
  Enable DisplayPort over USB-C
 
 Stock Android drives a monitor through a dock at 3840x2160 30 Hz on two

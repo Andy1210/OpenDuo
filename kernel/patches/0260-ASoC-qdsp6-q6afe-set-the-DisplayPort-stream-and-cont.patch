@@ -1,7 +1,7 @@
 From 8ca35515902cd18f92566fb66621e62e32fb9ebb Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 17:54:26 -0500
-Subject: [PATCH 224/228] ASoC: qdsp6: q6afe: set the DisplayPort stream and
+Subject: [PATCH 260/264] ASoC: qdsp6: q6afe: set the DisplayPort stream and
  controller index
 
 The ADSP wants AFE_PARAM_ID_HDMI_DP_MST_VID_IDX_CFG and

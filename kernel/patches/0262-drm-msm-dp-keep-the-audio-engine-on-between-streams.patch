@@ -1,7 +1,7 @@
 From 853cbea2867baeaa665182052c1418b1953e6253 Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 17:54:26 -0500
-Subject: [PATCH 226/228] drm/msm/dp: keep the audio engine on between streams
+Subject: [PATCH 262/264] drm/msm/dp: keep the audio engine on between streams
 
 Surface Duo 2 (SM8350, Elite audio): with the engine switched off at the
 end of every stream and on again for the next, the ADSP's DisplayPort port

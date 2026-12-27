@@ -1,0 +1,39 @@
+From 3f3458e6ea63ebd103674cad3bc8949cde68a018 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 27 Dec 2026 02:40:16 +0100
+Subject: [PATCH] media: iris: wait for the end of a session, not for any
+ answer
+
+When a stop has failed the driver has asked for the end of the session,
+and the close waits for the answer. The completion is the one of all
+commands: if the stop was only answered late, the close goes on at once,
+and frees the buffers of a session that the firmware has not ended yet.
+Wait until the end itself is confirmed, or until nothing comes for a
+second.
+
+Found by reading, not seen.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vidc.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vidc.c b/drivers/media/platform/qcom/iris/iris_vidc.c
+index 4f8343bd7888..bf55b592b917 100644
+--- a/drivers/media/platform/qcom/iris/iris_vidc.c
++++ b/drivers/media/platform/qcom/iris/iris_vidc.c
+@@ -255,8 +255,9 @@ static void iris_session_close(struct iris_inst *inst)
+ 
+ 	/* A stop or a new session that failed has asked for the end already */
+ 	if (inst->session_ending) {
+-		if (inst->session_lost)
+-			iris_wait_for_session_response(inst, false);
++		/* A late answer to the command before it ends one wait, too */
++		while (inst->session_lost && !iris_wait_for_session_response(inst, false))
++			;
+ 		return;
+ 	}
+ 
+-- 
+2.43.0
+
