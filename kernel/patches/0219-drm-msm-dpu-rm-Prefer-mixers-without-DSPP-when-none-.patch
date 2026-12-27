@@ -12,6 +12,7 @@ fails with -ENAVAIL ('LM_4, invalid DSPP_-1') and its pipeline stalls
 needs none.
 
 Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c | 84 +++++++++++++++-----------
  1 file changed, 49 insertions(+), 35 deletions(-)
