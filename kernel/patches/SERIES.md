@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 251 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 258 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -551,6 +551,13 @@ What is left, and why:
 | 0249 | 1 | media: iris | gen1: leave the buffers with the firmware after a drain | first | the driver answered the end of a drain with a flush and sent the same buffers again at START: with a slow client VP9 then stood still, and in rare cases the flush itself was not answered (3 times in some 140,000 drains). No flush there any more, but for an H.264 drain without a picture, which needs it (`0247`); a millisecond before one that follows the end of a drain at once. Proved on a phone for the standstill at START, likely for the flush without an answer |
 | 0250 | 1 | media: iris | gen1: do not wait for a key frame for ever | first | corrects `0248`: H.264 and HEVC without a place to start (intra refresh, intra pictures without a recovery point message) stayed without a picture after a drain or a restart of CAPTURE. The driver goes on after 300 pictures |
 | 0251 | 1 | media: iris | decoder: look into the bitstream for gen1 only | first | `0247` and `0248` had gen2 map and parse a picture for nothing. Found by reading, not tested on gen2 |
+| 0252 | 1 | ASoC: qdsp6: q6cvs | Passive stream session + in-call playback/record commands | series | after the q6voice series (0086-0096): a passive CVS session on the call's stream and the VSS_IPLAYBACK / VSS_IRECORD start and stop commands |
+| 0253 | 1 | ASoC: dt-bindings: qcom,q6dsp-lpass-ports | Add the in-call pseudo-ports | series | the ids of the three DSP pseudo-ports |
+| 0254 | 1 | ASoC: qdsp6: q6afe | In-call record/playback pseudo-ports (0x8003-0x8005) | series | VOICE_RECORD_RX/TX and VOICE_PLAYBACK_TX as AFE ports |
+| 0255 | 1 | ASoC: qdsp6 | In-call pseudo-port DAIs, DAPM routes, Incall_Music / VOC_REC mixers | series | q6afe-dai DAIs and q6routing mixers for the pseudo-ports |
+| 0256 | 1 | ASoC: qdsp6: q6voice | Incall Music / Incall Record controls | series | per voice path "Incall Music Switch" / "Incall Record" kcontrols that start the playback / record on the passive session |
+| 0257 | 1 | ASoC: qcom: common | Allow a DSP back end without a codec | first | a link with a platform and no codec (the pseudo-ports) is a no_pcm back end with the dummy codec, not a front end |
+| 0258 | 1 | arm64: dts: qcom: sm8350-microsoft-surface-duo2 | Add the in-call music and record links | series | back-end links for the three pseudo-ports through q6routing |
 
 `0216`-`0251` are for the **decoder**, which every app can open: what an audit of the
 driver (2026-12-25), two reviews, random calls on a phone and a last review

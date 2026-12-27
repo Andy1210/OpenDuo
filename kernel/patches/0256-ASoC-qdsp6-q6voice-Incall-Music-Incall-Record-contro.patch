@@ -1,0 +1,199 @@
+From ddd3142096823a416359193c2057eac0aba987d2 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 20:37:26 -0500
+Subject: [PATCH 256/258] ASoC: qdsp6: q6voice: Incall Music / Incall Record
+ controls
+
+Add two controls for each voice path. "Incall Music Switch" lets the DSP
+mix the playback pseudo-port into the uplink; "Incall Record" turns
+recording on (1 the caller, 2 the microphone, 3 both). They work on the
+passive stream session, which is opened with the call; set before a
+call, they take effect when it starts. Both are off by default.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ sound/soc/qcom/qdsp6/q6voice-dai.c | 56 +++++++++++++++++++++++++
+ sound/soc/qcom/qdsp6/q6voice.c     | 65 ++++++++++++++++++++++++++++++
+ sound/soc/qcom/qdsp6/q6voice.h     |  4 ++
+ 3 files changed, 125 insertions(+)
+
+diff --git a/sound/soc/qcom/qdsp6/q6voice-dai.c b/sound/soc/qcom/qdsp6/q6voice-dai.c
+index f90be0a4e..6645de9f8 100644
+--- a/sound/soc/qcom/qdsp6/q6voice-dai.c
++++ b/sound/soc/qcom/qdsp6/q6voice-dai.c
+@@ -336,6 +336,50 @@ static int q6voice_put_switch_kctrl(struct snd_kcontrol *kcontrol,
+ 	return ret ? ret : 1;
+ }
+ 
++/* In-call music (0/1) and in-call record (0 off, 1 caller, 2 our mic, 3 both): shift 0 = music, 1 =
++ * record
++ */
++static int q6voice_get_incall_kctrl(struct snd_kcontrol *kcontrol,
++				    struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct soc_mixer_control *mc =
++		(struct soc_mixer_control *)kcontrol->private_value;
++	struct q6voice *v = snd_soc_component_get_drvdata(c);
++	enum q6voice_path_type path = q6voice_get_path(mc->reg);
++
++	if (path >= Q6VOICE_PATH_COUNT)
++		return -EINVAL;
++	ucontrol->value.integer.value[0] = mc->shift ? q6voice_get_incall_record(v, path)
++						     : q6voice_get_incall_music(v, path);
++	return 0;
++}
++
++static int q6voice_put_incall_kctrl(struct snd_kcontrol *kcontrol,
++				    struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct soc_mixer_control *mc =
++		(struct soc_mixer_control *)kcontrol->private_value;
++	struct q6voice *v = snd_soc_component_get_drvdata(c);
++	enum q6voice_path_type path = q6voice_get_path(mc->reg);
++	long val = ucontrol->value.integer.value[0];
++	int ret;
++
++	if (path >= Q6VOICE_PATH_COUNT || val < 0 || val > mc->max)
++		return -EINVAL;
++	if (mc->shift) {
++		if (q6voice_get_incall_record(v, path) == val)
++			return 0;
++		ret = q6voice_set_incall_record(v, path, val);
++	} else {
++		if (q6voice_get_incall_music(v, path) == !!val)
++			return 0;
++		ret = q6voice_set_incall_music(v, path, !!val);
++	}
++	return ret ? ret : 1;
++}
++
+ #define Q6VOICE_SWITCHES(name, fe)					\
+ 	SOC_SINGLE_EXT(name " Capture Switch", fe, 1, 1, 0,		\
+ 		       q6voice_get_switch_kctrl, q6voice_put_switch_kctrl), \
+@@ -346,6 +390,18 @@ static const struct snd_kcontrol_new q6voice_kcontrols[] = {
+ 	Q6VOICE_SWITCHES("CS-Voice", CS_VOICE),
+ 	Q6VOICE_SWITCHES("VoiceMMode1", VOICEMMODE1),
+ 	Q6VOICE_SWITCHES("VoiceMMode2", VOICEMMODE2),
++	SOC_SINGLE_EXT("CS-Voice Incall Music Switch", CS_VOICE, 0, 1, 0,
++		       q6voice_get_incall_kctrl, q6voice_put_incall_kctrl),
++	SOC_SINGLE_EXT("CS-Voice Incall Record", CS_VOICE, 1, 3, 0,
++		       q6voice_get_incall_kctrl, q6voice_put_incall_kctrl),
++	SOC_SINGLE_EXT("VoiceMMode1 Incall Music Switch", VOICEMMODE1, 0, 1, 0,
++		       q6voice_get_incall_kctrl, q6voice_put_incall_kctrl),
++	SOC_SINGLE_EXT("VoiceMMode1 Incall Record", VOICEMMODE1, 1, 3, 0,
++		       q6voice_get_incall_kctrl, q6voice_put_incall_kctrl),
++	SOC_SINGLE_EXT("VoiceMMode2 Incall Music Switch", VOICEMMODE2, 0, 1, 0,
++		       q6voice_get_incall_kctrl, q6voice_put_incall_kctrl),
++	SOC_SINGLE_EXT("VoiceMMode2 Incall Record", VOICEMMODE2, 1, 3, 0,
++		       q6voice_get_incall_kctrl, q6voice_put_incall_kctrl),
+ 	SOC_SINGLE_EXT("VoiceMMode1 TX Topology", VOICEMMODE1, 1, S32_MAX, 0,
+ 		       q6voice_get_topology_kctrl, q6voice_put_topology_kctrl),
+ 	SOC_SINGLE_EXT("VoiceMMode1 RX Topology", VOICEMMODE1, 0, S32_MAX, 0,
+diff --git a/sound/soc/qcom/qdsp6/q6voice.c b/sound/soc/qcom/qdsp6/q6voice.c
+index f1ac60fd6..32317fe09 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.c
++++ b/sound/soc/qcom/qdsp6/q6voice.c
+@@ -30,6 +30,8 @@ struct q6voice_path {
+ 	u32 tx_topo, rx_topo;
+ 	struct q6voice_port_format tx_fmt, rx_fmt;
+ 	bool tx_mute, rx_mute;
++	bool incall_music;	/* in-call music into the uplink */
++	unsigned int incall_rec;	/* bit 0: the caller (downlink), bit 1: our mic (uplink) */
+ 	/* Serialize access to voice path session */
+ 	struct mutex lock;
+ 	struct q6voice_path_runtime *runtime;
+@@ -169,6 +171,11 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 			dev_info(dev, "voice: passive CVS session open (path %d, handle %u)\n",
+ 				 p->type, cvs->handle);
+ 			p->runtime->sessions[Q6VOICE_SERVICE_CVS] = cvs;
++			if (p->incall_music && q6cvs_playback(cvs, true))
++				dev_warn(dev, "voice: in-call music did not start\n");
++			if (p->incall_rec &&
++			    q6cvs_record(cvs, p->incall_rec & 1, p->incall_rec & 2, true))
++				dev_warn(dev, "voice: in-call record did not start\n");
+ 		}
+ 	}
+ 
+@@ -419,6 +426,64 @@ int q6voice_set_mute(struct q6voice *v, enum q6voice_path_type path,
+ }
+ EXPORT_SYMBOL_GPL(q6voice_set_mute);
+ 
++/* the passive CVS session of a call that is up, or NULL (caller holds p->lock) */
++static struct q6voice_session *q6voice_live_cvs(struct q6voice_path *p)
++{
++	if (!p->runtime || p->runtime->started != 3)
++		return NULL;
++	return p->runtime->sessions[Q6VOICE_SERVICE_CVS];
++}
++
++int q6voice_set_incall_music(struct q6voice *v, enum q6voice_path_type path, bool on)
++{
++	struct q6voice_path *p = &v->paths[path];
++	struct q6voice_session *cvs;
++	int ret = 0;
++
++	mutex_lock(&p->lock);
++	cvs = q6voice_live_cvs(p);
++	if (cvs && on != p->incall_music)
++		ret = q6cvs_playback(cvs, on);
++	if (!ret)
++		p->incall_music = on;
++	mutex_unlock(&p->lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6voice_set_incall_music);
++
++bool q6voice_get_incall_music(struct q6voice *v, enum q6voice_path_type path)
++{
++	return v->paths[path].incall_music;
++}
++EXPORT_SYMBOL_GPL(q6voice_get_incall_music);
++
++int q6voice_set_incall_record(struct q6voice *v, enum q6voice_path_type path, unsigned int rec)
++{
++	struct q6voice_path *p = &v->paths[path];
++	struct q6voice_session *cvs;
++	int ret = 0;
++
++	mutex_lock(&p->lock);
++	cvs = q6voice_live_cvs(p);
++	if (cvs && rec != p->incall_rec) {
++		if (p->incall_rec)
++			ret = q6cvs_record(cvs, false, false, false);
++		if (!ret && rec)
++			ret = q6cvs_record(cvs, rec & 1, rec & 2, true);
++	}
++	if (!ret)
++		p->incall_rec = rec;
++	mutex_unlock(&p->lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6voice_set_incall_record);
++
++unsigned int q6voice_get_incall_record(struct q6voice *v, enum q6voice_path_type path)
++{
++	return v->paths[path].incall_rec;
++}
++EXPORT_SYMBOL_GPL(q6voice_get_incall_record);
++
+ bool q6voice_get_mute(struct q6voice *v, enum q6voice_path_type path,
+ 		      bool capture)
+ {
+diff --git a/sound/soc/qcom/qdsp6/q6voice.h b/sound/soc/qcom/qdsp6/q6voice.h
+index e6f14a111..f44748bcd 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.h
++++ b/sound/soc/qcom/qdsp6/q6voice.h
+@@ -38,6 +38,10 @@ int q6voice_set_mute(struct q6voice *v, enum q6voice_path_type path,
+ 		     bool capture, bool mute);
+ bool q6voice_get_mute(struct q6voice *v, enum q6voice_path_type path,
+ 		      bool capture);
++int q6voice_set_incall_music(struct q6voice *v, enum q6voice_path_type path, bool on);
++bool q6voice_get_incall_music(struct q6voice *v, enum q6voice_path_type path);
++int q6voice_set_incall_record(struct q6voice *v, enum q6voice_path_type path, unsigned int rec);
++unsigned int q6voice_get_incall_record(struct q6voice *v, enum q6voice_path_type path);
+ 
+ u32 q6voice_get_topology(struct q6voice *v, enum q6voice_path_type path,
+ 			 bool capture);
