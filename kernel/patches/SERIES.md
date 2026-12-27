@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 221 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 228 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -521,6 +521,13 @@ What is left, and why:
 | 0219 | 1 | drm/msm/dpu | rm: prefer mixers without DSPP when none are needed | first | the two DSC panels need LM_0..LM_3 with their DSPPs; an external display took one of them and a panel showed garbage |
 | 0220 | 1 | phy: qcom-qmp-combo | Check the DP PLL lock and retry the power-on | first | the PLL sometimes does not lock at the first power-on after a plug-in; it was not checked and the link then never trained |
 | 0221 | 1 | drm/msm/dp | Report a failed link training as link-status BAD | first | user space kept a mode on a link that had not trained and the output stayed black; without holding connection_mutex, which the property helper takes itself |
+| 0222 | 1 | arm64: dts: qcom: surface-duo2 | Add the DisplayPort audio link | series | DISPLAY_PORT_RX to the DP controller, as on qcm6490-fairphone-fp5 |
+| 0223 | 1 | drm/display: hdmi-audio | Prepare the bridge at hw_params too | no | same change as the fix Jianfeng Liu posted (hw_params in drm_connector_hdmi_audio_ops): drop it when that lands. The AFE port started before the DP side was set up (-110) |
+| 0224 | 1 | ASoC: qdsp6: q6afe | Set the DisplayPort stream and controller index | first | the ADSP wants both before the port starts; a port that is "already started" counts as started |
+| 0225 | 1 | ASoC: qdsp6: q6afe-dai | Ask again when a port start got no reply | first | the first start can go unanswered although the port starts |
+| 0226 | 1 | drm/msm/dp | Keep the audio engine on between streams | first | switched off and on for each stream, the ADSP's port played only every second one |
+| 0227 | 1 | ASoC: qcom: sm8250 | Fix the back end format instead of adding to it | first | a 32-bit stream reached the 16-bit back end as 32-bit |
+| 0228 | 1 | arm64: dts: qcom: surface-duo2 | A playback stream of its own for the monitor | series | MultiMedia4 (PCM 5): on the stream shared with in-call playback a mono 8 kHz stream failed |
 
 The first version of `0208`-`0211`, without `0212` and `0213`, on a Surface
 Duo 2 (2026-12-25, `7.3.4-duo2-g9f25e1342`, booted
