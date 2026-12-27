@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# The iris driver's own code on this PC, against a model of the Gen1 firmware
+# (model.c), in a small x86_64 kernel with KASAN and lockdep under QEMU. It
+# finds wrong buffer sizes, use after free, deadlocks and lost pictures in the
+# driver. It says nothing about how the real firmware and hardware take it.
+#
+#   kernel/tests/iris/run build [KSRC]        the kernel (minutes, 4 jobs)
+#   kernel/tests/iris/run test [KSRC] [PART...]   the module from KSRC's driver,
+#                                             the clients, then the machine
+#
+# PART: cases valid careless crash hold mute (default: all). SEED (1) and
+# SECS (30, for each client program) from the environment. KSRC: a kernel tree
+# with the patches, clean (default src/linux). All output is in out/iris-test.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+R=$(cd "$HERE/../../.." && pwd)
+OUT=${IRIS_TEST_OUT:-$R/out/iris-test}
+IMAGE=duo2-iris-test:trixie
+what=${1:-}
+KSRC=$(cd "${2:-$R/src/linux}" && pwd)
+shift $(($# < 2 ? $# : 2))
+SEED=${SEED:-1} SECS=${SECS:-30}
+
+in_docker() {
+    docker run --rm --cpus 4 -u "$(id -u):$(id -g)" -v "$KSRC:$KSRC:ro" -v "$HERE:$HERE:ro" \
+        -v "$R/scripts/lib:/lib-src:ro" -v "$OUT:/o" -e KCONFIG_ALLCONFIG="$HERE/config" \
+        -w /o $IMAGE nice -n 10 "$@"
+}
+
+mkdir -p "$OUT/kernel"
+docker image inspect $IMAGE > /dev/null 2>&1 || docker build -q -t $IMAGE - < "$HERE/Dockerfile"
+case $what in
+build)
+    in_docker make -s -C "$KSRC" O=/o/kernel allnoconfig > /dev/null
+    in_docker make -s -C "$KSRC" O=/o/kernel -j4 bzImage modules
+    ;;
+test)
+    PARTS=${*:-cases valid careless crash hold mute}
+    rm -rf "${OUT:?}/module" "$OUT/root"
+    mkdir -p "$OUT/module" "$OUT/root/bin"
+    cp "$KSRC"/drivers/media/platform/qcom/iris/*.[ch] "$HERE"/{model.c,model.h,non_pixel.c,Makefile} \
+        "$OUT/module/"
+    # The modules of the kernel follow KSRC too (v4l2-mem2mem is patched)
+    in_docker make -s -C "$KSRC" O=/o/kernel -j4 bzImage modules
+    in_docker make -s -C /o/kernel M=/o/module -j4 modules
+    in_docker make -s -C /o/kernel INSTALL_MOD_PATH=/o/root INSTALL_MOD_STRIP=1 modules_install
+    in_docker make -s -C /o/kernel M=/o/module INSTALL_MOD_PATH=/o/root modules_install
+    in_docker gcc -O2 -static -Wall -Wextra -Werror -o /o/root/bin/decoder-stress /lib-src/decoder-stress.c
+    install -m 755 "$HERE/init" "$OUT/root/init"
+    # shellcheck disable=SC2016 # for the shell in the container
+    in_docker sh -ec 'cp /usr/bin/busybox root/bin/; /usr/bin/busybox --list | while read -r a; do
+            [ "$a" = busybox ] || ln -sf busybox root/bin/$a; done
+        mkdir -p root/proc root/sys root/dev root/tmp
+        cd root; find . | cpio -o -H newc --quiet | gzip -1 > ../initramfs.gz'
+    # No KVM: it also runs where that is not allowed. CMA below 0x25800000, as
+    # the driver asks for the secure buffers there
+    in_docker timeout -k 5 "${LIMIT:-3000}" qemu-system-x86_64 -accel tcg,thread=multi -cpu max,la57=off -smp 4 -m 1400 \
+        -nographic -no-reboot -nic none -kernel kernel/arch/x86/boot/bzImage -initrd initramfs.gz \
+        -append "console=ttyS0 panic=1 oops=panic kasan_multi_shot cma=448M@128M-576M nokaslr SEED=$SEED SECS=$SECS PARTS=${PARTS// /,}" \
+        < /dev/null | stdbuf -o0 tr -d '\r' > "$OUT/log" || true
+    grep -E '^(TEST:|case |stream)|seed [0-9]+: ' "$OUT/log" || true
+    # A client that is killed while it gets memory: that is this machine's DMA
+    # allocator, which the phone does not use
+    grep -v 'WARNING: mm/page_alloc.c' "$OUT/log" > "$OUT/log.kernel"
+    BAD='MODEL: VIOLATION|KASAN|BUG|WARNING|possible .*(deadlock|recursive)|INFO: task|Oops|Kernel panic|TEST:.*FAILED|leaking'
+    if grep -qE "$BAD" "$OUT/log.kernel" || ! grep -q '^TEST: END' "$OUT/log"; then
+        grep -E "$BAD" "$OUT/log.kernel" | sed 's/^\[[ 0-9.]*\] //' | sort | uniq -c | sort -rn | head -40
+        echo "FAILED: $OUT/log"
+        exit 1
+    fi
+    echo "PASSED"
+    ;;
+*)
+    sed -n '2,16p' "$0"
+    exit 2
+    ;;
+esac
