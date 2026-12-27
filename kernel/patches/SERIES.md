@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 251 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 256 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -551,6 +551,11 @@ What is left, and why:
 | 0249 | 1 | media: iris | gen1: leave the buffers with the firmware after a drain | first | the driver answered the end of a drain with a flush and sent the same buffers again at START: with a slow client VP9 then stood still, and in rare cases the flush itself was not answered (3 times in some 140,000 drains). No flush there any more, but for an H.264 drain without a picture, which needs it (`0247`); a millisecond before one that follows the end of a drain at once. Proved on a phone for the standstill at START, likely for the flush without an answer |
 | 0250 | 1 | media: iris | gen1: do not wait for a key frame for ever | first | corrects `0248`: H.264 and HEVC without a place to start (intra refresh, intra pictures without a recovery point message) stayed without a picture after a drain or a restart of CAPTURE. The driver goes on after 300 pictures |
 | 0251 | 1 | media: iris | decoder: look into the bitstream for gen1 only | first | `0247` and `0248` had gen2 map and parse a picture for nothing. Found by reading, not tested on gen2 |
+| 0252 | 1 | dt-bindings: media: i2c | Add onsemi LC898129 lens controller | first | binding for the lens controller of the main (IMX563) and telephoto (IMX481) modules; dt_binding_check clean |
+| 0253 | 1 | media: i2c | Add a focus driver for the onsemi LC898129 | first | V4L2 lens subdevice: V4L2_CID_FOCUS_ABSOLUTE, the controller's firmware start and servo; linked to its sensor by lens-focus |
+| 0254 | 1 | media: i2c: lc898129 | Power the lens with its sensor, not with open() | first | runtime PM follows the sensor (device link), so PipeWire holding the subdev open no longer keeps both lenses powered from boot |
+| 0255 | 1 | media: i2c: lc898129 | Add the image stabiliser | first | V4L2_CID_IMAGE_STABILIZATION (default off): servo and OIS follow the gyro on the main module; the telephoto's gyro reads a constant (not enabled there) |
+| 0256 | 1 | arm64: dts: qcom: surface-duo2 | Add the main and telephoto lens controllers | series | after the binding: the two LC898129 nodes and lens-focus on both sensors |
 
 `0216`-`0251` are for the **decoder**, which every app can open: what an audit of the
 driver (2026-12-25), two reviews, random calls on a phone and a last review

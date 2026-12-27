@@ -1,0 +1,135 @@
+From 85148b0cbe8a5f32382fe2e23ac596a899ea9ed3 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 21:56:58 -0500
+Subject: [PATCH 254/256] media: i2c: lc898129: power the lens with its sensor,
+ not with open()
+
+libcamera, and so PipeWire and WirePlumber, keep the lens node open for as
+long as the camera exists: with the power taken on open() both lenses of
+the Surface Duo 2 had their three supplies and their servo on from boot.
+
+Make the sensor that names the lens in lens-focus a runtime PM consumer of
+it (a stateless device link). The lens is then on exactly while its sensor
+runs, and a position set while it is off is applied at the next power on.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/media/i2c/lc898129.c | 55 +++++++++++++++++++++++++++---------
+ 1 file changed, 41 insertions(+), 14 deletions(-)
+
+diff --git a/drivers/media/i2c/lc898129.c b/drivers/media/i2c/lc898129.c
+index 3ea228be4..62bb51b59 100644
+--- a/drivers/media/i2c/lc898129.c
++++ b/drivers/media/i2c/lc898129.c
+@@ -11,6 +11,7 @@
+ #include <linux/i2c.h>
+ #include <linux/iopoll.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/unaligned.h>
+@@ -37,6 +38,7 @@ struct lc898129 {
+ 	struct v4l2_ctrl_handler ctrls;
+ 	struct v4l2_ctrl *focus;
+ 	struct v4l2_subdev sd;
++	struct device_link *sensor_link;
+ };
+ 
+ static inline struct lc898129 *to_lc898129(struct v4l2_subdev *sd)
+@@ -103,7 +105,7 @@ static int lc898129_set_ctrl(struct v4l2_ctrl *ctrl)
+ 	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
+ 		return -EINVAL;
+ 
+-	/* Powered off: the value is applied when the lens is next powered */
++	/* Sensor not running: the value is applied when the lens is next powered */
+ 	if (!pm_runtime_get_if_in_use(&lc->client->dev))
+ 		return 0;
+ 
+@@ -146,23 +148,40 @@ static int lc898129_runtime_suspend(struct device *dev)
+ 	return regulator_bulk_disable(ARRAY_SIZE(lc->supplies), lc->supplies);
+ }
+ 
+-static int lc898129_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
++/*
++ * The lens is of use only while its sensor runs, and user space (libcamera,
++ * PipeWire) keeps the lens node open for as long as the camera exists. So the
++ * power follows the sensor: the sensor that names this lens in "lens-focus"
++ * becomes a runtime PM consumer of it.
++ */
++static int lc898129_link_sensor(struct lc898129 *lc)
+ {
+-	return pm_runtime_resume_and_get(sd->dev);
+-}
++	struct device *dev = &lc->client->dev;
++	struct i2c_client *sensor = NULL;
++	struct device_node *np, *lens;
++
++	for_each_node_with_property(np, "lens-focus") {
++		lens = of_parse_phandle(np, "lens-focus", 0);
++		of_node_put(lens);
++		if (lens != dev->of_node)
++			continue;
++
++		sensor = of_find_i2c_device_by_node(np);
++		of_node_put(np);
++		if (!sensor)
++			return -EPROBE_DEFER;
++		break;
++	}
++	if (!sensor)
++		return dev_err_probe(dev, -ENODEV, "no sensor uses this lens\n");
+ 
+-static int lc898129_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
+-{
+-	pm_runtime_put(sd->dev);
++	lc->sensor_link = device_link_add(&sensor->dev, dev,
++					  DL_FLAG_STATELESS | DL_FLAG_PM_RUNTIME);
++	put_device(&sensor->dev);
+ 
+-	return 0;
++	return lc->sensor_link ? 0 : -ENODEV;
+ }
+ 
+-static const struct v4l2_subdev_internal_ops lc898129_internal_ops = {
+-	.open = lc898129_open,
+-	.close = lc898129_close,
+-};
+-
+ static const struct v4l2_subdev_ops lc898129_ops = { };
+ 
+ static int lc898129_probe(struct i2c_client *client)
+@@ -186,7 +205,6 @@ static int lc898129_probe(struct i2c_client *client)
+ 
+ 	v4l2_i2c_subdev_init(&lc->sd, client, &lc898129_ops);
+ 	lc->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
+-	lc->sd.internal_ops = &lc898129_internal_ops;
+ 
+ 	v4l2_ctrl_handler_init(&lc->ctrls, 1);
+ 	lc->focus = v4l2_ctrl_new_std(&lc->ctrls, &lc898129_ctrl_ops, V4L2_CID_FOCUS_ABSOLUTE,
+@@ -204,8 +222,16 @@ static int lc898129_probe(struct i2c_client *client)
+ 
+ 	pm_runtime_enable(dev);
+ 
++	ret = lc898129_link_sensor(lc);
++	if (ret) {
++		pm_runtime_disable(dev);
++		media_entity_cleanup(&lc->sd.entity);
++		goto err_ctrls;
++	}
++
+ 	ret = v4l2_async_register_subdev(&lc->sd);
+ 	if (ret) {
++		device_link_del(lc->sensor_link);
+ 		pm_runtime_disable(dev);
+ 		media_entity_cleanup(&lc->sd.entity);
+ 		goto err_ctrls;
+@@ -224,6 +250,7 @@ static void lc898129_remove(struct i2c_client *client)
+ 	struct lc898129 *lc = to_lc898129(i2c_get_clientdata(client));
+ 
+ 	v4l2_async_unregister_subdev(&lc->sd);
++	device_link_del(lc->sensor_link);
+ 	v4l2_ctrl_handler_free(&lc->ctrls);
+ 	media_entity_cleanup(&lc->sd.entity);
+ 	pm_runtime_disable(&client->dev);

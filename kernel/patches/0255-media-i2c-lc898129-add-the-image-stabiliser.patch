@@ -1,0 +1,111 @@
+From b223d0e7e2468e11d49951d787acdff25569e38f Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 11:18:10 -0500
+Subject: [PATCH 255/256] media: i2c: lc898129: add the image stabiliser
+
+The controller also drives the X/Y actuators of the lens and has its own
+gyroscope input. Expose the stabiliser as V4L2_CID_IMAGE_STABILIZATION:
+switching it on starts the X/Y servo, which centres the lens, and enables
+the stabiliser in movie mode. The setting is applied again each time the
+controller is powered.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/media/i2c/lc898129.c | 42 +++++++++++++++++++++++++++++++++---
+ 1 file changed, 39 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/i2c/lc898129.c b/drivers/media/i2c/lc898129.c
+index 62bb51b59..31942cd6a 100644
+--- a/drivers/media/i2c/lc898129.c
++++ b/drivers/media/i2c/lc898129.c
+@@ -21,6 +21,11 @@
+ 
+ #define LC898129_REG_SERVO		0xf010
+ #define LC898129_SERVO_AF_ON		0x4
++#define LC898129_SERVO_OIS_ON		0x3
++#define LC898129_REG_OIS_READY		0xf011
++#define LC898129_REG_OIS_ENABLE		0xf012
++#define LC898129_REG_OIS_MODE		0xf013
++#define LC898129_OIS_MODE_MOVIE		0x2
+ #define LC898129_REG_AF_POSITION	0xf01a
+ #define LC898129_REG_STATUS		0xf100	/* 0: ready for the next command */
+ 
+@@ -37,6 +42,7 @@ struct lc898129 {
+ 	struct regulator_bulk_data supplies[ARRAY_SIZE(lc898129_supplies)];
+ 	struct v4l2_ctrl_handler ctrls;
+ 	struct v4l2_ctrl *focus;
++	struct v4l2_ctrl *ois;
+ 	struct v4l2_subdev sd;
+ 	struct device_link *sensor_link;
+ };
+@@ -97,19 +103,45 @@ static int lc898129_command(struct lc898129 *lc, u16 reg, u32 val)
+ 	return err ? err : ret;
+ }
+ 
++/*
++ * The stabiliser holds the lens centred with its X/Y servo and then moves it
++ * against the motion its gyroscope measures. Off leaves the servo holding the
++ * lens centred until the controller is next powered down.
++ */
++static int lc898129_set_ois(struct lc898129 *lc, bool on)
++{
++	int ret;
++
++	if (!on)
++		return lc898129_command(lc, LC898129_REG_OIS_ENABLE, 0);
++
++	ret = lc898129_command(lc, LC898129_REG_SERVO, LC898129_SERVO_OIS_ON);
++	if (!ret)
++		ret = lc898129_command(lc, LC898129_REG_OIS_READY, 1);
++	if (!ret)
++		ret = lc898129_command(lc, LC898129_REG_OIS_MODE, LC898129_OIS_MODE_MOVIE);
++	if (!ret)
++		ret = lc898129_command(lc, LC898129_REG_OIS_ENABLE, 1);
++
++	return ret;
++}
++
+ static int lc898129_set_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct lc898129 *lc = container_of(ctrl->handler, struct lc898129, ctrls);
+ 	int ret = 0;
+ 
+-	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
++	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE && ctrl->id != V4L2_CID_IMAGE_STABILIZATION)
+ 		return -EINVAL;
+ 
+ 	/* Sensor not running: the value is applied when the lens is next powered */
+ 	if (!pm_runtime_get_if_in_use(&lc->client->dev))
+ 		return 0;
+ 
+-	ret = lc898129_command(lc, LC898129_REG_AF_POSITION, ctrl->val);
++	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
++		ret = lc898129_command(lc, LC898129_REG_AF_POSITION, ctrl->val);
++	else
++		ret = lc898129_set_ois(lc, ctrl->val);
+ 	pm_runtime_put(&lc->client->dev);
+ 
+ 	return ret;
+@@ -133,6 +165,8 @@ static int lc898129_runtime_resume(struct device *dev)
+ 	ret = lc898129_command(lc, LC898129_REG_SERVO, LC898129_SERVO_AF_ON);
+ 	if (!ret)
+ 		ret = lc898129_command(lc, LC898129_REG_AF_POSITION, lc->focus->val);
++	if (!ret && lc->ois->val)
++		ret = lc898129_set_ois(lc, true);
+ 	if (ret) {
+ 		dev_err(dev, "the controller does not start: %d\n", ret);
+ 		regulator_bulk_disable(ARRAY_SIZE(lc->supplies), lc->supplies);
+@@ -206,9 +240,11 @@ static int lc898129_probe(struct i2c_client *client)
+ 	v4l2_i2c_subdev_init(&lc->sd, client, &lc898129_ops);
+ 	lc->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
+ 
+-	v4l2_ctrl_handler_init(&lc->ctrls, 1);
++	v4l2_ctrl_handler_init(&lc->ctrls, 2);
+ 	lc->focus = v4l2_ctrl_new_std(&lc->ctrls, &lc898129_ctrl_ops, V4L2_CID_FOCUS_ABSOLUTE,
+ 				      0, LC898129_MAX_POSITION, 1, 0);
++	lc->ois = v4l2_ctrl_new_std(&lc->ctrls, &lc898129_ctrl_ops, V4L2_CID_IMAGE_STABILIZATION,
++				    0, 1, 1, 0);
+ 	if (lc->ctrls.error) {
+ 		ret = lc->ctrls.error;
+ 		goto err_ctrls;
