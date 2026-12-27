@@ -11,6 +11,8 @@ and git short hash, for example `20261116.71fc19a`.
 Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 
 ### Added
+- The NFC controller starts and polls. No card has been read yet: it needs
+  vendor settings that OpenDuo does not have, and nothing uses it.
 - Settings > Battery: "Limit charging to 90 %" (the firmware's charge hold) and
   "Charge the connected device" (USB-C reverse charging, shown while a USB PD
   partner is connected; it ends when the cable is pulled).
