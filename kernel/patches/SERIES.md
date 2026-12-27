@@ -228,6 +228,7 @@ behind a role switch down while nothing is attached). The GPU recovery fixes `00
 | 0045 | Fenglin Wu, linux-input, "input: misc: Add Qualcomm SPMI PMIC haptics driver" RESEND v7 2/2 (https://patchwork.kernel.org/project/linux-input/patch/20261103-qcom-spmi-haptics-v7-2-418de67ef84a@oss.qualcomm.com/), as posted |
 | 0138 | Hungyu Lin, "media: iris: cancel sys error work on driver removal", in linux-next as 4524809316482b64ff092afb7e7b0525ce137c75 (Bryan O'Donoghue's tree), cherry-picked as it is |
 | 0086-0103 | The out-of-tree q6voice series as collected in sc7280-mainline/linux PR #35 (postmarketOS): Stephan Gerhold's msm8916-mainline commits (`0086`-`0093`, cherry-pick ids in the messages), Otto Pflüger's VoiceMMode1 (`0094`, msm8953-mainline), Richard Acayan's CVD 2.3 and API updates (`0095`-`0101`), Bhushan Shah's (`0102`) and Val Packett's (`0103`) |
+| 0223 | Jianfeng Liu, dri-devel, 2025-09-25, "drm/display: add hw_params callback function to drm_connector_hdmi_audio_ops" v2 (https://lore.kernel.org/all/20250925040530.20731-1-liujianfeng1994@gmail.com/), as posted |
 
 Unapplied work in progress lives in `kernel/drafts/` (GPU, video codec, pen
 charger). The video drafts `0006` and `0009` are applied now, as `0138` and
@@ -522,7 +523,7 @@ What is left, and why:
 | 0220 | 1 | phy: qcom-qmp-combo | Check the DP PLL lock and retry the power-on | first | the PLL sometimes does not lock at the first power-on after a plug-in; it was not checked and the link then never trained |
 | 0221 | 1 | drm/msm/dp | Report a failed link training as link-status BAD | first | user space kept a mode on a link that had not trained and the output stayed black; without holding connection_mutex, which the property helper takes itself |
 | 0222 | 1 | arm64: dts: qcom: surface-duo2 | Add the DisplayPort audio link | series | DISPLAY_PORT_RX to the DP controller, as on qcm6490-fairphone-fp5 |
-| 0223 | 1 | drm/display: hdmi-audio | Prepare the bridge at hw_params too | no | same change as the fix Jianfeng Liu posted (hw_params in drm_connector_hdmi_audio_ops): drop it when that lands. The AFE port started before the DP side was set up (-110) |
+| 0223 | 3 | drm/display: hdmi-audio | add hw_params callback function to drm_connector_hdmi_audio_ops (Jianfeng Liu) | track | posted to dri-devel (v2); drop once merged. Without it the AFE port starts before the DP side is set up (-110) |
 | 0224 | 1 | ASoC: qdsp6: q6afe | Set the DisplayPort stream and controller index | first | the ADSP wants both before the port starts; a port that is "already started" counts as started |
 | 0225 | 1 | ASoC: qdsp6: q6afe-dai | Ask again when a port start got no reply | first | the first start can go unanswered although the port starts |
 | 0226 | 1 | drm/msm/dp | Keep the audio engine on between streams | first | switched off and on for each stream, the ADSP's port played only every second one |
