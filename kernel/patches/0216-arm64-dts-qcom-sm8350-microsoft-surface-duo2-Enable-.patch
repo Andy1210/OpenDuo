@@ -9,6 +9,7 @@ lanes. Enable the DisplayPort controller with four lanes (up to HBR3) and
 give pmic-glink the plug orientation GPIO (81, stock usb3phy_portselect).
 
 Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  .../dts/qcom/sm8350-microsoft-surface-duo2.dts   | 16 +++++++++++++---
  1 file changed, 13 insertions(+), 3 deletions(-)

@@ -9,6 +9,7 @@ format set as well, so a 32-bit stream reached the 16-bit back end as
 32-bit. Clear the mask first.
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  sound/soc/qcom/sm8250.c | 7 +++++++
  1 file changed, 7 insertions(+)

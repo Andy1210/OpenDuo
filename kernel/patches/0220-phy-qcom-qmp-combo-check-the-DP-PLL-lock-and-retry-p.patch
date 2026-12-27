@@ -11,6 +11,7 @@ reboot. Check the result, power the DP PHY down and up and retry, and
 log a PLL that never locks.
 
 Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/phy/qualcomm/phy-qcom-qmp-combo.c | 36 ++++++++++++++++++-----
  1 file changed, 29 insertions(+), 7 deletions(-)

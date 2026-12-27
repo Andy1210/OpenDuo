@@ -14,6 +14,7 @@ link came back toggle it once more. Tested: 8 of 8 streams including three
 display off/on cycles, and through PipeWire.
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/gpu/drm/msm/dp/dp_audio.c | 21 ++++++++++++++++++++-
  1 file changed, 20 insertions(+), 1 deletion(-)

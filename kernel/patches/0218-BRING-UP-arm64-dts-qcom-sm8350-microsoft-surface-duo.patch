@@ -9,6 +9,7 @@ alt mode (pin assignment D) brings up DP-1: AUX/DPCD reads work, EDID
 gives 3840x2160 down, and duo-wc drives an LG HDR 4K at 2560x1440 60 Hz.
 
 Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  .../dts/qcom/sm8350-microsoft-surface-duo2-dp.dts  | 14 ++++++++++++++
  1 file changed, 14 insertions(+)

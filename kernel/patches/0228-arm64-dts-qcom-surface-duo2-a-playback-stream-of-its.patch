@@ -11,6 +11,7 @@ screener's greeting) failed in the HDMI codec with -EINVAL. The link comes
 last so the existing PCM numbers stay as they were; the new one is PCM 5.
 
 Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  .../qcom/sm8350-microsoft-surface-duo2.dts    | 19 +++++++++++++++++++
  1 file changed, 19 insertions(+)

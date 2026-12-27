@@ -11,6 +11,7 @@ fix posted by Jianfeng Liu (drm/display: add hw_params callback function
 to drm_connector_hdmi_audio_ops); carried here until it is in the tree.
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/gpu/drm/display/drm_hdmi_audio_helper.c | 7 +++++++
  1 file changed, 7 insertions(+)

@@ -11,6 +11,7 @@ ADSP_EALREADY on a port start as started: a start whose reply came after
 our timeout has started the port.
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  sound/soc/qcom/qdsp6/q6afe.c | 35 +++++++++++++++++++++++++++++++++++
  1 file changed, 35 insertions(+)

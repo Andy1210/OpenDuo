@@ -8,6 +8,7 @@ Seen on the SM8350 DisplayPort port: the first start request can go
 unanswered for longer than the command timeout although the port starts.
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  sound/soc/qcom/qdsp6/q6afe-dai.c | 11 +++++++++++
  1 file changed, 11 insertions(+)
