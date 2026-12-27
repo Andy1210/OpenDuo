@@ -1,0 +1,31 @@
+From 96c0daeb00eb551848bf5ac1b4d9290354e7ff4f Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 27 Dec 2026 14:32:30 +0100
+Subject: [PATCH] media: iris: decoder: look into the bitstream for gen1 only
+
+The driver looks at the first picture after a start, to know whether a
+gen1 firmware has reference pictures. It did so for gen2, too, where
+nothing comes of it: a buffer of another driver was mapped for the CPU,
+and AV1 was searched for H.264 slices.
+
+Found by reading, not tested on gen2.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vdec.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index 96efd69b7b3b..4d4e28521c04 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -501,7 +501,8 @@ int iris_vdec_streamon_input(struct iris_inst *inst)
+ 		inst->hfi_session_ops->session_renew;
+ 	inst->recovery_point = false;
+ 	inst->skip_leading = false;
+-	inst->refs_flushed = true;
++	/* Only gen1 needs to know what the pictures are */
++	inst->refs_flushed = inst->hfi_session_ops->session_renew;
+ 
+ 	return iris_process_streamon_input(inst);
+ }

@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+# Calls to the video decoder as players make them, then in any order, and streams
+# with rare structures (scripts/lib/decoder-stress.c), for a kernel with patches
+# 0216-0251 (what ran: kernel/patches/SERIES.md). "careless" calls can crash the
+# video firmware, on every kernel so far; it comes back by itself.
+#
+#   scripts/duo2-decoder-stress run decoder [SEED]    what players do, the cases,
+#                        calls in any order twice, with clients that close or are
+#                        killed at any moment: 10 to 14 minutes
+#   scripts/duo2-decoder-stress run streams           open groups, intra refresh,
+#                        streams that begin or break off in the middle, new sizes
+#                        without a key picture: each picture against a software
+#                        decoder's, 2 to 6 minutes. With BASE=1 on the kernel that
+#                        runs, whatever it is, and only what a kernel without
+#                        0216-0251 is known to live through: to compare with
+#   scripts/duo2-decoder-stress run one-decoder LEVEL SEED SECONDS   one level of
+#                        decoder-stress.c alone: to look for a fault. A round has
+#                        the seed of its run plus its number, so SEED 3011 begins
+#                        with round 10 of 3001. ONLY=WORD: only the cases or
+#                        streams with WORD in the name
+#   scripts/duo2-decoder-stress run selftest   a fake error in the kernel's log
+#                        in the middle of a run: it has to end as STOPPED
+#   scripts/duo2-decoder-stress log [all]   the last calls of the last run, also
+#                        after a reset (the log is synced before each call); all:
+#                        every log as a tar file, to stdout
+#   scripts/duo2-decoder-stress clean     remove the logs from the phone
+#
+# DUO2_KOUT names the kernel build, as for duo2-try; boot it first
+# (scripts/duo2-decoder-test try). The same SEED makes the same calls (1).
+#
+# A run passes only when the kernel's log of the whole boot has no error at the
+# end, and starts only when it has none; EARLIER=1 leaves out those from before
+# the start.
+#
+# The part on the phone looks after itself, also when the connection is gone:
+# it starts with the battery below 36.0 C and over 30 %, and stops at 40.0 C,
+# at 65 C on a CPU three times in a row or 75 C once, at 30 %, at a call, at an
+# error of the kernel and after 25 minutes. It adds no load to the CPUs. The
+# program runs as "nobody", in the group of the decoder's node.
+set -euo pipefail
+. "$(dirname "$0")/lib/remote.sh"
+HERE=$(cd "$(dirname "$0")" && pwd)
+UNIT=duo2-dec-stress
+LOGS=/var/tmp/duo2-decoder-stress
+
+phone_part() { cat <<'EOS'
+#!/bin/bash
+# part.sh PART RELEASE SEED [LEVEL SECONDS], as root on the phone
+set -u
+cd /run/duo2-dec-stress || exit 1
+LOGS=/var/tmp/duo2-decoder-stress
+DEV=/sys/bus/platform/devices/aa00000.video-codec
+BAT=/sys/class/power_supply/qcom-battmgr-bat
+# A crash of the firmware alone is not in it (guard)
+BAD='cut here|WARNING:|BUG:|Oops|Internal error|blocked for more|soft lockup|rcu.*stall|arm-smmu [0-9a-f]+\.iommu:.*(fault|error)|non-pixel.*(failed|leaking)'
+CRASH='qcom-iris.*(watchdog|sys error)'
+MARK="duo2-decoder-stress $$ $(date +%s)"
+FAKE="fake error of duo2-decoder-stress"
+
+say() { echo "[$PART] $*"; }
+node() { # the numbers change from boot to boot
+    local f
+    f=$(grep -lx qcom-iris-decoder /sys/class/video4linux/video*/name) || return 1
+    f=${f%/name}
+    echo "/dev/${f##*/}"
+}
+PART=${1:-}
+REL=$2 SEED=$3 T='' KMSG=''
+: > kmsg
+
+# Followed all the time, from before the first call on: the kernel's own buffer
+# goes round. The fake errors of other runs do not count.
+count() { grep -E "$1" "$2" | grep -vE "$FAKE" | wc -l; }
+bad() { echo $(($(count "$BAD" kmsg) + $(grep -E "$BAD" kmsg | grep -c "$MARK, in the run"))); }
+crashes() { count "$CRASH" kmsg; }
+# The kernel log of the whole boot, by another way than the follower: the
+# journal has what the kernel's buffer has lost, and the other way round
+whole_boot() {
+    journalctl --sync
+    { journalctl -k -b -o cat --no-pager; dmesg --notime; } > boot || stop "the kernel's log cannot be read"
+    [ "$(wc -l < boot)" -gt 100 ] || stop "the kernel's log is empty"
+}
+battery() { cat $BAT/temp; } # tenths of a degree
+cpu() {
+    local z m=0 t
+    for z in /sys/class/thermal/thermal_zone*; do
+        case $(cat "$z/type") in cpu*) t=$(cat "$z/temp" 2>/dev/null || echo 0); [ "$t" -gt "$m" ] && m=$t ;; esac
+    done
+    echo $((m / 1000))
+}
+finish() {
+    if [ -n "$T" ]; then
+        kill -- -"$T" 2>/dev/null
+        for _ in $(seq 20); do kill -0 -- -"$T" 2>/dev/null || break; sleep 0.5; done
+        kill -9 -- -"$T" 2>/dev/null
+        T=
+    fi
+    [ -z "$KMSG" ] || kill "$KMSG" 2>/dev/null
+    say "$*"
+    say "battery $(battery) (tenths of a degree), $(cat $BAT/capacity) %, CPU $(cpu) C, $(crashes) crashes of the firmware"
+}
+stop() { finish "STOPPED: $*"; exit 1; }
+HOT=0 LEVEL='' CRASHES=0
+guard() {
+    local t c
+    t=$(battery) && [ -n "$t" ] || stop "no battery temperature"
+    [ "$t" -lt 400 ] || stop "the battery is at $t tenths of a degree"
+    [ "$(cpu)" -gt 0 ] || stop "no CPU temperature"
+    c=$(cpu)
+    [ "$c" -lt 75 ] || stop "a CPU is at $c C"
+    # one core jumps over 65 C for a moment even in a pause
+    if [ "$c" -lt 65 ]; then HOT=0; else HOT=$((HOT + 1)); fi
+    [ $HOT -lt 3 ] || stop "a CPU is at $c C, the third time in a row"
+    [ "$(cat $BAT/capacity)" -gt 30 ] || stop "battery at 30 % or less"
+    [ "$(mmcli -m any --voice-list-calls 2>/dev/null | grep -c Call/)" = 0 ] || stop "a call is up"
+    kill -0 "$KMSG" 2>/dev/null || stop "the kernel's messages are not followed"
+    [ "$(bad)" = 0 ] || { grep -E "$BAD" kmsg | tail -5; stop "kernel error"; }
+    # Calls in the wrong order can crash the firmware (video_decoder_utils.c:3056,
+    # on released kernels too): counted there, a fault only where the calls are right
+    case $LEVEL${BASE:-} in valid | cases | streams) [ "$(crashes)" = "$CRASHES" ] || stop "the video firmware crashed" ;; esac
+}
+trap 'stop "asked to stop"' TERM INT
+
+case $PART in
+decoder) LEVELS="valid cases careless careless" ;;
+streams) LEVELS=streams SECS=0 ;;
+one-decoder) LEVELS=$4 SECS=$5 ;;
+selftest) LEVELS=valid ;;
+*) say "no such part"; exit 2 ;;
+esac
+[ "$(uname -r)" = "$REL" ] || stop "this is kernel $(uname -r), not $REL"
+for t in mmcli fuser setpriv; do
+    command -v $t > /dev/null || stop "no $t on the phone"
+done
+N=$(node) || stop "no decoder node"
+whole_boot
+if [ "$(count "$BAD" boot)" != 0 ]; then
+    grep -E "$BAD" boot | grep -v "$FAKE" | sort | uniq -c | sort -rn | head -5
+    [ -n "${EARLIER:-}" ] || stop "the kernel's log has errors from before the start: restart the phone"
+fi
+EARLIER_BAD=$(count "$BAD" boot)
+dmesg --follow-new >> kmsg & KMSG=$!
+# An error that is not seen is worse than none looked for: this has to be found
+# by the very expressions that watch the run
+for _ in $(seq 20); do
+    echo "<3>BUG: $FAKE $MARK" > /dev/kmsg
+    grep -E "$BAD" kmsg | grep -q "$FAKE $MARK" && break
+    sleep 0.5
+done
+grep -E "$BAD" kmsg | grep -q "$FAKE $MARK" || stop "the kernel's messages cannot be followed"
+[ -z "$(fuser "$N" 2>/dev/null)" ] || stop "the decoder is in use"
+[ "$(battery)" -lt 360 ] || stop "the battery is at $(battery) tenths of a degree: start below 360"
+guard
+install -d -m 755 $LOGS
+# Players reach the decoder's node by its group
+GROUP=$(stat -c %g "$N")
+PROGRAM=(./decoder-stress ${BASE:+-b})
+[ -z "${ONLY:-}" ] || PROGRAM+=(-o "$ONLY")
+for l in $LEVELS; do
+    LEVEL=$l CRASHES=$(crashes)
+    DIR=/var/tmp/duo2-video/streams/$([ "$l" = streams ] && echo odd || echo sizes)
+    log=$LOGS/$(date +%Y%m%d-%H%M%S)-$l-$SEED.log
+    install -m 644 -o nobody /dev/null "$log"
+    sync
+    say "$l, seed $SEED: battery $(battery), CPU $(cpu) C"
+    # A session of its own: every process of it can be stopped together
+    setsid setpriv --reuid=nobody --regid=nogroup --groups "$GROUP" --no-new-privs \
+        "${PROGRAM[@]}" -c "$DIR" "$l" "$SEED" "${SECS:-60}" "$log" &
+    T=$!
+    n=0
+    while kill -0 $T 2>/dev/null; do
+        guard
+        n=$((n + 1))
+        [ "$PART $n" != "selftest 10" ] || echo "<3>BUG: $FAKE $MARK, in the run" > /dev/kmsg
+        [ $n -lt 420 ] || stop "the program does not end"
+        sleep 1
+    done
+    wait $T
+    rc=$?
+    T=
+    sleep 1
+    guard
+    [ $rc = 0 ] || { tail -n 15 "$log"; stop "${PROGRAM[0]} $l $SEED: exit $rc"; }
+    SEED=$((SEED + 1000))
+    [ -n "${SECS:-}" ] || for _ in $(seq 60); do guard; sleep 1; done
+done
+for _ in $(seq 10); do
+    [ "$(cat $DEV/power/runtime_status)" != suspended ] || break
+    guard; sleep 1
+done
+[ "$(cat $DEV/power/runtime_status)" = suspended ] || stop "the video core is not at rest"
+whole_boot
+n=$(count "$BAD" boot)
+[ "$n" = "$EARLIER_BAD" ] || { grep -E "$BAD" boot | tail -5; stop "$n errors in the kernel's log of the boot"; }
+finish PASSED
+EOS
+}
+
+usage() { sed -n '2,/^set /{/^set /!p}' "$0"; }
+quick_ssh() {
+    # shellcheck disable=SC2086
+    timeout 25 ssh -n -o BatchMode=yes -o ConnectTimeout=8 $DUO2_SSH_OPTS "$DUO2_HOST" "$@" 2>/dev/null
+}
+boot_id() { quick_ssh cat /proc/sys/kernel/random/boot_id; }
+
+case ${1:-} in
+run)
+    PART=${2:-} SEED=${3:-1} LEVEL='' SECS=''
+    case $PART in
+    decoder | streams | selftest) ;;
+    one-decoder)
+        LEVEL=${3:-} SEED=${4:-1} SECS=${5:-60}
+        case "$LEVEL $SECS" in *[!a-z]*" "* | " "* | *" "*[!0-9]*) echo "LEVEL SEED SECONDS" >&2; exit 2 ;; esac ;;
+    *) usage; exit 2 ;;
+    esac
+    case $SEED in '' | *[!0-9]*) echo "SEED is a number" >&2; exit 2 ;; esac
+    if [ -n "${BASE:-}" ]; then
+        REL=$(quick_ssh uname -r) || true
+    else
+        REL=$(cat "$R/${DUO2_KOUT:-out/linux}/include/config/kernel.release")
+    fi
+    : "${REL:?no kernel release}"
+    B=$(boot_id) || { echo "the phone does not answer" >&2; exit 1; }
+    case $(quick_ssh systemctl is-active $UNIT || true) in active | activating | deactivating)
+        echo "a run is still going on" >&2; exit 1 ;; esac
+    W=$(mktemp -d)
+    trap 'rm -rf "${W:?}"' EXIT
+    # The image of telephony/81voltd/build.sh; static: nothing to install
+    docker run --rm -u "$(id -u):$(id -g)" -v "$HERE/lib":/s:ro -v "$W":/o duo2-81voltd-cross:trixie \
+        aarch64-linux-gnu-gcc -O2 -static -o /o/decoder-stress /s/decoder-stress.c
+    "$HERE/duo2-decoder-test" copy
+    phone_part > "$W/part.sh"
+    S=$(duo2_stage decoder-stress)
+    : "${S:?}"
+    duo2_ssh "mkdir -p $S"
+    duo2_scp "$W/decoder-stress" "$W/part.sh" "$DUO2_HOST:$S/"
+    # /run is noexec on some systems, not here; "nobody" has to reach the program
+    duo2_ssh "sudo install -d -m 755 /run/duo2-dec-stress && sudo install -m 755 $S/* /run/duo2-dec-stress/ && rm -r $S"
+    duo2_ssh "sudo systemctl reset-failed $UNIT 2>/dev/null; sudo rm -f /run/duo2-dec-stress/log; sudo systemd-run --quiet --unit=$UNIT \
+        -p RuntimeMaxSec=1500 -p TimeoutStopSec=30 -p KillMode=control-group -p MemoryMax=512M -p MemorySwapMax=0 \
+        -p StandardOutput=append:/run/duo2-dec-stress/log -p StandardError=inherit \
+        systemd-inhibit --what=sleep:idle --who=duo2-decoder-stress --why=test \
+        env BASE='${BASE:+-base}' EARLIER='${EARLIER:-}' ONLY='${ONLY:-}' bash /run/duo2-dec-stress/part.sh $PART $REL $SEED $LEVEL $SECS"
+    stop=$(($(date +%s) + 1590))
+    while [ "$(date +%s)" -lt $stop ]; do
+        sleep 10
+        case $(quick_ssh systemctl is-active $UNIT || true) in inactive | failed) break ;; esac
+    done
+    N=
+    for _ in $(seq 12); do
+        N=$(boot_id) || N=
+        [ -z "$N" ] || break
+        sleep 20
+    done
+    [ -n "$N" ] || { echo "the phone does not answer" >&2; exit 3; }
+    if [ "$N" != "$B" ]; then
+        echo "RESET: the phone runs $(quick_ssh uname -r) now. The last calls:" >&2
+        "$0" log
+        exit 3
+    fi
+    quick_ssh sudo cat /run/duo2-dec-stress/log | tee "$W/log" || true
+    grep -q "^\[$PART\] PASSED" "$W/log" || exit 1 ;;
+log)
+    if [ "${2:-}" = all ]; then
+        duo2_ssh "sudo tar -C $LOGS -czf - ."
+        exit
+    fi
+    # shellcheck disable=SC2016 # for the phone's shell
+    duo2_ssh 'f=$(ls -t '$LOGS'/*.log | head -1); echo "$f"; tail -n 40 "$f"' ;;
+clean)
+    duo2_ssh "sudo rm -rf $LOGS /run/duo2-dec-stress" ;;
+*)
+    usage
+    exit 2 ;;
+esac

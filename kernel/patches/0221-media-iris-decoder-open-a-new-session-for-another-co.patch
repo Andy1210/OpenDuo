@@ -1,0 +1,269 @@
+From e455317c67deff34bd2bef1c0d3a8b6931aee86d Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 01:45:26 +0100
+Subject: [PATCH 221/243] media: iris: decoder: open a new session for another
+ codec or size
+
+The firmware is told the codec when the session is opened, at the first
+allocation of buffers. The V4L2 API lets a client set another codec when
+the buffers are freed, and the driver takes it. The gen1 driver opens a new
+session if both queues were stopped in between and the bitstream queue
+starts first. In every other order the firmware goes on with the old codec
+while the internal buffers get the sizes for the new one, which can be
+smaller.
+
+It is the same with the size. The firmware does not report the format of a
+stream that is like the one before. A client that set another size in
+between and starts the capture queue first is not told that its buffers do
+not fit.
+
+Remember the codec of the session, and open a new one also when the codec
+differs or when the size was changed since. The buffers that the old
+session got go to the new one.
+
+Refuse another codec where that is not possible: while the session is
+loaded, which is when only the bitstream queue is stopped, and with gen2,
+which cannot open a new session. The size cannot change there either while
+the capture queue goes on: its buffers are for the one that is set.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../qcom/iris/iris_hfi_gen1_command.c         | 28 +++++++++--
+ .../media/platform/qcom/iris/iris_instance.h  |  4 +-
+ drivers/media/platform/qcom/iris/iris_utils.h |  6 +++
+ drivers/media/platform/qcom/iris/iris_vb2.c   |  4 ++
+ drivers/media/platform/qcom/iris/iris_vdec.c  | 47 ++++++++++++++++++-
+ 5 files changed, 83 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index c18af77bbc1b..390fac060207 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -3,6 +3,8 @@
+  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+  */
+ 
++#include <media/v4l2-mem2mem.h>
++
+ #include "iris_hfi_gen1.h"
+ #include "iris_hfi_gen1_defines.h"
+ #include "iris_instance.h"
+@@ -192,18 +194,26 @@ static int iris_hfi_gen1_session_close(struct iris_inst *inst)
+  * takes the new format for known, the client has the buffers of the old one.
+  * And a VP9 session loaded again after that crashes the firmware at its first
+  * flush (an assertion in vpx_decoder.c).
++ *
++ * The codec is told once, when the session is opened: another one needs another
++ * session, too.
+  */
+ static int iris_hfi_gen1_session_renew(struct iris_inst *inst)
+ {
+ 	enum iris_inst_state state = inst->state;
++	struct v4l2_m2m_buffer *buffer, *n;
+ 	struct iris_buffer *buf, *next;
+ 	int ret;
+ 
+-	if (inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES || !inst->session_used)
++	if (inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES)
++		return 0;
++
++	if (state != IRIS_INST_INIT && state != IRIS_INST_OUTPUT_STREAMING)
+ 		return 0;
+ 
+-	if (state != IRIS_INST_INIT &&
+-	    (state != IRIS_INST_OUTPUT_STREAMING || !inst->session_stale))
++	if (inst->codec == inst->session_codec &&
++	    (!inst->session_used ||
++	     (state == IRIS_INST_OUTPUT_STREAMING && !inst->session_stale)))
+ 		return 0;
+ 
+ 	reinit_completion(&inst->completion);
+@@ -225,6 +235,7 @@ static int iris_hfi_gen1_session_renew(struct iris_inst *inst)
+ 	inst->flush_responses_pending = 0;
+ 	iris_inst_change_state(inst, IRIS_INST_DEINIT);
+ 
++	inst->session_codec = inst->codec;
+ 	ret = iris_hfi_gen1_session_open(inst);
+ 	if (ret)
+ 		return ret;
+@@ -233,6 +244,17 @@ static int iris_hfi_gen1_session_renew(struct iris_inst *inst)
+ 	if (state == IRIS_INST_INIT)
+ 		return 0;
+ 
++	/* What the old session was given for its pictures, the new one has not seen */
++	list_for_each_entry(buf, &inst->buffers[BUF_DPB].list, list) {
++		if (buf->attr & BUF_ATTR_QUEUED)
++			buf->attr = BUF_ATTR_DEFERRED;
++	}
++	v4l2_m2m_for_each_dst_buf_safe(inst->m2m_ctx, buffer, n) {
++		buf = to_iris_buffer(&buffer->vb);
++		if (buf->attr & BUF_ATTR_QUEUED)
++			buf->attr = BUF_ATTR_DEFERRED;
++	}
++
+ 	/* The capture queue was started with the old session: tell the new one */
+ 	ret = iris_inst_change_state(inst, IRIS_INST_OUTPUT_STREAMING);
+ 	if (ret)
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index dc92b0f56a52..9714875ac717 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -83,12 +83,13 @@ struct iris_saved_format {
+  * @tss: timestamp metadata
+  * @metadata_idx: index for metadata buffer
+  * @codec: codec type
++ * @session_codec: codec the firmware session was opened for, 0 without a session
+  * @last_buffer_dequeued: a flag to indicate that last buffer is sent by driver
+  * @sequence_known: the firmware has reported the stream's format since the session was started
+  * @prev_format: the format before the last source change in the middle of a stream
+  * @session_used: the firmware session has been started before
+  * @session_lost: the session was closed and the firmware has not confirmed its end
+- * @session_stale: the firmware session knows a format that the client has not taken over
++ * @session_stale: the firmware session knows a format that is not the client's
+  * @last_buf_ns: start time of received input buffer for current one second FPS window
+  * @frame_counter: input buffer counter for current one second FPS window
+  * @frame_rate: frame rate of current instance
+@@ -135,6 +136,7 @@ struct iris_inst {
+ 	struct iris_ts_metadata		tss[VIDEO_MAX_FRAME];
+ 	u32				metadata_idx;
+ 	u32				codec;
++	u32				session_codec;
+ 	bool				last_buffer_dequeued;
+ 	bool				sequence_known;
+ 	bool				session_used;
+diff --git a/drivers/media/platform/qcom/iris/iris_utils.h b/drivers/media/platform/qcom/iris/iris_utils.h
+index 228a5f963812..c4d8029d7210 100644
+--- a/drivers/media/platform/qcom/iris/iris_utils.h
++++ b/drivers/media/platform/qcom/iris/iris_utils.h
+@@ -30,6 +30,12 @@ struct iris_ts_metadata {
+ 	struct v4l2_timecode tc;
+ };
+ 
++/* Streaming, or on the way there: STREAMON sets the first only when it is through */
++static inline bool iris_queue_is_active(struct vb2_queue *q)
++{
++	return vb2_is_streaming(q) || vb2_start_streaming_called(q);
++}
++
+ #define NUM_MBS_PER_FRAME(height, width) \
+ 	(DIV_ROUND_UP(height, 16) * DIV_ROUND_UP(width, 16))
+ 
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index 56b7a344705a..d34ee5024aca 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -133,8 +133,12 @@ int iris_vb2_queue_setup(struct vb2_queue *q,
+ 	}
+ 
+ 	if (!inst->once_per_session_set) {
++		/* Now: the lock is not held while the firmware opens the session */
++		inst->session_codec = inst->codec;
++
+ 		ret = inst->hfi_session_ops->session_open(inst);
+ 		if (ret) {
++			inst->session_codec = 0;
+ 			ret = -EINVAL;
+ 			dev_err(core->dev, "session open failed\n");
+ 			goto unlock;
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index a1f51fbb5873..757acc90cb0c 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -166,6 +166,16 @@ int iris_vdec_try_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ 			f->fmt.pix_mp.height = f_inst->fmt.pix_mp.height;
+ 			f->fmt.pix_mp.pixelformat = f_inst->fmt.pix_mp.pixelformat;
+ 		}
++
++		/*
++		 * The buffers of a capture queue that goes on were made for the
++		 * size that is set. The firmware reports the one of the stream.
++		 */
++		if (iris_queue_is_active(v4l2_m2m_get_dst_vq(m2m_ctx))) {
++			f_inst = inst->fmt_src;
++			f->fmt.pix_mp.width = f_inst->fmt.pix_mp.width;
++			f->fmt.pix_mp.height = f_inst->fmt.pix_mp.height;
++		}
+ 		break;
+ 	case V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE:
+ 		if (!supported) {
+@@ -176,7 +186,7 @@ int iris_vdec_try_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ 		}
+ 
+ 		src_q = v4l2_m2m_get_src_vq(m2m_ctx);
+-		if (vb2_is_streaming(src_q)) {
++		if (iris_queue_is_active(src_q)) {
+ 			f_inst = inst->fmt_src;
+ 			f->fmt.pix_mp.height = f_inst->fmt.pix_mp.height;
+ 			f->fmt.pix_mp.width = f_inst->fmt.pix_mp.width;
+@@ -228,9 +238,24 @@ static void iris_vdec_set_capture_size(struct iris_inst *inst, u32 width, u32 he
+ 	inst->crop.height = height;
+ }
+ 
++/*
++ * The firmware is told the codec when the session is opened. A new session can
++ * take the place of the old one when the queues start, unless that is loaded:
++ * the client has then stopped only the bitstream queue.
++ */
++static bool iris_vdec_codec_is_fixed(struct iris_inst *inst)
++{
++	if (!inst->session_codec)
++		return false;
++
++	return !inst->hfi_session_ops->session_renew ||
++		inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES;
++}
++
+ int iris_vdec_s_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ {
+ 	struct v4l2_format *fmt, *output_fmt;
++	struct v4l2_pix_format_mplane prev;
+ 	struct vb2_queue *q;
+ 	u32 codec_align;
+ 
+@@ -248,12 +273,17 @@ int iris_vdec_s_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ 	}
+ 
+ 	iris_vdec_try_fmt(inst, f);
++	prev = inst->fmt_dst->fmt.pix_mp;
+ 
+ 	switch (f->type) {
+ 	case V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE:
+ 		if (!check_format(inst, f->fmt.pix_mp.pixelformat, f->type))
+ 			return -EINVAL;
+ 
++		if (f->fmt.pix_mp.pixelformat != inst->session_codec &&
++		    iris_vdec_codec_is_fixed(inst))
++			return -EBUSY;
++
+ 		fmt = inst->fmt_src;
+ 		fmt->type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+ 		fmt->fmt.pix_mp.pixelformat = f->fmt.pix_mp.pixelformat;
+@@ -279,7 +309,9 @@ int iris_vdec_s_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ 		output_fmt->fmt.pix_mp.quantization = f->fmt.pix_mp.quantization;
+ 
+ 		/* Update capture format based on new ip w/h */
+-		iris_vdec_set_capture_size(inst, f->fmt.pix_mp.width, f->fmt.pix_mp.height);
++		if (!iris_queue_is_active(v4l2_m2m_get_dst_vq(inst->m2m_ctx)))
++			iris_vdec_set_capture_size(inst, f->fmt.pix_mp.width,
++						   f->fmt.pix_mp.height);
+ 		break;
+ 	case V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE:
+ 		if (!check_format(inst, f->fmt.pix_mp.pixelformat, f->type))
+@@ -293,6 +325,17 @@ int iris_vdec_s_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ 	default:
+ 		return -EINVAL;
+ 	}
++
++	/*
++	 * A session that has decoded keeps the size of its stream, and does not
++	 * report it again if the next one has the same: the client would go on
++	 * with buffers for the size that it set here.
++	 */
++	if (inst->session_used && !(inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES) &&
++	    (prev.width != inst->fmt_dst->fmt.pix_mp.width ||
++	     prev.height != inst->fmt_dst->fmt.pix_mp.height))
++		inst->session_stale = true;
++
+ 	memcpy(f, fmt, sizeof(*fmt));
+ 
+ 	return 0;

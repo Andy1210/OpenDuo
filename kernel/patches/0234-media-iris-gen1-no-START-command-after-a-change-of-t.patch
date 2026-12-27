@@ -1,0 +1,41 @@
+From 00bbf2211296fcf301239ba6c82caef52afcc367 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 12:30:12 +0100
+Subject: [PATCH 234/243] media: iris: gen1: no START command after a change of
+ the format
+
+After a source change that needs no larger buffers a client may go on with
+V4L2_DEC_CMD_START and the capture buffers it has. The driver sends
+HFI_CMD_SESSION_CONTINUE then, but nothing about the new format: the sizes,
+the number of buffers and the internal buffers of the new stream reach the
+gen1 firmware only when the capture queue is started. It answers with an
+error that ends the session:
+
+  session error for command: 0, event id:1009
+
+Refuse the command. The client has to stop and start the capture queue,
+as it has to already when its buffers are too small.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vdec.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index 249dd612f946..2a5d01fd41f2 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -684,6 +684,13 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
+ 
+ 	if (inst->sub_state & IRIS_INST_SUB_DRC &&
+ 	    inst->sub_state & IRIS_INST_SUB_DRC_LAST) {
++		/*
++		 * The gen1 firmware learns about the buffers for the new format
++		 * only when the capture queue is started.
++		 */
++		if (hfi_ops->session_renew)
++			return -EBUSY;
++
+ 		/*
+ 		 * Going on with the buffers for the old format is allowed if the
+ 		 * new one is not larger. Otherwise the client has to stop the
