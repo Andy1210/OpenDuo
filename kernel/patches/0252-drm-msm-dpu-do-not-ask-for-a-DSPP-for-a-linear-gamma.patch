@@ -1,0 +1,78 @@
+From 9c4ea2584e8ce991e83001adcf20b141ad03e6aa Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:18:16 -0500
+Subject: [PATCH] drm/msm/dpu: do not ask for a DSPP for a linear gamma table
+
+A boot splash leaves a linear GAMMA_LUT on every CRTC. The topology code
+then wants one DSPP per mixer, also for an external display. On SM8350
+only four of the six mixers have a DSPP and two dual-mixer panels hold
+all of them, so every later modeset of the external display fails:
+
+  LM_4, invalid DSPP_-1
+  unable to find appropriate mixers
+  failed to reserve hw resources: -119
+
+and the display stays dark once it has been switched off.
+
+A linear table changes nothing: do not reserve a DSPP for it.
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c | 29 +++++++++++++++++++++++-
+ 1 file changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 42d0a529b..2cbcbb9f1 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1376,6 +1376,30 @@ static int dpu_crtc_reassign_planes(struct drm_crtc *crtc, struct drm_crtc_state
+ #define MAX_CHANNELS_PER_CRTC PIPES_PER_PLANE
+ #define MAX_HDISPLAY_SPLIT 1080
+ 
++/*
++ * A gamma table that is a straight line changes nothing. Boot splashes leave
++ * one behind on every CRTC, and their rounding is up to one 10-bit step off.
++ */
++static bool dpu_crtc_gamma_is_linear(const struct drm_property_blob *blob)
++{
++	const struct drm_color_lut *lut = blob->data;
++	int i, len = drm_color_lut_size(blob);
++
++	if (len < 2)
++		return false;
++
++	for (i = 0; i < len; i++) {
++		int want = i * 0xffff / (len - 1);
++
++		if (abs(lut[i].red - want) > 64 ||
++		    abs(lut[i].green - want) > 64 ||
++		    abs(lut[i].blue - want) > 64)
++			return false;
++	}
++
++	return true;
++}
++
+ static struct msm_display_topology dpu_crtc_get_topology(
+ 		struct drm_crtc *crtc,
+ 		struct dpu_kms *dpu_kms,
+@@ -1404,6 +1428,7 @@ static struct msm_display_topology dpu_crtc_get_topology(
+ 	 * If DSC is enabled, use 2 LMs for 2:2:1 topology
+ 	 *
+ 	 * Add dspps to the reservation requirements if ctm or gamma_lut are requested
++	 * (a linear gamma_lut does not count: not every mixer has a dspp)
+ 	 *
+ 	 * Only hardcode num_lm to 2 for cases where num_intf == 2 and CWB is not
+ 	 * enabled. This is because in cases where CWB is enabled, num_intf will
+@@ -1423,7 +1448,9 @@ static struct msm_display_topology dpu_crtc_get_topology(
+ 	else
+ 		topology.num_lm = 1;
+ 
+-	if (crtc_state->ctm || crtc_state->gamma_lut)
++	if (crtc_state->ctm ||
++	    (crtc_state->gamma_lut &&
++	     !dpu_crtc_gamma_is_linear(crtc_state->gamma_lut)))
+ 		topology.num_dspp = topology.num_lm;
+ 
+ 	return topology;
