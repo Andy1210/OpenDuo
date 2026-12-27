@@ -1,0 +1,326 @@
+From dbf5b7b0fb516548337bf7172f4ef0926c844bcd Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 21:16:02 -0500
+Subject: [PATCH 217/220] media: i2c: add a focus driver for the onsemi
+ LC898129
+
+The LC898129 is a closed loop autofocus and optical stabilisation
+controller with its own firmware. This driver handles the focus part: it
+powers the chip (bus, controller and lens motor supplies), switches the AF
+servo on and gives the 10-bit target position as V4L2_CID_FOCUS_ABSOLUTE.
+Stabilisation is left off.
+
+Tested on the Surface Duo 2 (main IMX563 and telephoto IMX481 modules).
+
+Assisted-by: Claude:claude-fable-5-2
+---
+ drivers/media/i2c/Kconfig    |  12 ++
+ drivers/media/i2c/Makefile   |   1 +
+ drivers/media/i2c/lc898129.c | 263 +++++++++++++++++++++++++++++++++++
+ 3 files changed, 276 insertions(+)
+ create mode 100644 drivers/media/i2c/lc898129.c
+
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index 8653b71d1..d529aa6c1 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -945,6 +945,18 @@ config VIDEO_DW9719
+ 	  This is designed for linear control of voice coil motors,
+ 	  controlled via I2C serial interface.
+ 
++config VIDEO_LC898129
++	tristate "LC898129 lens focus support"
++	depends on I2C && VIDEO_DEV
++	select MEDIA_CONTROLLER
++	select VIDEO_V4L2_SUBDEV_API
++	select V4L2_ASYNC
++	help
++	  This is a driver for the focus part of the onsemi LC898129
++	  autofocus and optical stabilisation controller, a closed loop
++	  lens controller with its own firmware. It gives the lens
++	  position as a V4L2 focus control.
++
+ config VIDEO_DW9768
+ 	tristate "DW9768 lens voice coil support"
+ 	help
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index 796d36ccb..837808bc2 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -35,6 +35,7 @@ obj-$(CONFIG_VIDEO_DS90UB960) += ds90ub960.o
+ obj-$(CONFIG_VIDEO_DW9714) += dw9714.o
+ obj-$(CONFIG_VIDEO_DW9719) += dw9719.o
+ obj-$(CONFIG_VIDEO_DW9768) += dw9768.o
++obj-$(CONFIG_VIDEO_LC898129) += lc898129.o
+ obj-$(CONFIG_VIDEO_DW9807_VCM) += dw9807-vcm.o
+ obj-$(CONFIG_VIDEO_ET8EK8) += et8ek8/
+ obj-$(CONFIG_VIDEO_GC0308) += gc0308.o
+diff --git a/drivers/media/i2c/lc898129.c b/drivers/media/i2c/lc898129.c
+new file mode 100644
+index 000000000..3ea228be4
+--- /dev/null
++++ b/drivers/media/i2c/lc898129.c
+@@ -0,0 +1,263 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * onsemi LC898129 autofocus / optical stabilisation controller: the focus part.
++ *
++ * The controller runs its own firmware and closed loop; the host switches the
++ * AF servo on and gives it a 10-bit target position. Registers have a 16-bit
++ * address and 32-bit big-endian data.
++ */
++
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regulator/consumer.h>
++#include <linux/unaligned.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-subdev.h>
++
++#define LC898129_REG_SERVO		0xf010
++#define LC898129_SERVO_AF_ON		0x4
++#define LC898129_REG_AF_POSITION	0xf01a
++#define LC898129_REG_STATUS		0xf100	/* 0: ready for the next command */
++
++#define LC898129_MAX_POSITION		1023
++#define LC898129_POWER_ON_DELAY_MS	105
++#define LC898129_READY_POLL_US		1000
++#define LC898129_READY_TIMEOUT_US	100000
++
++/* In the order they are switched on: bus, controller, lens motor */
++static const char * const lc898129_supplies[] = { "vio", "vdd", "vaf" };
++
++struct lc898129 {
++	struct i2c_client *client;
++	struct regulator_bulk_data supplies[ARRAY_SIZE(lc898129_supplies)];
++	struct v4l2_ctrl_handler ctrls;
++	struct v4l2_ctrl *focus;
++	struct v4l2_subdev sd;
++};
++
++static inline struct lc898129 *to_lc898129(struct v4l2_subdev *sd)
++{
++	return container_of(sd, struct lc898129, sd);
++}
++
++static int lc898129_write(struct lc898129 *lc, u16 reg, u32 val)
++{
++	u8 buf[6];
++	int ret;
++
++	put_unaligned_be16(reg, buf);
++	put_unaligned_be32(val, buf + 2);
++	ret = i2c_master_send(lc->client, buf, sizeof(buf));
++	if (ret < 0)
++		return ret;
++
++	return ret == sizeof(buf) ? 0 : -EIO;
++}
++
++static int lc898129_read(struct lc898129 *lc, u16 reg, u32 *val)
++{
++	u8 addr[2], data[4];
++	struct i2c_msg msgs[] = {
++		{ .addr = lc->client->addr, .len = sizeof(addr), .buf = addr },
++		{ .addr = lc->client->addr, .flags = I2C_M_RD, .len = sizeof(data), .buf = data },
++	};
++	int ret;
++
++	put_unaligned_be16(reg, addr);
++	ret = i2c_transfer(lc->client->adapter, msgs, ARRAY_SIZE(msgs));
++	if (ret < 0)
++		return ret;
++	if (ret != ARRAY_SIZE(msgs))
++		return -EIO;
++
++	*val = get_unaligned_be32(data);
++
++	return 0;
++}
++
++/* Send a command and wait until the controller has taken it */
++static int lc898129_command(struct lc898129 *lc, u16 reg, u32 val)
++{
++	u32 status;
++	int ret, err;
++
++	ret = lc898129_write(lc, reg, val);
++	if (ret)
++		return ret;
++
++	ret = read_poll_timeout(lc898129_read, err, err || !status, LC898129_READY_POLL_US,
++				LC898129_READY_TIMEOUT_US, true, lc, LC898129_REG_STATUS, &status);
++
++	return err ? err : ret;
++}
++
++static int lc898129_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct lc898129 *lc = container_of(ctrl->handler, struct lc898129, ctrls);
++	int ret = 0;
++
++	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
++		return -EINVAL;
++
++	/* Powered off: the value is applied when the lens is next powered */
++	if (!pm_runtime_get_if_in_use(&lc->client->dev))
++		return 0;
++
++	ret = lc898129_command(lc, LC898129_REG_AF_POSITION, ctrl->val);
++	pm_runtime_put(&lc->client->dev);
++
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops lc898129_ctrl_ops = {
++	.s_ctrl = lc898129_set_ctrl,
++};
++
++static int lc898129_runtime_resume(struct device *dev)
++{
++	struct lc898129 *lc = to_lc898129(dev_get_drvdata(dev));
++	int ret;
++
++	ret = regulator_bulk_enable(ARRAY_SIZE(lc->supplies), lc->supplies);
++	if (ret)
++		return ret;
++
++	msleep(LC898129_POWER_ON_DELAY_MS);
++
++	ret = lc898129_command(lc, LC898129_REG_SERVO, LC898129_SERVO_AF_ON);
++	if (!ret)
++		ret = lc898129_command(lc, LC898129_REG_AF_POSITION, lc->focus->val);
++	if (ret) {
++		dev_err(dev, "the controller does not start: %d\n", ret);
++		regulator_bulk_disable(ARRAY_SIZE(lc->supplies), lc->supplies);
++	}
++
++	return ret;
++}
++
++static int lc898129_runtime_suspend(struct device *dev)
++{
++	struct lc898129 *lc = to_lc898129(dev_get_drvdata(dev));
++
++	return regulator_bulk_disable(ARRAY_SIZE(lc->supplies), lc->supplies);
++}
++
++static int lc898129_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
++{
++	return pm_runtime_resume_and_get(sd->dev);
++}
++
++static int lc898129_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
++{
++	pm_runtime_put(sd->dev);
++
++	return 0;
++}
++
++static const struct v4l2_subdev_internal_ops lc898129_internal_ops = {
++	.open = lc898129_open,
++	.close = lc898129_close,
++};
++
++static const struct v4l2_subdev_ops lc898129_ops = { };
++
++static int lc898129_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct lc898129 *lc;
++	unsigned int i;
++	int ret;
++
++	lc = devm_kzalloc(dev, sizeof(*lc), GFP_KERNEL);
++	if (!lc)
++		return -ENOMEM;
++
++	lc->client = client;
++	for (i = 0; i < ARRAY_SIZE(lc898129_supplies); i++)
++		lc->supplies[i].supply = lc898129_supplies[i];
++
++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(lc->supplies), lc->supplies);
++	if (ret)
++		return dev_err_probe(dev, ret, "no supplies\n");
++
++	v4l2_i2c_subdev_init(&lc->sd, client, &lc898129_ops);
++	lc->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	lc->sd.internal_ops = &lc898129_internal_ops;
++
++	v4l2_ctrl_handler_init(&lc->ctrls, 1);
++	lc->focus = v4l2_ctrl_new_std(&lc->ctrls, &lc898129_ctrl_ops, V4L2_CID_FOCUS_ABSOLUTE,
++				      0, LC898129_MAX_POSITION, 1, 0);
++	if (lc->ctrls.error) {
++		ret = lc->ctrls.error;
++		goto err_ctrls;
++	}
++	lc->sd.ctrl_handler = &lc->ctrls;
++
++	ret = media_entity_pads_init(&lc->sd.entity, 0, NULL);
++	if (ret)
++		goto err_ctrls;
++	lc->sd.entity.function = MEDIA_ENT_F_LENS;
++
++	pm_runtime_enable(dev);
++
++	ret = v4l2_async_register_subdev(&lc->sd);
++	if (ret) {
++		pm_runtime_disable(dev);
++		media_entity_cleanup(&lc->sd.entity);
++		goto err_ctrls;
++	}
++
++	return 0;
++
++err_ctrls:
++	v4l2_ctrl_handler_free(&lc->ctrls);
++
++	return ret;
++}
++
++static void lc898129_remove(struct i2c_client *client)
++{
++	struct lc898129 *lc = to_lc898129(i2c_get_clientdata(client));
++
++	v4l2_async_unregister_subdev(&lc->sd);
++	v4l2_ctrl_handler_free(&lc->ctrls);
++	media_entity_cleanup(&lc->sd.entity);
++	pm_runtime_disable(&client->dev);
++	if (!pm_runtime_status_suspended(&client->dev))
++		lc898129_runtime_suspend(&client->dev);
++	pm_runtime_set_suspended(&client->dev);
++}
++
++static const struct of_device_id lc898129_of_match[] = {
++	{ .compatible = "onnn,lc898129" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, lc898129_of_match);
++
++static const struct i2c_device_id lc898129_id[] = {
++	{ "lc898129" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, lc898129_id);
++
++static DEFINE_RUNTIME_DEV_PM_OPS(lc898129_pm_ops, lc898129_runtime_suspend,
++				 lc898129_runtime_resume, NULL);
++
++static struct i2c_driver lc898129_driver = {
++	.driver = {
++		.name = "lc898129",
++		.of_match_table = lc898129_of_match,
++		.pm = pm_ptr(&lc898129_pm_ops),
++	},
++	.probe = lc898129_probe,
++	.remove = lc898129_remove,
++	.id_table = lc898129_id,
++};
++module_i2c_driver(lc898129_driver);
++
++MODULE_DESCRIPTION("onsemi LC898129 lens focus driver");
++MODULE_LICENSE("GPL");

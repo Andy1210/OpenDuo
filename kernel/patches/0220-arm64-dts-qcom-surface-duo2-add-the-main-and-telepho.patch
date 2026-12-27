@@ -1,0 +1,67 @@
+From 0c6c99c207516027e967ce9b4b7c99bf668a5942 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 21:16:02 -0500
+Subject: [PATCH 220/220] arm64: dts: qcom: surface-duo2: add the main and
+ telephoto lens controllers
+
+Both modules have an LC898129 on the sensor's CCI bus (0x3b main, 0x3c
+telephoto), supplied by a PM8008 LDO (controller) and a PM8350C LDO (lens
+motor: L9 main, L11 telephoto, 2.96 V as the vendor tree asks). Link them
+to their sensors with lens-focus.
+
+Assisted-by: Claude:claude-fable-5-2
+---
+ .../qcom/sm8350-microsoft-surface-duo2.dts    | 24 +++++++++++++++++--
+ 1 file changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts b/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
+index 139a07e6c..1c9c0e3a3 100644
+--- a/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
++++ b/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
+@@ -660,8 +660,8 @@ vreg_l10c_1p2: ldo10 {
+ 
+ 		vreg_l11c_2p96: ldo11 {
+ 			regulator-name = "vreg_l11c_2p96";
+-			regulator-min-microvolt = <2400000>;
+-			regulator-max-microvolt = <3008000>;
++			regulator-min-microvolt = <2960000>;
++			regulator-max-microvolt = <2960000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+@@ -796,7 +796,17 @@ &cci1 {
+  * portrait orientation, the front one included: a rotation of 270.
+  */
+ &cci0_i2c0 {
++	lens_tele: lens@3c {
++		compatible = "onnn,lc898129";
++		reg = <0x3c>;
++
++		vio-supply = <&vreg_l3j_1p8>;
++		vdd-supply = <&vreg_l7j_2p8>;
++		vaf-supply = <&vreg_l11c_2p96>;
++	};
++
+ 	camera_tele: camera@1a {
++		lens-focus = <&lens_tele>;
+ 		compatible = "sony,imx481";
+ 		reg = <0x1a>;
+ 
+@@ -830,7 +840,17 @@ camera_tele_ep: endpoint {
+ };
+ 
+ &cci0_i2c1 {
++	lens_wide: lens@3b {
++		compatible = "onnn,lc898129";
++		reg = <0x3b>;
++
++		vio-supply = <&vreg_l3j_1p8>;
++		vdd-supply = <&vreg_l6j_2p8>;
++		vaf-supply = <&vreg_l9c_2p96>;
++	};
++
+ 	camera_wide: camera@1a {
++		lens-focus = <&lens_wide>;
+ 		compatible = "sony,imx563";
+ 		reg = <0x1a>;
+ 

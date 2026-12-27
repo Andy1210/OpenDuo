@@ -11,6 +11,9 @@ and git short hash, for example `20261116.71fc19a`.
 Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 
 ### Added
+- The main and telephoto cameras' lenses have a driver (focus position, image
+  stabiliser off by default) and are powered only while their camera runs.
+  Autofocus also needs a focus algorithm in libcamera.
 - Settings > Battery: "Limit charging to 90 %" (the firmware's charge hold) and
   "Charge the connected device" (USB-C reverse charging, shown while a USB PD
   partner is connected; it ends when the cable is pulled).
