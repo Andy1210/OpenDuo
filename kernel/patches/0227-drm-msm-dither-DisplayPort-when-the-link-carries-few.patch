@@ -1,0 +1,92 @@
+From 970e393d4e7d92b7bf3227fa02f67d6959ae2abd Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:22:34 -0500
+Subject: [PATCH 227/228] drm/msm: dither DisplayPort when the link carries
+ fewer bits
+
+msm_dp picks fewer bits a colour when the link is short of room, but the
+display controller dithered for DSI only: DisplayPort just lost the low
+bits and showed bands. Dither to what goes out on the link.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c | 14 +++++++++++++-
+ drivers/gpu/drm/msm/dp/dp_display.c         | 12 ++++++++++++
+ drivers/gpu/drm/msm/msm_drv.h               |  6 ++++++
+ 3 files changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index ab5c3f966..89428261b 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -1298,9 +1298,21 @@ static void _dpu_encoder_virt_enable_helper(struct drm_encoder *drm_enc)
+ 	if (dpu_enc->disp_info.is_cmd_mode)
+ 		_dpu_encoder_update_vsync_source(dpu_enc, &dpu_enc->disp_info);
+ 
+-	if (dpu_enc->disp_info.intf_type == INTF_DSI &&
++	if ((dpu_enc->disp_info.intf_type == INTF_DSI ||
++	     dpu_enc->disp_info.intf_type == INTF_DP) &&
+ 			!WARN_ON(dpu_enc->num_phys_encs == 0)) {
+ 		unsigned bpc = dpu_enc->connector->display_info.bpc;
++
++		/*
++		 * DisplayPort sends fewer bits than the monitor has when the link is short of
++		 * room: dither for those
++		 */
++		if (dpu_enc->disp_info.intf_type == INTF_DP) {
++			struct msm_drm_private *priv = drm_enc->dev->dev_private;
++			u32 index = dpu_enc->disp_info.h_tile_instance[0];
++
++			bpc = msm_dp_stream_bpc(priv->kms->dp[index]);
++		}
+ 		for (i = 0; i < MAX_CHANNELS_PER_ENC; i++) {
+ 			if (!dpu_enc->hw_pp[i])
+ 				continue;
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index 700621bb9..fc5fa4779 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -1480,6 +1480,18 @@ bool msm_dp_needs_periph_flush(const struct msm_dp *msm_dp_display,
+ 	return drm_mode_is_420_only(&msm_dp_display->connector->display_info, mode);
+ }
+ 
++/* Bits a colour that go out on the link: fewer than the monitor's own when the link cannot carry
++ * more.
++ */
++unsigned int msm_dp_stream_bpc(const struct msm_dp *msm_dp_display)
++{
++	struct msm_dp_display_private *dp;
++
++	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
++
++	return dp->panel->msm_dp_mode.bpp / 3;
++}
++
+ bool msm_dp_wide_bus_available(const struct msm_dp *msm_dp_display)
+ {
+ 	struct msm_dp_display_private *dp;
+diff --git a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+index eb4bbae85..4c480c63d 100644
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -357,6 +357,7 @@ void msm_dp_snapshot(struct msm_disp_state *disp_state, struct msm_dp *dp_displa
+ bool msm_dp_needs_periph_flush(const struct msm_dp *dp_display,
+ 			       const struct drm_display_mode *mode);
+ bool msm_dp_wide_bus_available(const struct msm_dp *dp_display);
++unsigned int msm_dp_stream_bpc(const struct msm_dp *dp_display);
+ 
+ #else
+ static inline int __init msm_dp_register(void)
+@@ -389,6 +390,11 @@ static inline bool msm_dp_wide_bus_available(const struct msm_dp *dp_display)
+ 	return false;
+ }
+ 
++static inline unsigned int msm_dp_stream_bpc(const struct msm_dp *dp_display)
++{
++	return 8;
++}
++
+ #endif
+ 
+ #ifdef CONFIG_DRM_MSM_MDP4

@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 215 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 228 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -515,6 +515,19 @@ What is left, and why:
 | 0213 | 1 | media: iris | gen1: give the encoder the selected picture size | first | a 1920x1080 stream said 1920x1088, with GStreamer too: the selected crop goes to the firmware, as venus sends it, for input and output or for neither (the input alone is an upscale and crashes the firmware). A client that selects none (FFmpeg) still gets 1088 lines |
 | 0214 | 1 | media: iris | gen1: let the firmware report its errors | first | the firmware refused good VP9 frames at random ("unsupported stream"), in plain playback and most of all in seeks: it polls too briefly for the hardware's header parser. With its error messages on, as venus always has them, it goes on and the pictures are right |
 | 0215 | 1 | media: iris | take the core lock to look for an instance | first | a REQBUFS walked the list of open instances without the lock: a kernel oops (and a restart) while another client opened and closed the decoder in a loop. Older than this series |
+| 0216 | 1 | arm64: dts: qcom: surface-duo2 | Enable DisplayPort over USB-C | series | the DP controller with four lanes (up to HBR3), and the plug orientation GPIO (81, stock usb3phy_portselect) for pmic-glink |
+| 0217 | 2 | arm64: dts: qcom: surface-duo2 | A DisplayPort bring-up DTB | no | sm8350-microsoft-surface-duo2-dp.dtb: bringup-j (USB 2.0, so the USB console stays) with the PHY linked to the USB-C connector again and following the altmode; booted with duo2-try --dtb |
+| 0218 | 2 | arm64: dts: qcom: surface-duo2 | The DP AUX switch (GPIO 26) in the bring-up DTB | no | the SBU lines reach the AUX channel through a switch that GPIO 26 enables (stock qcom,aux-en-gpio); without it AUX times out after the altmode HPD |
+| 0219 | 1 | drm/msm/dpu | rm: prefer mixers without DSPP when none are needed | first | the two DSC panels need LM_0..LM_3 with their DSPPs; an external display took one of them and a panel showed garbage |
+| 0220 | 1 | phy: qcom-qmp-combo | Check the DP PLL lock and retry the power-on | first | the PLL sometimes does not lock at the first power-on after a plug-in; it was not checked and the link then never trained |
+| 0221 | 1 | drm/msm/dp | Report a failed link training as link-status BAD | first | user space kept a mode on a link that had not trained and the output stayed black; without holding connection_mutex, which the property helper takes itself |
+| 0222 | 1 | phy: qcom-qmp-combo | Survive a failed re-init when the plug is turned over | first | the results were ignored, the pipe clock was disabled twice after a USB start-up time-out and a failed forced init dropped a reference it never took: the display froze |
+| 0223 | 1 | drm/msm/dp | Use TPS3 for channel EQ below HBR3 | first | TPS4 is the pattern of HBR3; with it at HBR2 an LG monitor never finished EQ. And 2 ms after each change of the drive settings |
+| 0224 | 1 | drm/msm/dp | Train at the lowest link rate that carries the mode | first | more margin on a weak link than the top rate every time |
+| 0225 | 1 | drm/msm/dp | Do not probe AUX after the USB-C side reported an unplug | first | a detect after the unplug started the PHY with its USB half down ("gcc_usb3_prim_phy_aux_clk status stuck at 'off'") |
+| 0226 | 1 | drm/msm/dp | Answer a USB-C monitor's IRQ_HPD | first | it was handled as a new plug-in; now the sink's status is read and a lost link restarted |
+| 0227 | 1 | drm/msm | Dither DisplayPort when the link carries fewer bits | first | 6-bit links showed bands: only DSI was dithered |
+| 0228 | 2 | drm/msm/dp | Step a failing link down, and climb back | no | for a USB-C port with a bad contact: fewer lanes or a lower rate after failed trainings, lost links or symbol errors, and back up later; 3840x2160 at 56 Hz on two lanes with `dp_tight_4k=56` (default off); thresholds are module parameters |
 
 The first version of `0208`-`0211`, without `0212` and `0213`, on a Surface
 Duo 2 (2026-12-25, `7.3.4-duo2-g9f25e1342`, booted

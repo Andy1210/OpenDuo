@@ -1,0 +1,60 @@
+From a8010583344a402ead020b3fbc1b4f3cfacc32b6 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 19:04:29 -0500
+Subject: [PATCH 225/228] drm/msm/dp: do not probe AUX after the USB-C side
+ reported an unplug
+
+On a USB-C DisplayPort the hotplug state comes from the Type-C side. When
+it reports the cable gone, the combo PHY's USB half may be powered down
+already; a later detect then initialised the PHY to probe AUX and hit
+"gcc_usb3_prim_phy_aux_clk status stuck at 'off'" (a warning in
+clk_branch_toggle()).
+
+Report disconnected without touching the PHY until the Type-C side reports
+the cable back.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/dp/dp_display.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index 21e65dadd..bd7714bda 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -56,6 +56,8 @@ struct msm_dp_display_private {
+ 
+ 	struct mutex plugged_lock;
+ 	bool plugged;
++	/* the USB-C side reported the cable gone: the combo PHY's USB half is off */
++	bool oob_unplugged;
+ 
+ 	/* link training failed in .atomic_enable: tell userspace (link-status BAD + hotplug) so it
+ 	 * sets the mode again
+@@ -937,6 +939,16 @@ enum drm_connector_status msm_dp_bridge_detect(struct drm_bridge *bridge,
+ 	priv = container_of(dp, struct msm_dp_display_private, msm_dp_display);
+ 
+ 	guard(mutex)(&priv->plugged_lock);
++	/*
++	 * Behind a USB-C port the hotplug state comes from the Type-C side. After
++	 * it reported the cable gone, the combo PHY's USB half (and its clocks)
++	 * may already be off: initialising the PHY to probe AUX then fails with
++	 * "gcc_usb3_prim_phy_aux_clk status stuck at 'off'". Nothing can answer
++	 * on AUX anyway, so report disconnected without touching the PHY.
++	 */
++	if (!dp->is_edp && dp->next_bridge && priv->oob_unplugged && !priv->plugged)
++		return status;
++
+ 	ret = pm_runtime_resume_and_get(&dp->pdev->dev);
+ 	if (ret) {
+ 		DRM_ERROR("failed to pm_runtime_resume\n");
+@@ -1587,6 +1599,8 @@ void msm_dp_bridge_hpd_notify(struct drm_bridge *bridge,
+ 		return;
+ 	}
+ 
++	dp->oob_unplugged = status != connector_status_connected;
++
+ 	hpd_link_status = msm_dp_aux_is_link_connected(dp->aux);
+ 
+ 	drm_dbg_dp(dp->drm_dev, "type=%d link hpd_link_status=0x%x, status=%d\n",
