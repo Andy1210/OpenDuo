@@ -1,0 +1,111 @@
+From 28d9904fb164fc6bf763ba9067827645def9aa3f Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 22:15:26 -0500
+Subject: [PATCH 257/258] drm/msm/dp: report a failed link training as
+ link-status BAD
+
+When link training fails in .atomic_enable the CRTC stayed active
+scanning out into a dead link: endless vblank timeouts, a black monitor
+that goes to sleep, and (on the Surface Duo 2) wedged DSI panels later.
+Fill in the TODO: set the connector link-status to BAD and send a
+hotplug event from a work item, so the compositor sets the mode again
+(up to 3 rounds per plug-in).
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/dp/dp_display.c | 37 ++++++++++++++++++++++++++++-
+ 1 file changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index 4dcbd9b99..21e65dadd 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -15,6 +15,7 @@
+ #include <drm/display/drm_dp_aux_bus.h>
+ #include <drm/display/drm_hdmi_audio_helper.h>
+ #include <drm/drm_edid.h>
++#include <drm/drm_probe_helper.h>
+ 
+ #include "msm_drv.h"
+ #include "msm_kms.h"
+@@ -56,6 +57,12 @@ struct msm_dp_display_private {
+ 	struct mutex plugged_lock;
+ 	bool plugged;
+ 
++	/* link training failed in .atomic_enable: tell userspace (link-status BAD + hotplug) so it
++	 * sets the mode again
++	 */
++	struct work_struct link_bad_work;
++	unsigned int link_bad_rounds;
++
+ 	struct drm_device *drm_dev;
+ 
+ 	struct drm_dp_aux *aux;
+@@ -232,6 +239,7 @@ static void msm_dp_display_unbind(struct device *dev, struct device *master,
+ 	struct msm_dp_display_private *dp = dev_get_dp_display_private(dev);
+ 	struct msm_drm_private *priv = dev_get_drvdata(master);
+ 
++	cancel_work_sync(&dp->link_bad_work);
+ 	of_dp_aux_depopulate_bus(dp->aux);
+ 
+ 	msm_dp_aux_unregister(dp->aux);
+@@ -428,6 +436,7 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
+ 			dp->link->sink_count);
+ 
+ 	dp->plugged = true;
++	dp->link_bad_rounds = 0;		/* a new plug-in gets its own retries */
+ 
+ 	return ret;
+ };
+@@ -617,6 +626,22 @@ static int msm_dp_display_set_mode(struct msm_dp *msm_dp_display,
+ 	return 0;
+ }
+ 
++#define DP_LINK_BAD_ROUNDS	3
++
++static void msm_dp_display_link_bad_work(struct work_struct *work)
++{
++	struct msm_dp_display_private *dp =
++		container_of(work, struct msm_dp_display_private, link_bad_work);
++	struct drm_connector *connector = dp->msm_dp_display.connector;
++
++	if (!connector)
++		return;
++	drm_connector_set_link_status_property(connector, DRM_MODE_LINK_STATUS_BAD);
++	drm_dbg_dp(dp->drm_dev, "link training failed: link-status BAD, hotplug (round %u)\n",
++		   dp->link_bad_rounds);
++	drm_kms_helper_connector_hotplug_event(connector);
++}
++
+ static int msm_dp_display_prepare_link(struct msm_dp_display_private *dp)
+ {
+ 	struct msm_dp *msm_dp_display = &dp->msm_dp_display;
+@@ -645,9 +670,18 @@ static int msm_dp_display_prepare_link(struct msm_dp_display_private *dp)
+ 	rc = msm_dp_ctrl_on_link(dp->ctrl, dp->panel);
+ 	if (rc) {
+ 		DRM_ERROR("Failed link training (rc=%d)\n", rc);
+-		// TODO: schedule drm_connector_set_link_status_property()
++		/*
++		 * Report the dead link instead of leaving a CRTC scanning out into nothing (endless
++		 * vblank timeouts, a black monitor that falls asleep). A few rounds only: a sink
++		 * that never trains must not loop.
++		 */
++		if (dp->link_bad_rounds < DP_LINK_BAD_ROUNDS) {
++			dp->link_bad_rounds++;
++			schedule_work(&dp->link_bad_work);
++		}
+ 		return rc;
+ 	}
++	dp->link_bad_rounds = 0;
+ 
+ 	return msm_dp_ctrl_prepare_stream_on(dp->ctrl, dp->panel, force_link_train);
+ }
+@@ -1219,6 +1253,7 @@ static int msm_dp_display_probe(struct platform_device *pdev)
+ 	dp->hpd_isr_status = 0;
+ 
+ 	mutex_init(&dp->plugged_lock);
++	INIT_WORK(&dp->link_bad_work, msm_dp_display_link_bad_work);
+ 
+ 	rc = msm_dp_display_get_io(dp);
+ 	if (rc)

@@ -11,6 +11,9 @@ and git short hash, for example `20261116.71fc19a`.
 Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 
 ### Added
+- An external monitor on the USB-C port works (DisplayPort alternate mode, up
+  to 3840x2160 at 60 Hz) with the `sm8350-microsoft-surface-duo2-dp.dtb`
+  bring-up tree. The standard tree does not switch it on yet.
 - Settings > Battery: "Limit charging to 90 %" (the firmware's charge hold) and
   "Charge the connected device" (USB-C reverse charging, shown while a USB PD
   partner is connected; it ends when the cable is pulled).
@@ -42,6 +45,8 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   identity key.
 
 ### Fixed
+- Turning a monitor's USB-C plug over quickly should no longer freeze the
+  display.
 - Settings > Bluetooth and Settings > Pen say in plain words why a pairing or a
   connection failed and what to do (the device is not in pairing mode, not
   reachable, its pairing is lost...) instead of BlueZ's error text, and say

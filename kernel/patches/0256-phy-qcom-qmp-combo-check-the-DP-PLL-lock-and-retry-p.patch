@@ -1,0 +1,78 @@
+From b83f651078be755f102a7786fdc5b5f5ded103a1 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 17:27:49 -0500
+Subject: [PATCH 256/258] phy: qcom-qmp-combo: check the DP PLL lock and retry
+ power-on
+
+qmp_combo_dp_power_on() dropped configure_dp_phy()'s result. On the
+Surface Duo 2 (SM8350) a failed DP link training was followed by every
+later power-on leaving disp_cc_mdss_dp_link_clk stuck at off until
+reboot. Check the result, power the DP PHY down and up and retry, and
+log a PLL that never locks.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-combo.c | 36 ++++++++++++++++++-----
+ 1 file changed, 29 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+index c39ced168..274deb03a 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -4171,26 +4171,48 @@ static int qmp_combo_dp_exit(struct phy *phy)
+ 	return 0;
+ }
+ 
++/*
++ * The DP PLL does not always lock (seen on SM8350 after a failed link training: every later
++ * power-on left the link clock "stuck at off" until reboot). configure_dp_phy() reports that, but
++ * its result used to be dropped: check it, power the DP PHY down and up, and try again. A PLL that
++ * never locks is logged but still reported as powered on: the DP controller's cleanup calls
++ * phy_power_off() either way, and a failed power_on would unbalance the PHY's power count (and its
++ * runtime PM, shared with USB).
++ */
++#define QMP_DP_POWER_ON_TRIES	3
++
+ static int qmp_combo_dp_power_on(struct phy *phy)
+ {
+ 	struct qmp_combo *qmp = phy_get_drvdata(phy);
+ 	const struct qmp_phy_cfg *cfg = qmp->cfg;
+ 	void __iomem *tx = qmp->dp_tx;
+ 	void __iomem *tx2 = qmp->dp_tx2;
++	int ret = 0, tries;
+ 
+ 	mutex_lock(&qmp->phy_mutex);
+ 
+-	qmp_combo_dp_serdes_init(qmp);
++	for (tries = 1; tries <= QMP_DP_POWER_ON_TRIES; tries++) {
++		qmp_combo_dp_serdes_init(qmp);
++
++		qmp_configure_lane(qmp->dev, tx, cfg->dp_tx_tbl, cfg->dp_tx_tbl_num, 1);
++		qmp_configure_lane(qmp->dev, tx2, cfg->dp_tx_tbl, cfg->dp_tx_tbl_num, 2);
+ 
+-	qmp_configure_lane(qmp->dev, tx, cfg->dp_tx_tbl, cfg->dp_tx_tbl_num, 1);
+-	qmp_configure_lane(qmp->dev, tx2, cfg->dp_tx_tbl, cfg->dp_tx_tbl_num, 2);
++		/* Configure special DP tx tunings */
++		cfg->configure_dp_tx(qmp);
+ 
+-	/* Configure special DP tx tunings */
+-	cfg->configure_dp_tx(qmp);
++		/* Configure link rate, swing, etc. */
++		ret = cfg->configure_dp_phy(qmp);
++		if (!ret)
++			break;
+ 
+-	/* Configure link rate, swing, etc. */
+-	cfg->configure_dp_phy(qmp);
++		dev_warn(qmp->dev, "DP PHY PLL did not lock (try %d/%d): %d\n",
++			 tries, QMP_DP_POWER_ON_TRIES, ret);
++		writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
++		usleep_range(1000, 2000);
++	}
+ 
++	if (ret)
++		dev_err(qmp->dev, "DP PHY PLL never locked; the link will not train\n");
+ 	qmp->dp_powered_on = true;
+ 
+ 	mutex_unlock(&qmp->phy_mutex);

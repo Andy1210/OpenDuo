@@ -1,0 +1,38 @@
+From 6ced8f31062f5a025795481d4cb192dcbb8e7701 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 21:21:35 -0500
+Subject: [PATCH 254/258] BRING-UP: arm64: dts: qcom:
+ sm8350-microsoft-surface-duo2-dp: Enable the DP AUX switch (GPIO 26)
+
+Tested 2026-12-17: with GPIO 26 high, a Surface Thunderbolt 4 Dock's DP
+alt mode (pin assignment D) brings up DP-1: AUX/DPCD reads work, EDID
+gives 3840x2160 down, and duo-wc drives an LG HDR 4K at 2560x1440 60 Hz.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ .../dts/qcom/sm8350-microsoft-surface-duo2-dp.dts  | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2-dp.dts b/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2-dp.dts
+index 37d4a1b9a..ce32b574c 100644
+--- a/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2-dp.dts
++++ b/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2-dp.dts
+@@ -19,3 +19,17 @@ &usb_1_qmpphy_out {
+ &pmic_glink_ss_in {
+ 	remote-endpoint = <&usb_1_qmpphy_out>;
+ };
++
++/*
++ * The USB-C SBU lines reach the DisplayPort AUX channel through a switch that
++ * GPIO 26 enables (stock: qcom,aux-en-gpio on the DP node; no FSA4480 on this
++ * board). Without it AUX transfers time out (-110) after the altmode HPD.
++ */
++&tlmm {
++	dp-aux-en-hog {
++		gpio-hog;
++		gpios = <26 GPIO_ACTIVE_HIGH>;
++		output-high;
++		line-name = "dp-aux-en";
++	};
++};
