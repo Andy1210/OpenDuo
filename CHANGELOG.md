@@ -45,6 +45,8 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   identity key.
 
 ### Fixed
+- Turning a monitor's USB-C plug over quickly should no longer freeze the
+  display.
 - Settings > Bluetooth and Settings > Pen say in plain words why a pairing or a
   connection failed and what to do (the device is not in pairing mode, not
   reachable, its pairing is lost...) instead of BlueZ's error text, and say

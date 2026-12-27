@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 221 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 222 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -521,6 +521,7 @@ What is left, and why:
 | 0219 | 1 | drm/msm/dpu | rm: prefer mixers without DSPP when none are needed | first | the two DSC panels need LM_0..LM_3 with their DSPPs; an external display took one of them and a panel showed garbage |
 | 0220 | 1 | phy: qcom-qmp-combo | Check the DP PLL lock and retry the power-on | first | the PLL sometimes does not lock at the first power-on after a plug-in; it was not checked and the link then never trained |
 | 0221 | 1 | drm/msm/dp | Report a failed link training as link-status BAD | first | user space kept a mode on a link that had not trained and the output stayed black; without holding connection_mutex, which the property helper takes itself |
+| 0222 | 1 | phy: qcom-qmp-combo | Survive a failed re-init when the plug is turned over | first | the results were ignored, the pipe clock was disabled twice after a USB start-up time-out and a failed forced init dropped a reference it never took: the display froze |
 
 The first version of `0208`-`0211`, without `0212` and `0213`, on a Surface
 Duo 2 (2026-12-25, `7.3.4-duo2-g9f25e1342`, booted
