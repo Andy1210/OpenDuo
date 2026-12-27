@@ -1,0 +1,167 @@
+From 71e51a0fdbb4371aa29e32a63fe0ed83f2a65017 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 13:08:01 +0100
+Subject: [PATCH 236/243] media: iris: gen1: keep capture buffers back while
+ they are flushed
+
+A client may queue capture buffers until it sees the last buffer before a
+source change. If they are large enough for the new format the driver sends
+them on, to a firmware that waits for the capture queue to be started
+again. It answers with an error that ends the session:
+
+  session error for command: 0, event id:1009
+  error in ftb done
+
+Keep them back, as the ones that are too small already are. The client gets
+them back when it stops the queue.
+
+At the end of a drain it is similar. The driver flushes the output then,
+and in rare cases (1 of about 700 drains) the firmware never answered the
+flush, nor anything else until it was restarted, after the client had
+queued buffers meanwhile. The client has to stop the queue then, or go on
+with V4L2_DEC_CMD_START. Keep the buffers back until it does.
+
+V4L2_DEC_CMD_START can come before the firmware has answered that flush, as
+the client has the last buffer already. Wait for the answer then, and do
+not send the buffers into the flush. A stop of a queue in another thread
+can wait for the same answer: wake both.
+
+A change of the format can also be reported while VIDIOC_STREAMOFF of the
+bitstream queue waits for its flush. When the client then starts only that
+queue again, the driver sent the DPB buffers and the capture buffers kept
+back right away, with the same error 0x1009. Keep them until the capture
+queue is started, too.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../qcom/iris/iris_hfi_gen1_response.c        |  3 +-
+ drivers/media/platform/qcom/iris/iris_vb2.c   |  7 ++-
+ drivers/media/platform/qcom/iris/iris_vdec.c  | 48 +++++++++++++++++++
+ drivers/media/platform/qcom/iris/iris_vdec.h  |  1 +
+ 4 files changed, 57 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 2bbd24cc24b4..9b53346bc8c3 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -794,8 +794,9 @@ static void iris_hfi_gen1_handle_response(struct iris_core *core, void *response
+ 				inst->session_lost = false;
+ 
+ 			if (pkt_info->pkt == HFI_MSG_SESSION_FLUSH) {
++				/* A START command can wait for it next to a VIDIOC_STREAMOFF */
+ 				if (!(--inst->flush_responses_pending))
+-					complete(&inst->flush_completion);
++					complete_all(&inst->flush_completion);
+ 			} else {
+ 				complete(&inst->completion);
+ 			}
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index 358d7ba2463e..8aa7ca1a2fee 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -232,7 +232,12 @@ int iris_vb2_start_streaming(struct vb2_queue *q, unsigned int count)
+ 		if (buf_type == BUF_INPUT)
+ 			ret = iris_queue_deferred_buffers(inst, BUF_INPUT);
+ 
+-		if (!ret && inst->state == IRIS_INST_STREAMING) {
++		/*
++		 * A change of the format can come while the bitstream queue is
++		 * stopped: the firmware then waits for the capture queue to be
++		 * started again, and takes no buffer for it before.
++		 */
++		if (!ret && inst->state == IRIS_INST_STREAMING && !iris_vdec_is_changing(inst)) {
+ 			ret = iris_queue_internal_deferred_buffers(inst, BUF_DPB);
+ 			if (!ret)
+ 				ret = iris_queue_deferred_buffers(inst, BUF_OUTPUT);
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index 8cdf6134c50b..b24c34d53180 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -563,6 +563,21 @@ static bool iris_vdec_holds_input(struct iris_inst *inst)
+ 		!(inst->sub_state & IRIS_INST_SUB_DRC);
+ }
+ 
++/* The gen1 firmware waits for a capture queue in the new format */
++bool iris_vdec_is_changing(struct iris_inst *inst)
++{
++	return inst->hfi_session_ops->session_renew && inst->sequence_known &&
++		inst->sub_state & IRIS_INST_SUB_DRC &&
++		!(inst->sub_state & IRIS_INST_SUB_FIRST_IPSC);
++}
++
++/* The end of a drain is answered with a flush, in which a buffer hangs the gen1 firmware */
++static bool iris_vdec_is_drained(struct iris_inst *inst)
++{
++	return inst->hfi_session_ops->session_renew &&
++		inst->sub_state & IRIS_INST_SUB_DRAIN_LAST;
++}
++
+ static u32 iris_vdec_held_buffers(struct iris_inst *inst)
+ {
+ 	struct v4l2_m2m_buffer *buffer, *n;
+@@ -658,6 +673,17 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
+ 		return 0;
+ 	}
+ 
++	/*
++	 * The firmware takes no buffer while it waits for the client to start
++	 * the capture queue again. The client gets this one back at the stop,
++	 * or it follows when the client goes on after a drain.
++	 */
++	if (buf->type == BUF_OUTPUT &&
++	    (iris_vdec_is_changing(inst) || iris_vdec_is_drained(inst))) {
++		buf->attr |= BUF_ATTR_DEFERRED;
++		return 0;
++	}
++
+ 	/*
+ 	 * A gen1 session without resources refuses capture buffers, and is lost
+ 	 * by that. They follow when the bitstream queue is started.
+@@ -687,6 +713,22 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
+ 
+ 	dst_vq = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
+ 
++	/*
++	 * The client has the last buffer of a drain before the firmware has
++	 * answered the flush that ends it. The capture buffers kept back must
++	 * not follow into that flush.
++	 */
++	if (hfi_ops->session_renew && iris_drain_pending(inst) &&
++	    inst->flush_responses_pending) {
++		reinit_completion(&inst->flush_completion);
++		ret = iris_wait_for_session_response(inst, true);
++		if (ret)
++			return ret;
++		/* The lock was dropped: the queues may have been stopped */
++		if (inst->state == IRIS_INST_ERROR || !iris_allow_cmd(inst, V4L2_DEC_CMD_START))
++			return -EBUSY;
++	}
++
+ 	if (inst->sub_state & IRIS_INST_SUB_DRC &&
+ 	    inst->sub_state & IRIS_INST_SUB_DRC_LAST) {
+ 		/*
+@@ -758,6 +800,12 @@ int iris_vdec_start_cmd(struct iris_inst *inst)
+ 	if (ret)
+ 		return ret;
+ 
++	if (inst->state == IRIS_INST_STREAMING && hfi_ops->session_renew) {
++		ret = iris_queue_deferred_buffers(inst, BUF_OUTPUT);
++		if (ret)
++			return ret;
++	}
++
+ 	return iris_vdec_release_input(inst);
+ }
+ 
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.h b/drivers/media/platform/qcom/iris/iris_vdec.h
+index c5ea68b621a7..40521a0a96d9 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.h
++++ b/drivers/media/platform/qcom/iris/iris_vdec.h
+@@ -20,6 +20,7 @@ void iris_vdec_drop_src_change(struct iris_inst *inst);
+ int iris_vdec_streamon_input(struct iris_inst *inst);
+ int iris_vdec_streamon_output(struct iris_inst *inst);
+ int iris_vdec_release_input(struct iris_inst *inst);
++bool iris_vdec_is_changing(struct iris_inst *inst);
+ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf);
+ int iris_vdec_start_cmd(struct iris_inst *inst);
+ int iris_vdec_stop_cmd(struct iris_inst *inst);
