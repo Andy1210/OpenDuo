@@ -1,7 +1,7 @@
 From 28d9904fb164fc6bf763ba9067827645def9aa3f Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 22:15:26 -0500
-Subject: [PATCH 221/221] drm/msm/dp: report a failed link training as
+Subject: [PATCH 257/258] drm/msm/dp: report a failed link training as
  link-status BAD
 
 When link training fails in .atomic_enable the CRTC stayed active

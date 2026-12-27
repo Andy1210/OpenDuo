@@ -68,6 +68,64 @@ crashed the video firmware.
   the time of the one before (33 ms at 30 fps): the decoder rightly drops the
   leading picture, and GStreamer hands its time on. The driver's times are right.
 
+## Unusual calls to the decoder
+
+Every app can open the decoder. An audit of the driver and random calls on a phone
+(2026-12-25 and 26) found calls, none that a usual player makes, that stopped the video firmware for
+all apps, made the hardware access addresses that nobody had given it (the SMMU stopped
+those; none reset the phone), or used freed kernel memory. Kernel patches `0216`-`0251` close what was
+found ([SERIES.md](../../kernel/patches/SERIES.md)). They are not released yet; the whole run below passed
+on a phone on 2026-12-27 (`7.3.4-duo2-g96c0daeb0`), with one known limit, the last item of the next list.
+
+What to run before they are released, on a kernel with them:
+
+1. `scripts/duo2-decoder-test all` (about 30 minutes, two reboots): seeks, changes of size,
+   streams with rare structures, several players, 200 opens and a suspend, then the short list of
+   `scripts/duo2-encoder-test`;
+2. `scripts/duo2-decoder-stress run decoder` with two seeds: random calls by an unprivileged
+   user, a log synced before each call, the kernel's log of the whole boot checked at the end;
+3. `scripts/duo2-decoder-stress run streams`: the rare streams once more with every picture
+   compared, next to the same with `BASE=1` on the released kernel.
+
+What a client notices of the patches:
+
+- `V4L2_DEC_CMD_START` after a source change is refused with -EBUSY: the client has to
+  stop and start CAPTURE. GStreamer and FFmpeg do that anyway;
+- after a drain in the middle of a stream (V4L2_DEC_CMD_START), or after a restart of CAPTURE alone there,
+  the pictures up to the next one that needs no other are given back without being decoded: the
+  firmware has forgotten what they refer to. Before, H.264 and HEVC hung or gave wrong pictures, and
+  VP9 crashed the firmware. A start is a key frame, an H.264 intra picture with a recovery point, a CRA picture;
+- an H.264 or HEVC stream without such a picture (nothing but an intra refresh) goes on after 300
+  pictures, the first ones wrong. A seek (OUTPUT stopped and started) helps at once. No player tried
+  drains in the middle;
+- a VP9 stream that changes its size without a key frame plays; it crashed the firmware before;
+- after a crash of the firmware poll() and DQBUF report an error at once. A firmware
+  that does not answer any more is restarted.
+- known limit, older than the patches: a client that answers a drain with a restart of CAPTURE, then sends a single VP9
+  picture and drains again, can wait for that picture for good (9 of 14 runs of 240 such drains by a slow
+  client). Closing the file helps. The cause is not known.
+
+What stays, by design: a client that crashes the video firmware ends the sessions of
+all others, which then have to open the device again.
+
+## Streams that change their size
+
+- GStreamer plays them on the hardware (H.264, HEVC, VP9).
+- **FFmpeg's V4L2 decoder hangs for good at the first change**, with any driver, and so
+  does mpv, which uses it (FFmpeg 7.1.6, mpv 0.40; seen in both on the phone with a system
+  call trace or the threads' wait states). At the source change event
+  `ff_v4l2_m2m_codec_reinit()` (`libavcodec/v4l2_m2m.c`) stops the CAPTURE queue and waits,
+  without a limit, until its caller has given back every picture. The caller cannot: it
+  is waiting for that same call, and keeps the last pictures until new ones come. The
+  driver has done its part by then: the event, the new size and the last buffer were
+  there, and STREAMOFF succeeded; no further call reaches it. It cannot help either: it
+  has to send that event.
+- mpv has no option against it. OpenDuo leaves it so: such files are rare (a recording,
+  files put together), and to avoid it all H.264 and HEVC in MPEG-TS, MPEG-PS, FLV and bare
+  streams would have to be decoded in software, at about 120 % of a core at 1080p30 instead
+  of 15 %. `--hwdec=no` plays such a file. Network streams are in software anyway.
+- With `-stream_loop` FFmpeg's V4L2 decoder ends after the first round: FFmpeg, not the driver.
+
 ## Browsers
 
 - **Chromium (Debian):** the V4L2 stateful decoder is compiled in but needs
