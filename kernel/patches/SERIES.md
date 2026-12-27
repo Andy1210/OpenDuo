@@ -228,6 +228,7 @@ behind a role switch down while nothing is attached). The GPU recovery fixes `00
 | 0045 | Fenglin Wu, linux-input, "input: misc: Add Qualcomm SPMI PMIC haptics driver" RESEND v7 2/2 (https://patchwork.kernel.org/project/linux-input/patch/20261103-qcom-spmi-haptics-v7-2-418de67ef84a@oss.qualcomm.com/), as posted |
 | 0138 | Hungyu Lin, "media: iris: cancel sys error work on driver removal", in linux-next as 4524809316482b64ff092afb7e7b0525ce137c75 (Bryan O'Donoghue's tree), cherry-picked as it is |
 | 0086-0103 | The out-of-tree q6voice series as collected in sc7280-mainline/linux PR #35 (postmarketOS): Stephan Gerhold's msm8916-mainline commits (`0086`-`0093`, cherry-pick ids in the messages), Otto Pflüger's VoiceMMode1 (`0094`, msm8953-mainline), Richard Acayan's CVD 2.3 and API updates (`0095`-`0101`), Bhushan Shah's (`0102`) and Val Packett's (`0103`) |
+| 0216 | Xilin Wu, "drm/msm/dp: Initialize the debugfs connector pointer", upstream c2f772ec52898a3f6967d17035da7b739465f81c, cherry-picked as it is |
 
 Unapplied work in progress lives in `kernel/drafts/` (GPU, video codec, pen
 charger). The video drafts `0006` and `0009` are applied now, as `0138` and
@@ -515,7 +516,7 @@ What is left, and why:
 | 0213 | 1 | media: iris | gen1: give the encoder the selected picture size | first | a 1920x1080 stream said 1920x1088, with GStreamer too: the selected crop goes to the firmware, as venus sends it, for input and output or for neither (the input alone is an upscale and crashes the firmware). A client that selects none (FFmpeg) still gets 1088 lines |
 | 0214 | 1 | media: iris | gen1: let the firmware report its errors | first | the firmware refused good VP9 frames at random ("unsupported stream"), in plain playback and most of all in seeks: it polls too briefly for the hardware's header parser. With its error messages on, as venus always has them, it goes on and the pictures are right |
 | 0215 | 1 | media: iris | take the core lock to look for an instance | first | a REQBUFS walked the list of open instances without the lock: a kernel oops (and a restart) while another client opened and closed the decoder in a loop. Older than this series |
-| 0216 | 1 | drm/msm/dp | Store the connector for the debugfs test files | first | reading `dp_test_type`, `dp_test_data` or `dp_test_active` was a NULL pointer dereference: the connector was handed over and never stored |
+| 0216 | 3 | drm/msm/dp | Initialize the debugfs connector pointer (Xilin Wu) | track | upstream (c2f772ec52898a3f6967d17035da7b739465f81c); drop once the series is based on a kernel that has it. Reading `dp_test_type`, `dp_test_data` or `dp_test_active` was a NULL pointer dereference |
 
 The first version of `0208`-`0211`, without `0212` and `0213`, on a Surface
 Duo 2 (2026-12-25, `7.3.4-duo2-g9f25e1342`, booted
