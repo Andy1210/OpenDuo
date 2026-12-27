@@ -1,0 +1,49 @@
+From bb932014ec3f526e234f1c118a63745f54d99275 Mon Sep 17 00:00:00 2001
+From: Advait Dhamorikar <advaitd@mechasystems.com>
+Date: Wed, 16 Dec 2026 17:53:23 +0530
+Subject: [PATCH 8/8] gstreamer: Apply controls only if buffer is available
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+GstLibcameraSrcState::queueRequest() applies the pending controls
+to the request before acquiring buffers. If buffer is not available,
+the controls are lost.
+
+Apply the controls only after all buffers have been attached.
+
+Signed-off-by: Advait Dhamorikar <advaitd@mechasystems.com>
+Reported-by: Tatsuki Sugiura <sugi@nemui.org>
+Reviewed-by: Nicolas Dufresne <nicolas.dufresne@collabora.com>
+Reviewed-by: Kieran Bingham <kieran.bingham@ideasonboard.com>
+Reviewed-by: Barnabás Pőcze <barnabas.pocze@ideasonboard.com>
+Link: https://patchwork.libcamera.org/patch/29346/
+[OpenDuo: taken as posted, accepted by libcamera; drop with the first release that has it]
+---
+ src/gstreamer/gstlibcamerasrc.cpp | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/src/gstreamer/gstlibcamerasrc.cpp b/src/gstreamer/gstlibcamerasrc.cpp
+index 9061f91..04e1697 100644
+--- a/src/gstreamer/gstlibcamerasrc.cpp
++++ b/src/gstreamer/gstlibcamerasrc.cpp
+@@ -186,9 +186,6 @@ int GstLibcameraSrcState::queueRequest()
+ 	if (!request)
+ 		return -ENOMEM;
+ 
+-	/* Apply controls */
+-	controls_.applyControls(request);
+-
+ 	std::unique_ptr<RequestWrap> wrap =
+ 		std::make_unique<RequestWrap>(std::move(request));
+ 
+@@ -210,6 +207,9 @@ int GstLibcameraSrcState::queueRequest()
+ 		wrap->attachBuffer(srcpad, buffer);
+ 	}
+ 
++	/* Apply controls */
++	controls_.applyControls(wrap->request_);
++
+ 	GST_TRACE_OBJECT(src_, "Requesting buffers");
+ 
+ 	{
