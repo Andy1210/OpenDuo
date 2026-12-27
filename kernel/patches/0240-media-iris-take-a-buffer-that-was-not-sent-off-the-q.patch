@@ -1,0 +1,40 @@
+From dc55d41dbb83d8d268a90da20c81688ecf55a3e3 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 19:29:52 +0100
+Subject: [PATCH 240/243] media: iris: take a buffer that was not sent off the
+ queue
+
+When the firmware cannot be given a buffer, most likely because it has
+just crashed, VIDIOC_QBUF completes the buffer with an error but leaves it
+on the list of the m2m context. The next VIDIOC_STREAMOFF completes it once
+more:
+
+  WARNING: drivers/media/common/videobuf2/videobuf2-core.c:1181 at
+  vb2_buffer_done
+
+Take it off the list.
+
+Seen with a model of the firmware.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vb2.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index 8aa7ca1a2fee..00bc2a02a2ba 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -398,6 +398,12 @@ void iris_vb2_buf_queue(struct vb2_buffer *vb2)
+ 	else
+ 		ret = iris_venc_qbuf(inst, vbuf);
+ 
++	/* It is completed below: the m2m context must not keep it */
++	if (ret && V4L2_TYPE_IS_OUTPUT(vb2->type))
++		v4l2_m2m_src_buf_remove_by_buf(m2m_ctx, vbuf);
++	else if (ret)
++		v4l2_m2m_dst_buf_remove_by_buf(m2m_ctx, vbuf);
++
+ exit:
+ 	if (ret) {
+ 		iris_inst_change_state(inst, IRIS_INST_ERROR);

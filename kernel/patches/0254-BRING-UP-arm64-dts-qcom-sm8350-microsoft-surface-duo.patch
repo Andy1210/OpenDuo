@@ -1,7 +1,7 @@
 From 6ced8f31062f5a025795481d4cb192dcbb8e7701 Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 21:21:35 -0500
-Subject: [PATCH 218/221] BRING-UP: arm64: dts: qcom:
+Subject: [PATCH 254/257] BRING-UP: arm64: dts: qcom:
  sm8350-microsoft-surface-duo2-dp: Enable the DP AUX switch (GPIO 26)
 
 Tested 2026-12-17: with GPIO 26 high, a Surface Thunderbolt 4 Dock's DP

@@ -23,36 +23,8 @@ WHAT=${1:-check}
 CLIPS=$R/out/video-test
 DIR=/var/tmp/duo2-video
 
-case $WHAT in
-clips)
-    mkdir -p "$CLIPS"
-    src() { echo "testsrc2=size=$1:rate=30,noise=alls=12:allf=t+u,format=$2"; }
-    enc() { # name size pixfmt codec options...
-        local n=$1 s=$2 p=$3; shift 3
-        [ -f "$CLIPS/$n" ] || nice ffmpeg -hide_banner -loglevel error -y -f lavfi -i "$(src "$s" "$p")" \
-            -t 10 -an "$@" "$CLIPS/$n"
-    }
-    X265="-x265-params pools=8:log-level=error -tag:v hvc1"
-    enc h264-1080p30.mp4 1920x1080 yuv420p -c:v libx264 -profile:v high -preset medium -b:v 8M \
-        -maxrate 10M -bufsize 16M -threads 8
-    # shellcheck disable=SC2086
-    enc hevc-1080p30.mp4 1920x1080 yuv420p -c:v libx265 -preset fast -b:v 6M $X265
-    enc vp9-1080p30.webm 1920x1080 yuv420p -c:v libvpx-vp9 -b:v 6M -deadline realtime -cpu-used 8 \
-        -row-mt 1 -threads 8
-    # shellcheck disable=SC2086
-    enc hevc10-1080p30.mp4 1920x1080 yuv420p10le -c:v libx265 -preset fast -b:v 6M -profile:v main10 $X265
-    enc h264-2160p30.mp4 3840x2160 yuv420p -c:v libx264 -profile:v high -preset faster -b:v 25M \
-        -maxrate 30M -bufsize 50M -threads 8
-    # shellcheck disable=SC2086
-    enc hevc-2160p30.mp4 3840x2160 yuv420p -c:v libx265 -preset faster -b:v 15M $X265
-    S=$(duo2_stage video-clips)
-    duo2_ssh "mkdir -p $S"
-    duo2_scp "$CLIPS"/*.mp4 "$CLIPS"/*.webm "$DUO2_HOST:$S/"
-    duo2_ssh "sudo install -d -m 755 $DIR && sudo install -m 644 $S/* $DIR/ \
-        && rm -rf $S && ls $DIR"
-    ;;
-check)
-    duo2_ssh "sudo bash -s $DIR $DUO2_USER" <<'EOF'
+# Runs as root on the phone: bash check.sh DIRECTORY USER
+check_part() { cat <<'EOF'
 set -u
 cd "$1"
 U="sudo -u $2"
@@ -101,6 +73,41 @@ echo "== at rest: runtime PM $(cat $D/power/runtime_status), clocks enabled: axi
 echo "kernel: $(dmesg | grep -c qcom-iris) qcom-iris lines, $(dmesg | grep -c 'cut here') warnings this boot"
 dmesg | grep qcom-iris | tail -5
 EOF
+}
+
+case $WHAT in
+clips)
+    mkdir -p "$CLIPS"
+    src() { echo "testsrc2=size=$1:rate=30,noise=alls=12:allf=t+u,format=$2"; }
+    enc() { # name size pixfmt codec options...
+        local n=$1 s=$2 p=$3; shift 3
+        [ -f "$CLIPS/$n" ] || nice ffmpeg -hide_banner -loglevel error -y -f lavfi -i "$(src "$s" "$p")" \
+            -t 10 -an "$@" "$CLIPS/$n"
+    }
+    X265="-x265-params pools=8:log-level=error -tag:v hvc1"
+    enc h264-1080p30.mp4 1920x1080 yuv420p -c:v libx264 -profile:v high -preset medium -b:v 8M \
+        -maxrate 10M -bufsize 16M -threads 8
+    # shellcheck disable=SC2086
+    enc hevc-1080p30.mp4 1920x1080 yuv420p -c:v libx265 -preset fast -b:v 6M $X265
+    enc vp9-1080p30.webm 1920x1080 yuv420p -c:v libvpx-vp9 -b:v 6M -deadline realtime -cpu-used 8 \
+        -row-mt 1 -threads 8
+    # shellcheck disable=SC2086
+    enc hevc10-1080p30.mp4 1920x1080 yuv420p10le -c:v libx265 -preset fast -b:v 6M -profile:v main10 $X265
+    enc h264-2160p30.mp4 3840x2160 yuv420p -c:v libx264 -profile:v high -preset faster -b:v 25M \
+        -maxrate 30M -bufsize 50M -threads 8
+    # shellcheck disable=SC2086
+    enc hevc-2160p30.mp4 3840x2160 yuv420p -c:v libx265 -preset faster -b:v 15M $X265
+    S=$(duo2_stage video-clips)
+    duo2_ssh "mkdir -p $S"
+    duo2_scp "$CLIPS"/*.mp4 "$CLIPS"/*.webm "$DUO2_HOST:$S/"
+    duo2_ssh "sudo install -d -m 755 $DIR && sudo install -m 644 $S/* $DIR/ \
+        && rm -rf $S && ls $DIR"
+    ;;
+check)
+    check_part | duo2_ssh "sudo bash -s $DIR $DUO2_USER"
+    ;;
+print-check) # for duo2-encoder-test and duo2-decoder-test
+    check_part
     ;;
 celluloid)
     CLIP=${2:?usage: $0 celluloid CLIP [celluloid options]}

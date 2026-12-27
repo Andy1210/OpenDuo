@@ -1,0 +1,52 @@
+From 24105509177178136fdd9edaf9b37476d056f3ed Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 11:52:00 +0100
+Subject: [PATCH 231/243] media: iris: gen1: open a new session after a stream
+ that made no sense
+
+A client that starts the capture queue first can feed the decoder with
+something that is no stream of the codec, for example because it never set
+the format. The firmware takes the buffers and reports no format. When the
+client then stops the bitstream queue and starts it again, the driver
+flushes the session and gives it its buffers again. The firmware stops
+with an assertion (decoders/common/src/video_decoder_utils.c:3056 on
+SM8350), for all clients.
+
+As long as the firmware has neither reported a format nor returned a
+picture there is nothing to keep: unload the session at the stop, and take
+a new one for the next start.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 9ade4ff77ea1..b5bd2fd771e7 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -317,11 +317,13 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 		/*
+ 		 * At a change of format and at the end of a drain the output is
+ 		 * flushed already. Another flush, of the input or of both,
+-		 * crashes the firmware then: unload the session instead.
++		 * crashes the firmware then: unload the session instead. So does
++		 * new bitstream after a flush if the firmware made nothing of the
++		 * stream before.
+ 		 */
+ 		ended = inst->sub_state & IRIS_INST_SUB_DRAIN_LAST;
+ 		unload = V4L2_TYPE_IS_OUTPUT(plane) &&
+-			(ended || inst->sub_state & IRIS_INST_SUB_DRC);
++			(ended || inst->sub_state & IRIS_INST_SUB_DRC || !inst->sequence_known);
+ 
+ 		if (inst->state == IRIS_INST_STREAMING && !unload) {
+ 			if (V4L2_TYPE_IS_OUTPUT(plane))
+@@ -385,7 +387,7 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 
+ 			iris_vdec_drop_src_change(inst);
+ 
+-			if (inst->sub_state & IRIS_INST_SUB_DRC)
++			if (inst->sub_state & IRIS_INST_SUB_DRC || !inst->sequence_known)
+ 				inst->session_stale = true;
+ 
+ 			/*

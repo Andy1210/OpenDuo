@@ -1,0 +1,41 @@
+From 0968f227f0d91ceeb626e3216cdfca6ea2fa06df Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 01:42:17 +0100
+Subject: [PATCH 217/243] media: v4l2-mem2mem: wait for the job work before
+ freeing the device
+
+A finished job schedules job_work to run the next one. Nobody waits for
+that work: v4l2_m2m_release() frees the device with the work in it, queued
+or running.
+
+Drivers with one m2m device for all clients release it when they are
+removed, long after the last job. The iris driver has one for each open
+file, and the job of a client that streams is aborted when it closes the
+file. What hides the problem there is the time that the firmware takes to
+answer; after a crash of the firmware nothing is waited for, and the device
+can be freed before the work has run.
+
+Cancel the work first. The contexts are gone by then, so that it has
+nothing left to do.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/v4l2-core/v4l2-mem2mem.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drivers/media/v4l2-core/v4l2-mem2mem.c b/drivers/media/v4l2-core/v4l2-mem2mem.c
+index a65cbb124cfe..9df8c006caf6 100644
+--- a/drivers/media/v4l2-core/v4l2-mem2mem.c
++++ b/drivers/media/v4l2-core/v4l2-mem2mem.c
+@@ -1207,6 +1207,11 @@ EXPORT_SYMBOL_GPL(v4l2_m2m_init);
+ 
+ void v4l2_m2m_release(struct v4l2_m2m_dev *m2m_dev)
+ {
++	if (!m2m_dev)
++		return;
++
++	/* Scheduled when the last job finished, and not waited for by anybody */
++	cancel_work_sync(&m2m_dev->job_work);
+ 	kfree(m2m_dev);
+ }
+ EXPORT_SYMBOL_GPL(v4l2_m2m_release);
