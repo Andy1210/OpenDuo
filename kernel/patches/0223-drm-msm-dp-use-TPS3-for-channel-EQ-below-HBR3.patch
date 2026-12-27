@@ -1,0 +1,57 @@
+From c29615c69de4b3a6d6f5e177ad31ec03b1049816 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:22:33 -0500
+Subject: [PATCH 223/228] drm/msm/dp: use TPS3 for channel EQ below HBR3
+
+TPS4 is the equalisation pattern of HBR3. msm used it whenever the sink
+supports it, also at HBR2; an LG monitor on the Surface Duo 2 never
+finished channel EQ that way and trained with TPS3 at the first try.
+
+Use TPS3 below HBR3, and wait 2 ms after each change of the drive
+settings: a USB-C dock reported a stale status without it.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/gpu/drm/msm/dp/dp_ctrl.c | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_ctrl.c b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+index 59070f399..dfa52f2e7 100644
+--- a/drivers/gpu/drm/msm/dp/dp_ctrl.c
++++ b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+@@ -1341,6 +1341,12 @@ static int msm_dp_ctrl_set_vx_px(struct msm_dp_ctrl_private *ctrl,
+ 	return 0;
+ }
+ 
++/*
++ * The wait after each training step, in microseconds: some sinks behind USB-C report a stale
++ * status without it.
++ */
++#define DP_TRAIN_STEP_DELAY_US	2000
++
+ static int msm_dp_ctrl_update_phy_vx_px(struct msm_dp_ctrl_private *ctrl,
+ 					enum drm_dp_phy dp_phy)
+ {
+@@ -1394,6 +1400,9 @@ static int msm_dp_ctrl_update_phy_vx_px(struct msm_dp_ctrl_private *ctrl,
+ 	if (ret == lane_cnt)
+ 		ret = 0;
+ 
++	/* some docks need time after each drive-setting change before they report status */
++	usleep_range(DP_TRAIN_STEP_DELAY_US, DP_TRAIN_STEP_DELAY_US + 100);
++
+ 	return ret;
+ }
+ 
+@@ -1587,7 +1596,11 @@ static int msm_dp_ctrl_link_train_2(struct msm_dp_ctrl_private *ctrl,
+ 
+ 	*training_step = DP_TRAINING_2;
+ 
+-	if (drm_dp_tps4_supported(panel->dpcd)) {
++	/*
++	 * TPS4 is the HBR3 pattern; below HBR3 use TPS3 (an LG monitor never finished channel EQ on
++	 * TPS4 at HBR2 with the Surface Duo 2).
++	 */
++	if (ctrl->link->link_params.rate >= 810000 && drm_dp_tps4_supported(panel->dpcd)) {
+ 		pattern = DP_TRAINING_PATTERN_4;
+ 		state_ctrl_bit = 4;
+ 	} else if (drm_dp_tps3_supported(panel->dpcd)) {

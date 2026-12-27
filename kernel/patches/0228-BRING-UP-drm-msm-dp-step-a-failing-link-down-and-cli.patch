@@ -1,0 +1,1157 @@
+From 92e5aea519b2c546f095b78063e8e57a714d1b79 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:22:34 -0500
+Subject: [PATCH 228/228] BRING-UP: drm/msm/dp: step a failing link down, and
+ climb back
+
+For a USB-C port with a bad contact: one high-speed pair of a Surface
+Duo 2 fails now and then, and a link trained at the sink's top then goes
+dark or flickers.
+
+- Train the link once at plug-in, before the monitor is announced, so that
+  only modes it carries are offered. The same training is tried up to
+  eight times before anything is lowered.
+- Lower lanes or rate by the lanes that did not lock (as read while
+  training: the sink clears its status after a failure).
+- While running, count lost links and the sink's symbol errors: three in
+  two minutes are one step down. The monitor then "leaves" for 1.5 s,
+  because a desktop keeps the mode it has otherwise.
+- Try the steps above again, after 20 s first, with a wait that doubles up
+  to 30 minutes.
+- On a stepped-down link offer no mode below 50 Hz, and with dp_tight_4k=56
+  3840x2160 at 56 Hz with hardly any blanking, which fits two lanes of
+  HBR2 at 6 bits a colour.
+
+The thresholds are module parameters.
+
+Assisted-by: Claude:claude-fable-5-2
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/gpu/drm/msm/dp/dp_ctrl.c    | 176 +++++++++-
+ drivers/gpu/drm/msm/dp/dp_ctrl.h    |   1 +
+ drivers/gpu/drm/msm/dp/dp_display.c | 487 +++++++++++++++++++++++++++-
+ drivers/gpu/drm/msm/dp/dp_panel.c   | 130 ++++++++
+ drivers/gpu/drm/msm/dp/dp_panel.h   |   6 +
+ 5 files changed, 787 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_ctrl.c b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+index c7a706c2d..dbcb0290d 100644
+--- a/drivers/gpu/drm/msm/dp/dp_ctrl.c
++++ b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+@@ -138,6 +138,14 @@ struct msm_dp_ctrl_private {
+ 
+ 	bool core_clks_on;
+ 	bool link_clks_on;
++
++	/* DPCD 0x202, 0x203 as last read while training: after a failure the sink clears them */
++	u8 train_status[2];
++
++	/* a try of the step above under a running picture: full rate whatever the mode needs, and
++	 * few tries
++	 */
++	bool probe;
+ 	bool stream_clks_on;
+ };
+ 
+@@ -1347,6 +1355,10 @@ static int msm_dp_ctrl_set_vx_px(struct msm_dp_ctrl_private *ctrl,
+  */
+ #define DP_TRAIN_STEP_DELAY_US	2000
+ 
++static int dp_eq_tries = 8;
++module_param(dp_eq_tries, int, 0644);
++MODULE_PARM_DESC(dp_eq_tries, "DP channel EQ: full trainings at the same rate and lanes before either is lowered (default 8)");
++
+ static int msm_dp_ctrl_update_phy_vx_px(struct msm_dp_ctrl_private *ctrl,
+ 					enum drm_dp_phy dp_phy)
+ {
+@@ -1489,6 +1501,7 @@ static int msm_dp_ctrl_link_train_1(struct msm_dp_ctrl_private *ctrl,
+ 		if (ret)
+ 			return ret;
+ 
++		memcpy(ctrl->train_status, link_status, sizeof(ctrl->train_status));
+ 		if (drm_dp_clock_recovery_ok(link_status,
+ 			ctrl->link->link_params.num_lanes)) {
+ 			return 0;
+@@ -1611,6 +1624,7 @@ static int msm_dp_ctrl_link_train_2(struct msm_dp_ctrl_private *ctrl,
+ 		state_ctrl_bit = 2;
+ 	}
+ 
++	drm_dbg_dp(ctrl->drm_dev, "channel EQ with TPS%d\n", state_ctrl_bit);
+ 	ret = msm_dp_ctrl_set_pattern_state_bit(ctrl, state_ctrl_bit);
+ 	if (ret)
+ 		return ret;
+@@ -1624,6 +1638,7 @@ static int msm_dp_ctrl_link_train_2(struct msm_dp_ctrl_private *ctrl,
+ 		if (ret)
+ 			return ret;
+ 
++		memcpy(ctrl->train_status, link_status, sizeof(ctrl->train_status));
+ 		if (drm_dp_channel_eq_ok(link_status,
+ 			ctrl->link->link_params.num_lanes)) {
+ 			return 0;
+@@ -2341,6 +2356,42 @@ static bool msm_dp_ctrl_channel_eq_ok(struct msm_dp_ctrl_private *ctrl)
+ 	return drm_dp_channel_eq_ok(link_status, num_lanes);
+ }
+ 
++static unsigned int dp_step_fails = 1;
++module_param(dp_step_fails, uint, 0644);
++MODULE_PARM_DESC(dp_step_fails, "DP: rounds of failed link trainings after which the link is stepped down (default 1, 0: never)");
++
++/*
++ * The controller's own HPD pin is not wired when the monitor is behind USB-C (the Type-C side
++ * reports it), and its state then always reads "not connected": every failed training ended the
++ * round at once, so neither the retries nor the lower lane counts were ever reached.
++ */
++static bool dp_hpd_pin;
++module_param(dp_hpd_pin, bool, 0644);
++MODULE_PARM_DESC(dp_hpd_pin, "DP: the controller's HPD pin is wired and says when the sink has gone (default N: behind USB-C)");
++
++static bool msm_dp_ctrl_sink_gone(struct msm_dp_ctrl_private *ctrl)
++{
++	return dp_hpd_pin && !msm_dp_aux_is_link_connected(ctrl->aux);
++}
++
++/* rounds of trainings that failed at the present step of the ladder */
++static unsigned int dp_train_fails;
++
++/*
++ * The bits a pixel are chosen for the link of the moment (fewer when it is short of room). A try
++ * with more lanes raises them; back on fewer lanes they have to come down again, or a mode that
++ * fits is taken for one that does not.
++ */
++static void msm_dp_ctrl_fit_bpp(struct msm_dp_panel *panel, unsigned long pixel_rate)
++{
++	u32 bpp;
++
++	if (!panel->connector)
++		return;
++	bpp = panel->connector->display_info.bpc * 3;
++	panel->msm_dp_mode.bpp = msm_dp_panel_get_mode_bpp(panel, bpp ? bpp : 24, pixel_rate);
++}
++
+ /*
+  * Train at the lowest standard link rate that carries the mode on the current lane count, not
+  * always at the sink's top rate: a slower link has far more signal margin. Same formula as the
+@@ -2354,7 +2405,7 @@ static void msm_dp_ctrl_fit_rate(struct msm_dp_ctrl_private *ctrl,
+ 	u64 need = (u64)pixel_rate * panel->msm_dp_mode.bpp;
+ 	int i;
+ 
+-	if (lp->use_rate_set || !need)
++	if (lp->use_rate_set || !need || ctrl->probe)
+ 		return;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(rates) && rates[i] < lp->rate; i++) {
+@@ -2368,6 +2419,29 @@ static void msm_dp_ctrl_fit_rate(struct msm_dp_ctrl_private *ctrl,
+ 	}
+ }
+ 
++void msm_dp_ctrl_set_probe(struct msm_dp_ctrl *msm_dp_ctrl, bool on)
++{
++	container_of(msm_dp_ctrl, struct msm_dp_ctrl_private, msm_dp_ctrl)->probe = on;
++}
++
++/*
++ * Equalisation failed for all its tries: a lower rate, or fewer lanes? Mainline asks whether clock
++ * recovery still reads as done, but the sink clears its status after a failure, so that sent a link
++ * with ONE weak lane down the rates to 1.62 G before the lanes were touched. Go by the status read
++ * while training: when lane 0 locked and others did not, fewer lanes leave those out; all of them
++ * alike, the same first; lane 0 itself, only a lower rate can help.
++ */
++static bool msm_dp_ctrl_lower_the_rate(struct msm_dp_ctrl_private *ctrl)
++{
++	unsigned int lanes = ctrl->link->link_params.num_lanes, bad = 0, i;
++
++	for (i = 0; i < lanes; i++)
++		if ((ctrl->train_status[i / 2] >> (4 * (i % 2)) & 7) != 7)
++			bad |= BIT(i);
++
++	return lanes == 1 || ((bad & BIT(0)) && bad != BIT(lanes) - 1);
++}
++
+ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 			struct msm_dp_panel *panel)
+ {
+@@ -2375,8 +2449,11 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 	struct msm_dp_ctrl_private *ctrl;
+ 	u32 rate;
+ 	int link_train_max_retries = 5;
++	int eq_fails = 0;
++	/* a failure, not the mode, lowered the lanes or the rate */
++	bool lanes_lowered = false, rate_lowered = false;
+ 	u32 const phy_cts_pixel_clk_khz = 148500;
+-	u8 link_status[DP_LINK_STATUS_SIZE];
++	u8 link_status[DP_LINK_STATUS_SIZE] = { DP_LANE_CR_DONE };
+ 	unsigned int training_step;
+ 	unsigned long pixel_rate;
+ 
+@@ -2408,6 +2485,20 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 		ctrl->link->link_params.rate, ctrl->link->link_params.num_lanes,
+ 		pixel_rate);
+ 
++	/*
++	 * A mode set before the link was stepped down may still be asked for (an output switched on
++	 * again is not checked against mode_valid): it would be sent into a link that cannot carry
++	 * it.
++	 */
++	msm_dp_ctrl_fit_bpp(panel, pixel_rate);
++	if ((u64)pixel_rate * panel->msm_dp_mode.bpp >
++	    (u64)panel->link_info.rate * panel->link_info.num_lanes * 8) {
++		drm_info(ctrl->drm_dev, "DP: %lu kHz at %u bpp does not fit %u lanes at %u: not trained\n",
++			 pixel_rate, panel->msm_dp_mode.bpp, panel->link_info.num_lanes,
++			 panel->link_info.rate);
++		return -ECONNRESET;
++	}
++
+ 	rc = msm_dp_ctrl_enable_mainlink_clocks(ctrl, panel);
+ 	if (rc)
+ 		return rc;
+@@ -2420,12 +2511,14 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 			break;
+ 		} else if (training_step == DP_TRAINING_1) {
+ 			/* link train_1 failed */
+-			if (!msm_dp_aux_is_link_connected(ctrl->aux))
++			if (msm_dp_ctrl_sink_gone(ctrl))
+ 				break;
+ 
+ 			drm_dp_dpcd_read_link_status(ctrl->aux, link_status);
+ 
+ 			rc = msm_dp_ctrl_link_rate_down_shift(ctrl);
++			if (!rc)
++				rate_lowered = true;
+ 			if (rc < 0) { /* already in RBR = 1.6G */
+ 				if (msm_dp_ctrl_clock_recovery_any_ok(link_status,
+ 					ctrl->link->link_params.num_lanes)) {
+@@ -2434,8 +2527,11 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 					 * reduce lane number
+ 					 */
+ 					rc = msm_dp_ctrl_link_lane_down_shift(ctrl, panel);
+-					if (!rc)
++					if (!rc) {
++						lanes_lowered = true;
++						rate_lowered = false;
+ 						msm_dp_ctrl_fit_rate(ctrl, panel, pixel_rate);
++					}
+ 					if (rc < 0) { /* lane == 1 already */
+ 						/* end with failure */
+ 						break;
+@@ -2447,18 +2543,34 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 			}
+ 		} else if (training_step == DP_TRAINING_2) {
+ 			/* link train_2 failed */
+-			if (!msm_dp_aux_is_link_connected(ctrl->aux))
++			if (msm_dp_ctrl_sink_gone(ctrl))
+ 				break;
+ 
+ 			drm_dp_dpcd_read_link_status(ctrl->aux, link_status);
+ 
+-			if (!drm_dp_clock_recovery_ok(link_status,
+-					ctrl->link->link_params.num_lanes)) {
++			/*
++			 * The same link trained from the start often passes the next time,
++			 * and with fewer lanes or a lower rate the mode may not fit any
++			 * more: lower them only after that.
++			 */
++			if (++eq_fails < (ctrl->probe ? min(dp_eq_tries, 2) : dp_eq_tries)) {
++				ctrl->link->phy_params.p_level = 0;
++				ctrl->link->phy_params.v_level = 0;
++				link_train_max_retries++;
++				rc = 0;
++			} else if (msm_dp_ctrl_lower_the_rate(ctrl)) {
++				eq_fails = 0;
+ 				rc = msm_dp_ctrl_link_rate_down_shift(ctrl);
++				if (!rc)
++					rate_lowered = true;
+ 			} else {
++				eq_fails = 0;
+ 				rc = msm_dp_ctrl_link_lane_down_shift(ctrl, panel);
+-				if (!rc)
++				if (!rc) {
++					lanes_lowered = true;
++					rate_lowered = false;
+ 					msm_dp_ctrl_fit_rate(ctrl, panel, pixel_rate);
++				}
+ 			}
+ 
+ 			if (rc < 0) {
+@@ -2480,7 +2592,32 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 	if (ctrl->link->sink_request & DP_TEST_LINK_PHY_TEST_PATTERN)
+ 		return rc;
+ 
++	if (rc == 0 && (lanes_lowered || rate_lowered)) {
++		struct msm_dp_link_info *lp = &ctrl->link->link_params;
++
++		/* What it took to train is this plug-in's ceiling: the next tries start there, not
++		 * at the top.
++		 */
++		msm_dp_panel_step_to(panel, lp->num_lanes,
++				     rate_lowered ? lp->rate : panel->link_info.rate,
++				     "the link did not train above that");
++		msm_dp_ctrl_fit_bpp(panel, pixel_rate);
++		if ((u64)pixel_rate * panel->msm_dp_mode.bpp > (u64)lp->rate * lp->num_lanes * 8) {
++			drm_info(ctrl->drm_dev, "DP: the mode no longer fits the link: the desktop has to pick another\n");
++			/* the link is fine at its new step: no failure to count, only a mode to
++			 * change
++			 */
++			msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
++			msm_dp_ctrl_deinitialize_mainlink(ctrl, panel);
++			dp_train_fails = 0;
++			return -ECONNRESET;
++		}
++	}
++
+ 	if (rc == 0) {  /* link train successfully */
++		dp_train_fails = 0;
++		if (eq_fails)
++			drm_info(ctrl->drm_dev, "link trained after %d failed tries\n", eq_fails);
+ 		/*
+ 		 * do not stop train pattern here
+ 		 * stop link training at on_stream
+@@ -2491,6 +2628,29 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 		 * link training failed
+ 		 * end txing train pattern here
+ 		 */
++		/*
++		 * Trying the same again and again leaves the monitor dark. After dp_step_fails
++		 * rounds go one step down, by the lanes that did not lock; the caller reports the
++		 * link as bad and the desktop sets a mode that fits. Every link needs lane 0: when
++		 * that is the one, only the other side of the plug helps.
++		 */
++		if (dp_step_fails && ++dp_train_fails >= dp_step_fails) {
++			unsigned int bad = 0, i;
++
++			unsigned int lanes = ctrl->link->link_params.num_lanes;
++
++			for (i = 0; i < lanes; i++)
++				if ((ctrl->train_status[i / 2] >> (4 * (i % 2)) & 7) != 7)
++					bad |= BIT(i);
++			/* all of them alike says nothing about which pair it is: take the usual way
++			 * down
++			 */
++			if (bad == BIT(lanes) - 1)
++				bad = 0;
++			dp_train_fails = 0;
++			if (!msm_dp_panel_step_down(panel, bad, "the link did not train"))
++				drm_info(ctrl->drm_dev, "DP: nothing trains, down to one lane at the lowest rate: turn the plug over\n");
++		}
+ 		msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
+ 
+ 		msm_dp_ctrl_deinitialize_mainlink(ctrl, panel);
+diff --git a/drivers/gpu/drm/msm/dp/dp_ctrl.h b/drivers/gpu/drm/msm/dp/dp_ctrl.h
+index 5902cf7e7..b673b074e 100644
+--- a/drivers/gpu/drm/msm/dp/dp_ctrl.h
++++ b/drivers/gpu/drm/msm/dp/dp_ctrl.h
+@@ -16,6 +16,7 @@ struct msm_dp_ctrl {
+ 
+ struct phy;
+ 
++void msm_dp_ctrl_set_probe(struct msm_dp_ctrl *msm_dp_ctrl, bool on);
+ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 			struct msm_dp_panel *panel);
+ int msm_dp_ctrl_on_stream(struct msm_dp_ctrl *msm_dp_ctrl, struct msm_dp_panel *panel);
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index fc5fa4779..059628a7a 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -75,6 +75,34 @@ struct msm_dp_display_private {
+ 	bool sink_ready;
+ 	unsigned int link_resets;
+ 	unsigned long link_reset_at;
++	/* the step-down ladder: how often the link was lost at the present step */
++	unsigned int link_losses;
++	unsigned long link_loss_at;
++	/* the link was stepped down under a running desktop: show it a monitor that left and came
++	 * back
++	 */
++	bool step_replug;
++	/* that made-up unplug must not clear the ladder as a real one does */
++	bool step_keep;
++	/* a link that holds can still be noisy: the sink's error counters are looked at now and
++	 * then
++	 */
++	struct delayed_work noise_work;
++	bool noise_poll;
++	/* the counters hold what the training itself left: the first look after it only clears them
++	 */
++	bool noise_primed;
++	/*
++	 * The climb: a stepped-down link is tried one step up now and then, with the picture as it
++	 * is. It holds quiet for a while: the desktop gets the larger modes back. It does not: down
++	 * again, and a longer wait.
++	 */
++	unsigned long climb_at, climb_until, noise_step_at;
++	unsigned int climb_fails;
++	bool climb_request, climbing;
++	bool climb_fewer;	/* all lanes did not hold: the lanes of now, at the top rate */
++	/* where the link was, and what is being tried */
++	u32 climb_lanes, climb_rate, climb_to_lanes, climb_to_rate;
+ 
+ 	struct drm_device *drm_dev;
+ 
+@@ -252,6 +280,7 @@ static void msm_dp_display_unbind(struct device *dev, struct device *master,
+ 	struct msm_dp_display_private *dp = dev_get_dp_display_private(dev);
+ 	struct msm_drm_private *priv = dev_get_drvdata(master);
+ 
++	cancel_delayed_work_sync(&dp->noise_work);
+ 	cancel_work_sync(&dp->sink_irq_work);
+ 	cancel_work_sync(&dp->link_bad_work);
+ 	of_dp_aux_depopulate_bus(dp->aux);
+@@ -267,6 +296,9 @@ static const struct component_ops msm_dp_display_comp_ops = {
+ 	.unbind = msm_dp_display_unbind,
+ };
+ 
++#define DP_LINK_TRAIN_TRIES	4
++#define DP_LINK_TRAIN_RETRY_MS	300
++
+ static int msm_dp_display_lttpr_init(struct msm_dp_display_private *dp, u8 *dpcd)
+ {
+ 	int rc, lttpr_count;
+@@ -422,6 +454,50 @@ static int msm_dp_display_handle_irq_hpd(struct msm_dp_display_private *dp)
+ 	return 0;
+ }
+ 
++/*
++ * What the sink says it can take is not what a worn port can carry. Train once at plug-in, before
++ * the monitor is announced: msm_dp_ctrl_on_link() steps the link down until it trains and leaves
++ * that as the ceiling, so the modes offered are the ones that will work and the desktop's first
++ * choice is a good one.
++ */
++static bool dp_verify_link;	/* a module parameter, further down */
++
++static void msm_dp_display_verify_link(struct msm_dp_display_private *dp)
++{
++	struct msm_dp_link_info *link_info = &dp->panel->link_info;
++	int clock = dp->panel->msm_dp_mode.drm_mode.clock;
++	int rc = -ENOLINK, rounds;
++
++	if (!dp_verify_link || dp->msm_dp_display.is_edp || dp->msm_dp_display.power_on ||
++	    !dp->link->sink_count)
++		return;
++
++	/* the link alone is tried: the mode of the last session is not this plug-in's business */
++	dp->panel->msm_dp_mode.drm_mode.clock = 0;
++	/* each failed round takes the ladder one step down */
++	for (rounds = 0; rc && rounds < 8; rounds++)
++		rc = msm_dp_ctrl_on_link(dp->ctrl, dp->panel);
++	if (!rc)
++		msm_dp_ctrl_off_link(dp->ctrl, dp->panel);
++	dp->panel->msm_dp_mode.drm_mode.clock = clock;
++	dp->noise_primed = false;
++
++	/*
++	 * Back to how a plug-in leaves things: switching the link off resets the controller, and
++	 * with it the interrupts and the AUX channel; the PHY is taken down and set up again for
++	 * AUX alone.
++	 */
++	msm_dp_display_host_phy_exit(dp);
++	msm_dp_ctrl_reset(dp->ctrl, dp->panel);
++	msm_dp_ctrl_enable_irq(dp->ctrl);
++	msm_dp_aux_init(dp->aux);
++	msm_dp_display_host_phy_init(dp);
++
++	drm_info(dp->drm_dev, "DP: link at plug-in: %u lanes at %u, %s (%d rounds)\n",
++		 link_info->num_lanes,
++		 link_info->rate, rc ? "NOT trained" : "trained", rounds);
++}
++
+ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
+ {
+ 	int ret;
+@@ -444,6 +520,8 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
+ 	msm_dp_display_host_phy_init(dp);
+ 
+ 	ret = msm_dp_display_process_hpd_high(dp);
++	if (!ret)
++		msm_dp_display_verify_link(dp);
+ 
+ 	drm_dbg_dp(dp->drm_dev, "After, type=%d sink_count=%d\n",
+ 			dp->msm_dp_display.connector_type,
+@@ -452,7 +530,10 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
+ 	dp->plugged = true;
+ 	dp->link_bad_rounds = 0;		/* a new plug-in gets its own retries */
+ 	dp->link_resets = 0;
++	dp->link_losses = 0;
+ 	dp->sink_ready = !ret;
++	if (!ret)
++		schedule_delayed_work(&dp->noise_work, 5 * HZ);
+ 
+ 	return ret;
+ };
+@@ -477,6 +558,7 @@ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
+ 
+ 	dp->panel->video_test = false;
+ 
++	cancel_delayed_work_sync(&dp->noise_work);
+ 	msm_dp_aux_enable_xfers(dp->aux, false);
+ 
+ 	drm_dbg_dp(dp->drm_dev, "Before, type=%d sink_count=%d\n",
+@@ -653,6 +735,33 @@ static void msm_dp_display_link_bad_work(struct work_struct *work)
+ 
+ 	if (!connector)
+ 		return;
++
++	/*
++	 * A desktop keeps the mode it has, also when that mode has just dropped out of the list. A
++	 * monitor that leaves and comes back it does understand: it reads the modes again and takes
++	 * one that fits.
++	 */
++	if (dp->step_replug) {
++		dp->step_replug = false;
++		drm_info(dp->drm_dev, "DP: stepped down: the monitor is shown as unplugged for a moment\n");
++		/*
++		 * Our own handler, not drm_bridge_hpd_notify(): behind USB-C the HPD bridge is the
++		 * Type-C one, this bridge has no hpd_cb and the call would do nothing. User space
++		 * probes on the event and finds the monitor gone (detect), then back with its modes
++		 * read again.
++		 */
++		dp->step_keep = true;
++		msm_dp_bridge_hpd_notify(dp->msm_dp_display.bridge, connector,
++					 connector_status_disconnected);
++		drm_kms_helper_connector_hotplug_event(connector);
++		msleep(1500);
++		msm_dp_bridge_hpd_notify(dp->msm_dp_display.bridge, connector,
++					 connector_status_connected);
++		dp->step_keep = false;
++		drm_kms_helper_connector_hotplug_event(connector);
++		return;
++	}
++	/* takes connection_mutex itself: holding it here deadlocks the whole display */
+ 	drm_connector_set_link_status_property(connector, DRM_MODE_LINK_STATUS_BAD);
+ 	drm_dbg_dp(dp->drm_dev, "link training failed: link-status BAD, hotplug (round %u)\n",
+ 		   dp->link_bad_rounds);
+@@ -662,6 +771,171 @@ static void msm_dp_display_link_bad_work(struct work_struct *work)
+ #define DP_LINK_RESETS		5
+ #define DP_LINK_RESETS_AGAIN	(60 * HZ)
+ 
++static unsigned int dp_step_losses = 3;
++module_param(dp_step_losses, uint, 0644);
++MODULE_PARM_DESC(dp_step_losses, "DP: link losses within dp_step_window_s after which the link is stepped down (default 3, 0: never)");
++
++static bool dp_verify_link = true;
++module_param(dp_verify_link, bool, 0644);
++MODULE_PARM_DESC(dp_verify_link, "DP: train the link once at plug-in, so that only modes it really carries are offered (default Y)");
++
++static unsigned int dp_step_min_hz = 50;
++module_param(dp_step_min_hz, uint, 0644);
++MODULE_PARM_DESC(dp_step_min_hz, "DP: on a stepped-down link, offer no mode below this refresh rate (default 50, 0: all)");
++
++static unsigned int dp_noise_burst = 1000;
++module_param(dp_noise_burst, uint, 0644);
++MODULE_PARM_DESC(dp_noise_burst, "DP: symbol errors on a lane between two looks that count as link trouble (default 1000, 0: do not look)");
++
++static unsigned int dp_noise_ms = 2000;
++module_param(dp_noise_ms, uint, 0644);
++MODULE_PARM_DESC(dp_noise_ms, "DP: how often the sink's symbol error counters are looked at, in ms (default 2000)");
++
++static unsigned int dp_tight_4k;
++module_param(dp_tight_4k, uint, 0644);
++MODULE_PARM_DESC(dp_tight_4k, "DP: on a stepped-down link offer 3840x2160 at this refresh rate with the least blanking, if it fits at 6 bits a colour (default 0: no)");
++
++static unsigned int dp_climb_s = 20;
++module_param(dp_climb_s, uint, 0644);
++MODULE_PARM_DESC(dp_climb_s, "DP: after this long on a stepped-down link the step above is tried again, in s (default 20, 0: never)");
++
++static unsigned int dp_climb_quiet_s = 20;
++module_param(dp_climb_quiet_s, uint, 0644);
++MODULE_PARM_DESC(dp_climb_quiet_s, "DP: a tried step has to stay without errors this long to be kept, in s (default 20)");
++
++static unsigned int dp_climb_max_s = 1800;
++module_param(dp_climb_max_s, uint, 0644);
++MODULE_PARM_DESC(dp_climb_max_s, "DP: the wait between tries doubles after each failed one, up to this, in s (default 1800)");
++
++/* The wait before the next try: dp_climb_s, doubled for every try that failed since the last real
++ * plug-in.
++ */
++static unsigned int msm_dp_display_climb_wait(unsigned int fails)
++{
++	u64 wait = (u64)dp_climb_s << min(fails, 16U);
++
++	return min_t(u64, wait, max(dp_climb_max_s, dp_climb_s));
++}
++
++static unsigned int dp_step_window_s = 120;
++module_param(dp_step_window_s, uint, 0644);
++MODULE_PARM_DESC(dp_step_window_s, "DP: the time in which dp_step_losses link losses are counted, in s (default 120)");
++
++/*
++ * The lanes on which the sink counted dp_noise_burst symbol errors or more since the last look
++ * (DPCD 0x210 to 0x217: 15 bits a lane and a valid bit, cleared by the read). A weak pair shows
++ * here long before the link is lost: the picture flickers while clock recovery and equalisation
++ * still read as done.
++ */
++static unsigned int msm_dp_display_noisy_lanes(struct msm_dp_display_private *dp,
++					       unsigned int lanes)
++{
++	unsigned int bad = 0, i;
++	u8 raw[8];
++
++	if (!dp_noise_burst || drm_dp_dpcd_read_data(dp->aux, 0x210, raw, sizeof(raw)))
++		return 0;
++	for (i = 0; i < lanes && i < 4; i++) {
++		unsigned int count = raw[2 * i] | raw[2 * i + 1] << 8;
++
++		if ((count & BIT(15)) && (count & 0x7fff) >= dp_noise_burst)
++			bad |= BIT(i);
++	}
++	return bad;
++}
++
++static void msm_dp_display_climb_end(struct msm_dp_display_private *dp)
++{
++	dp->climbing = false;
++	dp->climb_request = false;
++	dp->climb_at = 0;
++	msm_dp_ctrl_set_probe(dp->ctrl, false);
++}
++
++/* 1: nothing of the climb's here, go on with the usual look; otherwise what the look returns. */
++static int msm_dp_display_climb(struct msm_dp_display_private *dp, struct drm_crtc *crtc,
++				struct drm_modeset_acquire_ctx *ctx, bool ok, unsigned int lanes)
++{
++	struct msm_dp_link_info *link_info = &dp->panel->link_info;
++	int ret;
++
++	if (!dp->climbing) {
++		if (!ok)
++			return 1;
++		if (!msm_dp_panel_step_up(dp->panel, &dp->climb_lanes, &dp->climb_rate,
++					  !dp->climb_fewer)) {
++			/* nothing left to try with these lanes either: that round failed */
++			if (dp->climb_fewer) {
++				dp->climb_fails++;
++				drm_info(dp->drm_dev, "DP: the next try is in %u s\n",
++					 msm_dp_display_climb_wait(dp->climb_fails));
++			}
++			dp->climb_fewer = false;
++			msm_dp_display_climb_end(dp);
++			return 1;
++		}
++		dp->climb_to_lanes = link_info->num_lanes;
++		dp->climb_to_rate = link_info->rate;
++		dp->climb_request = false;
++		dp->climbing = true;
++		dp->noise_primed = false;
++		dp->link_losses = 0;
++		dp->climb_until = jiffies + dp_climb_quiet_s * HZ;
++		msm_dp_ctrl_set_probe(dp->ctrl, true);
++		ret = drm_atomic_helper_reset_crtc(crtc, ctx);
++		if (ret == -EDEADLK) {		/* taken back, asked again at the next look */
++			msm_dp_panel_step_to(dp->panel, dp->climb_lanes, dp->climb_rate,
++					     "the try has to wait");
++			dp->climbing = false;
++			dp->climb_request = true;
++			msm_dp_ctrl_set_probe(dp->ctrl, false);
++		}
++		return ret;
++	}
++
++	/* it did not train up there (the training stepped down by itself), it broke, or it is
++	 * noisy: down again
++	 */
++	if (!ok || link_info->num_lanes < dp->climb_to_lanes ||
++	    link_info->rate < dp->climb_to_rate ||
++	    msm_dp_display_noisy_lanes(dp, lanes)) {
++		if (link_info->num_lanes > dp->climb_lanes || link_info->rate > dp->climb_rate)
++			msm_dp_panel_step_to(dp->panel, dp->climb_lanes, dp->climb_rate,
++					     "the try above did not hold");
++		msm_dp_display_climb_end(dp);
++		if (!dp->climb_fewer) {
++			/* all lanes did not hold: at the next look the lanes that do, at the top
++			 * rate
++			 */
++			dp->climb_fewer = true;
++			dp->climb_request = true;
++		} else {
++			dp->climb_fewer = false;
++			dp->climb_fails++;
++			drm_info(dp->drm_dev, "DP: the next try is in %u s\n",
++				 msm_dp_display_climb_wait(dp->climb_fails));
++		}
++		ret = drm_atomic_helper_reset_crtc(crtc, ctx);
++		return ret == -EDEADLK ? 0 : ret;	/* the usual look restarts a lost link */
++	}
++
++	if (time_before(jiffies, dp->climb_until))
++		return 0;
++
++	drm_info(dp->drm_dev, "DP: %u lanes at %u held for %u s: the desktop gets its modes back\n",
++		 link_info->num_lanes, link_info->rate, dp_climb_quiet_s);
++	msm_dp_display_climb_end(dp);
++	/* held with fewer lanes: all of them failed in this round, so the wait for the next round
++	 * grows
++	 */
++	if (dp->climb_fewer)
++		dp->climb_fails++;
++	dp->climb_fewer = false;
++	dp->step_replug = true;
++	schedule_work(&dp->link_bad_work);
++	return 0;
++}
++
+ static int msm_dp_display_check_link(struct msm_dp_display_private *dp,
+ 				     struct drm_modeset_acquire_ctx *ctx)
+ {
+@@ -669,9 +943,12 @@ static int msm_dp_display_check_link(struct msm_dp_display_private *dp,
+ 	struct drm_crtc *crtc;
+ 	u8 st[DP_ADJUST_REQUEST_LANE2_3 - DP_SINK_COUNT + 1];
+ 	u8 lanes = dp->link->link_params.num_lanes;
+-	bool ok;
++	bool ok, polled = dp->noise_poll;
++	unsigned int noisy;
+ 	int ret;
+ 
++	dp->noise_poll = false;
++
+ 	/* with the output off there is no link, and AUX has no PHY */
+ 	if (!connector || !connector->state || !dp->sink_ready || !dp->msm_dp_display.power_on)
+ 		return 0;
+@@ -688,10 +965,85 @@ static int msm_dp_display_check_link(struct msm_dp_display_private *dp,
+ 		drm_dp_dpcd_write_byte(dp->aux, DP_DEVICE_SERVICE_IRQ_VECTOR, st[1]);
+ 
+ 	ok = drm_dp_clock_recovery_ok(&st[2], lanes) && drm_dp_channel_eq_ok(&st[2], lanes);
+-	drm_info(dp->drm_dev, "DP: sink IRQ, status %*ph, link %s\n", (int)sizeof(st), st,
+-		 ok ? "ok" : "lost");
+-	if (ok)
++
++	if (dp->climbing || dp->climb_request) {
++		ret = msm_dp_display_climb(dp, crtc, ctx, ok, lanes);
++		if (ret != 1)
++			return ret;
++	}
++
++	if (!ok || !polled)
++		drm_info(dp->drm_dev, "DP: sink IRQ, status %*ph, link %s\n", (int)sizeof(st), st,
++			 ok ? "ok" : "lost");
++	if (ok) {
++		noisy = msm_dp_display_noisy_lanes(dp, lanes);
++		/* a look that came with an IRQ, or the first one after a training, says nothing
++		 * about the picture
++		 */
++		if (!polled || !dp->noise_primed) {
++			dp->noise_primed = polled;
++			return 0;
++		}
++		if (!noisy)
++			return 0;
++
++		/* counted with the losses: either way the link is not good enough where it is */
++		if (time_after(jiffies, dp->link_loss_at + dp_step_window_s * HZ))
++			dp->link_losses = 0;
++		if (!dp->link_losses++)
++			dp->link_loss_at = jiffies;
++		drm_info(dp->drm_dev, "DP: error burst on lanes %#x (%u of %u)\n", noisy,
++			 dp->link_losses, dp_step_losses);
++		if (dp_step_losses && dp->link_losses >= dp_step_losses) {
++			dp->link_losses = 0;
++			if (msm_dp_panel_step_down(dp->panel, noisy, "the link is noisy")) {
++				/*
++				 * The long wait was for what had failed before. This step held
++				 * until now: try again soon, unless it goes down like this
++				 * again and again.
++				 */
++				if (!dp->noise_step_at ||
++				    time_after(jiffies, dp->noise_step_at + 600 * HZ))
++					dp->climb_fails = 0;
++				dp->noise_step_at = jiffies;
++				dp->climb_at = 0;
++				dp->step_replug = true;
++				schedule_work(&dp->link_bad_work);
++			} else if (noisy & BIT(0)) {
++				drm_info(dp->drm_dev, "DP: lane 0 is noisy and nothing lower is left: turn the plug over\n");
++			}
++		}
+ 		return 0;
++	}
++
++	/*
++	 * A link that keeps breaking is not worth another try at the same step: lower it, and let
++	 * the desktop set a mode that fits (link-status BAD + hotplug). A mode that still fits
++	 * comes back with the restart below.
++	 */
++	if (time_after(jiffies, dp->link_loss_at + dp_step_window_s * HZ))
++		dp->link_losses = 0;
++	if (!dp->link_losses++)
++		dp->link_loss_at = jiffies;
++	if (dp_step_losses && dp->link_losses >= dp_step_losses) {
++		unsigned int bad = 0, i;
++
++		/* DPCD 0x202, 0x203: a nibble a lane; clock recovery, equalisation and symbol lock
++		 * are its low three bits
++		 */
++		for (i = 0; i < lanes; i++)
++			if ((st[2 + i / 2] >> (4 * (i % 2)) & 7) != 7)
++				bad |= BIT(i);
++
++		dp->link_losses = 0;
++		if (msm_dp_panel_step_down(dp->panel, bad, "the link kept breaking")) {
++			dp->link_resets = 0;
++			dp->step_replug = true;
++			schedule_work(&dp->link_bad_work);
++		} else if (bad & BIT(0)) {
++			drm_info(dp->drm_dev, "DP: lane 0 does not hold and nothing lower is left: turn the plug over\n");
++		}
++	}
+ 
+ 	if (time_after(jiffies, dp->link_reset_at + DP_LINK_RESETS_AGAIN))
+ 		dp->link_resets = 0;
+@@ -707,6 +1059,38 @@ static int msm_dp_display_check_link(struct msm_dp_display_private *dp,
+ 	return ret;
+ }
+ 
++static void msm_dp_display_noise_work(struct work_struct *work)
++{
++	struct msm_dp_display_private *dp;
++
++	dp = container_of(to_delayed_work(work), struct msm_dp_display_private, noise_work);
++
++	if (dp->sink_ready && dp->msm_dp_display.power_on) {
++		/* plan the next try while the link is stepped down; ask for it when its time has
++		 * come
++		 */
++		if (!dp_climb_s || !msm_dp_panel_stepped()) {
++			dp->climb_at = 0;
++		} else if (!dp->climbing && !dp->climb_at) {
++			/* stepped down right after a try that held: it does not hold for long, so
++			 * that counts as failed
++			 */
++			dp->climb_at = jiffies + msm_dp_display_climb_wait(dp->climb_fails) * HZ;
++		} else if (!dp->climbing && time_after(jiffies, dp->climb_at)) {
++			dp->climb_request = true;
++		}
++		if (dp_noise_burst || dp->climbing || dp->climb_request) {
++			dp->noise_poll = true;
++			schedule_work(&dp->sink_irq_work);
++		}
++	}
++	/* runs from a plug-in to the unplug only: started at probe it outlived a deferred probe's
++	 * memory
++	 */
++	if (dp->plugged)
++		schedule_delayed_work(&dp->noise_work, msecs_to_jiffies(max(dp_noise_ms, 200U)));
++}
++
+ static void msm_dp_display_sink_irq_work(struct work_struct *work)
+ {
+ 	struct msm_dp_display_private *dp =
+@@ -729,9 +1113,11 @@ static void msm_dp_display_sink_irq_work(struct work_struct *work)
+ 
+ static int msm_dp_display_prepare_link(struct msm_dp_display_private *dp)
+ {
++	int tries;
+ 	struct msm_dp *msm_dp_display = &dp->msm_dp_display;
+ 	int rc = 0;
+ 	bool force_link_train = false;
++	u32 lanes_before = dp->panel->link_info.num_lanes, rate_before = dp->panel->link_info.rate;
+ 
+ 	drm_dbg_dp(dp->drm_dev, "sink_count=%d\n", dp->link->sink_count);
+ 
+@@ -753,6 +1139,24 @@ static int msm_dp_display_prepare_link(struct msm_dp_display_private *dp)
+ 	}
+ 
+ 	rc = msm_dp_ctrl_on_link(dp->ctrl, dp->panel);
++	/*
++	 * Some docks (retimers behind USB-C) fail the first training right after the
++	 * PHY comes up and pass a moment later: retry a few times before giving up.
++	 */
++	for (tries = 1; rc && tries < DP_LINK_TRAIN_TRIES; tries++) {
++		drm_dbg_dp(dp->drm_dev, "link training failed (rc=%d), retry %d\n", rc, tries);
++		msleep(DP_LINK_TRAIN_RETRY_MS);
++		rc = msm_dp_ctrl_on_link(dp->ctrl, dp->panel);
++	}
++	if (rc && (dp->panel->link_info.num_lanes != lanes_before ||
++		   dp->panel->link_info.rate != rate_before)) {
++		/* stepped down on the way: nothing failed for good, the desktop only has to choose
++		 * again
++		 */
++		dp->step_replug = true;
++		schedule_work(&dp->link_bad_work);
++		return rc;
++	}
+ 	if (rc) {
+ 		DRM_ERROR("Failed link training (rc=%d)\n", rc);
+ 		/*
+@@ -916,12 +1320,57 @@ enum drm_mode_status msm_dp_display_mode_valid(struct msm_dp *dp,
+ 	if (mode_rate_khz > supported_rate_khz)
+ 		return MODE_BAD;
+ 
++	/* fewer lanes still carry 4K at 30 Hz, and a desktop that takes the largest mode would land
++	 * there
++	 */
++	if (dp_step_min_hz && msm_dp_panel_stepped() && drm_mode_vrefresh(mode) < dp_step_min_hz)
++		return MODE_BAD;
++
+ 	return MODE_OK;
+ }
+ 
++/*
++ * Two lanes at 5.4 Gbit/s carry 8.64 Gbit/s: 3840x2160 fits at 56 Hz only with next to no blanking
++ * and 6 bits a colour. A trial for a connector with a bad pair; the monitor may refuse the timing.
++ */
++static int msm_dp_display_tight_4k(struct msm_dp_display_private *dp,
++				   struct drm_connector *connector)
++{
++	struct msm_dp_link_info *link_info = &dp->panel->link_info;
++	struct drm_display_mode *mode;
++	const u32 htotal = 3888, vtotal = 2200;
++	u32 clock = htotal * vtotal / 1000 * dp_tight_4k;
++
++	if (!dp_tight_4k || !msm_dp_panel_stepped() ||
++	    (u64)clock * 18 > (u64)link_info->num_lanes * link_info->rate * 8)
++		return 0;
++
++	mode = drm_mode_create(connector->dev);
++	if (!mode)
++		return 0;
++
++	mode->clock = clock;
++	mode->hdisplay = 3840;
++	mode->hsync_start = 3848;
++	mode->hsync_end = 3864;
++	mode->htotal = htotal;
++	mode->vdisplay = 2160;
++	mode->vsync_start = 2163;
++	mode->vsync_end = 2168;
++	mode->vtotal = vtotal;
++	mode->flags = DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_NVSYNC;
++	mode->type = DRM_MODE_TYPE_DRIVER;
++	drm_mode_set_name(mode);
++	drm_mode_probed_add(connector, mode);
++
++	return 1;
++}
++
+ int msm_dp_display_get_modes(struct msm_dp *dp)
+ {
+ 	struct msm_dp_display_private *msm_dp_display;
++	struct drm_connector *connector;
++	int count;
+ 
+ 	if (!dp) {
+ 		DRM_ERROR("invalid params\n");
+@@ -929,8 +1378,27 @@ int msm_dp_display_get_modes(struct msm_dp *dp)
+ 	}
+ 
+ 	msm_dp_display = container_of(dp, struct msm_dp_display_private, msm_dp_display);
++	connector = msm_dp_display->panel->connector;
+ 
+-	return drm_edid_connector_add_modes(msm_dp_display->panel->connector);
++	/*
++	 * The EDID is read at plug-in only. A forced probe (sysfs status "off", then "detect")
++	 * makes the core drop it: read it again while the monitor is there, or the desktop is left
++	 * with the fallback modes.
++	 */
++	if (!connector->edid_blob_ptr && msm_dp_display->sink_ready) {
++		const struct drm_edid *drm_edid;
++
++		drm_edid = drm_edid_read_ddc(connector, &msm_dp_display->aux->ddc);
++
++		drm_edid_connector_update(connector, drm_edid);
++		drm_edid_free(drm_edid);
++	}
++
++	count = drm_edid_connector_add_modes(connector);
++	if (count > 0)
++		count += msm_dp_display_tight_4k(msm_dp_display, connector);
++
++	return count;
+ }
+ 
+ bool msm_dp_display_check_video_test(struct msm_dp *dp)
+@@ -1350,6 +1818,7 @@ static int msm_dp_display_probe(struct platform_device *pdev)
+ 	mutex_init(&dp->plugged_lock);
+ 	INIT_WORK(&dp->link_bad_work, msm_dp_display_link_bad_work);
+ 	INIT_WORK(&dp->sink_irq_work, msm_dp_display_sink_irq_work);
++	INIT_DELAYED_WORK(&dp->noise_work, msm_dp_display_noise_work);
+ 
+ 	rc = msm_dp_display_get_io(dp);
+ 	if (rc)
+@@ -1714,6 +2183,14 @@ void msm_dp_bridge_hpd_notify(struct drm_bridge *bridge,
+ 			msm_dp_hpd_plug_handle(dp);
+ 		}
+ 	} else {
++		if (!dp->step_keep) {
++			/* really unplugged: the next plug-in starts at the top */
++			msm_dp_panel_step_reset();
++			msm_dp_display_climb_end(dp);
++			dp->climb_fails = 0;
++			dp->noise_step_at = 0;
++			dp->climb_fewer = false;
++		}
+ 		msm_dp_hpd_unplug_handle(dp);
+ 	}
+ 
+diff --git a/drivers/gpu/drm/msm/dp/dp_panel.c b/drivers/gpu/drm/msm/dp/dp_panel.c
+index e76dad0f6..9cd67dd19 100644
+--- a/drivers/gpu/drm/msm/dp/dp_panel.c
++++ b/drivers/gpu/drm/msm/dp/dp_panel.c
+@@ -13,11 +13,15 @@
+ #include <drm/drm_print.h>
+ 
+ #include <linux/io.h>
++#include <linux/moduleparam.h>
+ #include <linux/types.h>
+ #include <asm/byteorder.h>
+ 
+ #define DP_INTF_CONFIG_DATABUS_WIDEN     BIT(4)
+ 
++/* the step-down ladder's ceiling, set further down */
++static unsigned int dp_step_lanes, dp_step_rate, dp_step_bad;
++
+ struct msm_dp_panel_private {
+ 	struct device *dev;
+ 	struct drm_device *drm_dev;
+@@ -197,6 +201,12 @@ static int msm_dp_panel_read_dpcd(struct msm_dp_panel *msm_dp_panel)
+ 	if (max_lttpr_lanes && max_lttpr_lanes < link_info->num_lanes)
+ 		link_info->num_lanes = max_lttpr_lanes;
+ 
++	/* The step-down ladder's ceiling for this plug-in */
++	if (dp_step_lanes && dp_step_lanes < link_info->num_lanes)
++		link_info->num_lanes = dp_step_lanes;
++	if (dp_step_rate && dp_step_rate < link_info->rate && !link_info->use_rate_set)
++		link_info->rate = dp_step_rate;
++
+ 	drm_dbg_dp(panel->drm_dev, "version: %d.%d\n", major, minor);
+ 	drm_dbg_dp(panel->drm_dev, "link_rate=%d\n", link_info->rate);
+ 	drm_dbg_dp(panel->drm_dev, "link_rate_set=%d\n", link_info->rate_set);
+@@ -211,6 +221,126 @@ static int msm_dp_panel_read_dpcd(struct msm_dp_panel *msm_dp_panel)
+ 	return rc;
+ }
+ 
++/*
++ * BRING-UP: the step-down ladder. A link that keeps failing is lowered one step and stays there
++ * until the monitor is unplugged: first to two lanes, then down the rates, then to one lane. The
++ * modes that no longer fit drop out (msm_dp_display_mode_valid() reads link_info), so the desktop
++ * picks one that does. 0 = no ceiling; both can be written to try a step by hand.
++ */
++static unsigned int dp_step_lanes;
++module_param(dp_step_lanes, uint, 0644);
++MODULE_PARM_DESC(dp_step_lanes, "DP: most lanes to use until the monitor is unplugged (0: all), set by the step-down ladder");
++
++static unsigned int dp_step_bad;
++module_param(dp_step_bad, uint, 0444);
++MODULE_PARM_DESC(dp_step_bad, "DP: the lanes that did not lock at the last step down, one bit each (bit 0 = lane 0: turn the plug over)");
++
++static unsigned int dp_step_rate;
++module_param(dp_step_rate, uint, 0644);
++MODULE_PARM_DESC(dp_step_rate, "DP: highest link rate in 10 kbit/s until the monitor is unplugged (0: all), set by the step-down ladder");
++
++void msm_dp_panel_step_to(struct msm_dp_panel *msm_dp_panel, u32 lanes, u32 rate, const char *why)
++{
++	struct msm_dp_link_info *link_info = &msm_dp_panel->link_info;
++
++	dp_step_lanes = lanes;
++	link_info->num_lanes = lanes;
++	if (!link_info->use_rate_set) {
++		dp_step_rate = rate;
++		link_info->rate = rate;
++	}
++	pr_info("msm_dp: stepping down to %u lanes at %u.%02u Gbit/s (%s), until the monitor is unplugged\n",
++		lanes, link_info->rate / 100000, link_info->rate / 1000 % 100, why);
++}
++
++/*
++ * One step down from where the link is now; false when there is nothing lower. @bad has a bit for
++ * every lane that did not lock (0: not known). Any of the four pairs of a worn port can be the weak
++ * one, and a link uses lanes 0 to n - 1: so take the most lanes that leave the bad ones out. Only a
++ * bad lane 0 cannot be left out; a lower rate is the one thing left to try then.
++ */
++bool msm_dp_panel_step_down(struct msm_dp_panel *msm_dp_panel, unsigned int bad, const char *why)
++{
++	static const u32 rates[] = { 540000, 270000, 162000 };
++	struct msm_dp_link_info *link_info = &msm_dp_panel->link_info;
++	u32 lanes = link_info->num_lanes, rate = link_info->rate, fit = lanes;
++	int i;
++
++	dp_step_bad = bad;
++	if (lanes > 1 && !(bad & BIT(0))) {
++		fit = lanes / 2;
++		while (fit > 1 && (bad & (BIT(fit) - 1)))
++			fit /= 2;
++	}
++
++	if (fit < lanes) {
++		lanes = fit;
++	} else {
++		for (i = 0; i < ARRAY_SIZE(rates) && rates[i] >= rate; i++)
++			;
++		if (i == ARRAY_SIZE(rates) || link_info->use_rate_set)
++			return false;
++		rate = rates[i];
++	}
++
++	msm_dp_panel_step_to(msm_dp_panel, lanes, rate, why);
++	return true;
++}
++
++/*
++ * One step back up, for a try: the rate first, then the lanes (the way down in reverse). The
++ * ceiling goes when the top is reached. Where the link was is handed back, for the way down again.
++ * False at the top.
++ *
++ * all_lanes: straight to the most the monitor offers. Otherwise the lanes that hold now, at the top
++ * rate: what is left when a pair of the connector is bad.
++ */
++bool msm_dp_panel_step_up(struct msm_dp_panel *msm_dp_panel, u32 *lanes_before, u32 *rate_before,
++			  bool all_lanes)
++{
++	struct msm_dp_panel_private *panel = container_of(msm_dp_panel, struct msm_dp_panel_private,
++								   msm_dp_panel);
++	struct msm_dp_link_info *link_info = &msm_dp_panel->link_info;
++	u32 top_lanes = min_t(u32, drm_dp_max_lane_count(msm_dp_panel->dpcd),
++			      panel->link->max_dp_lanes);
++	u32 top_rate = min_t(u32, drm_dp_max_link_rate(msm_dp_panel->dpcd),
++			     panel->link->max_dp_link_rate);
++	u32 lanes = link_info->num_lanes, rate = link_info->rate;
++
++	if (link_info->use_rate_set || (lanes >= top_lanes && rate >= top_rate))
++		return false;
++	*lanes_before = lanes;
++	*rate_before = rate;
++	if (all_lanes)
++		lanes = top_lanes;
++	else if (lanes * 2 < top_lanes)
++		lanes *= 2;		/* one lane is left: two may be fine */
++	else if (rate >= top_rate)
++		return false;
++	rate = top_rate;
++
++	link_info->num_lanes = lanes;
++	link_info->rate = rate;
++	dp_step_lanes = lanes < top_lanes ? lanes : 0;
++	dp_step_rate = rate < top_rate ? rate : 0;
++	dp_step_bad = 0;
++	pr_info("msm_dp: trying %u lanes at %u.%02u Gbit/s again\n", lanes, rate / 100000,
++		rate / 1000 % 100);
++	return true;
++}
++
++bool msm_dp_panel_stepped(void)
++{
++	return dp_step_lanes || dp_step_rate;
++}
++
++void msm_dp_panel_step_reset(void)
++{
++	dp_step_lanes = 0;
++	dp_step_rate = 0;
++	dp_step_bad = 0;
++}
++
+ static u32 msm_dp_panel_get_supported_bpp(struct msm_dp_panel *msm_dp_panel,
+ 		u32 mode_edid_bpp, u32 mode_pclk_khz)
+ {
+diff --git a/drivers/gpu/drm/msm/dp/dp_panel.h b/drivers/gpu/drm/msm/dp/dp_panel.h
+index 4519ac374..b036b2679 100644
+--- a/drivers/gpu/drm/msm/dp/dp_panel.h
++++ b/drivers/gpu/drm/msm/dp/dp_panel.h
+@@ -50,6 +50,12 @@ int msm_dp_panel_deinit(struct msm_dp_panel *msm_dp_panel);
+ int msm_dp_panel_timing_cfg(struct msm_dp_panel *msm_dp_panel, bool wide_bus_en);
+ int msm_dp_panel_read_link_caps(struct msm_dp_panel *msm_dp_panel,
+ 				struct drm_connector *connector);
++void msm_dp_panel_step_to(struct msm_dp_panel *msm_dp_panel, u32 lanes, u32 rate, const char *why);
++bool msm_dp_panel_step_down(struct msm_dp_panel *msm_dp_panel, unsigned int bad, const char *why);
++void msm_dp_panel_step_reset(void);
++bool msm_dp_panel_stepped(void);
++bool msm_dp_panel_step_up(struct msm_dp_panel *msm_dp_panel, u32 *lanes_before, u32 *rate_before,
++			  bool all_lanes);
+ u32 msm_dp_panel_get_mode_bpp(struct msm_dp_panel *msm_dp_panel, u32 mode_max_bpp,
+ 			u32 mode_pclk_khz);
+ void msm_dp_panel_handle_sink_request(struct msm_dp_panel *msm_dp_panel,

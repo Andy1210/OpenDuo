@@ -45,6 +45,8 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   identity key.
 
 ### Fixed
+- A monitor on a USB-C port with a bad contact keeps its picture: the link
+  steps down to what works and climbs back by itself.
 - Turning a monitor's USB-C plug over quickly should no longer freeze the
   display.
 - Settings > Bluetooth and Settings > Pen say in plain words why a pairing or a

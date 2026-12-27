@@ -1,0 +1,91 @@
+From f4c945be816d22c1aa486927aa4a9247c1b59130 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:22:33 -0500
+Subject: [PATCH 224/228] drm/msm/dp: train at the lowest link rate that
+ carries the mode
+
+msm always trained at the sink's top link rate. On the Surface Duo 2 a
+four-lane USB-C monitor was marginal at HBR2: channel EQ failed at the
+strongest swing. 2560x1440 at 60 Hz and 30 bpp needs 7.2 Gbit/s; four
+lanes of HBR carry 8.64.
+
+Pick the lowest standard rate that carries the mode on the current lane
+count (the formula of the mode check), and fit again after the lanes were
+lowered.
+
+Assisted-by: Claude:claude-fable-5-2
+---
+ drivers/gpu/drm/msm/dp/dp_ctrl.c | 37 ++++++++++++++++++++++++++++++--
+ 1 file changed, 35 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_ctrl.c b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+index dfa52f2e7..c7a706c2d 100644
+--- a/drivers/gpu/drm/msm/dp/dp_ctrl.c
++++ b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+@@ -2341,6 +2341,33 @@ static bool msm_dp_ctrl_channel_eq_ok(struct msm_dp_ctrl_private *ctrl)
+ 	return drm_dp_channel_eq_ok(link_status, num_lanes);
+ }
+ 
++/*
++ * Train at the lowest standard link rate that carries the mode on the current lane count, not
++ * always at the sink's top rate: a slower link has far more signal margin. Same formula as the
++ * mode check in dp_panel.c: pixel clock x bpp <= rate x lanes x 8.
++ */
++static void msm_dp_ctrl_fit_rate(struct msm_dp_ctrl_private *ctrl,
++				 struct msm_dp_panel *panel, unsigned long pixel_rate)
++{
++	static const u32 rates[] = { 162000, 270000, 540000, 810000 };
++	struct msm_dp_link_info *lp = &ctrl->link->link_params;
++	u64 need = (u64)pixel_rate * panel->msm_dp_mode.bpp;
++	int i;
++
++	if (lp->use_rate_set || !need)
++		return;
++
++	for (i = 0; i < ARRAY_SIZE(rates) && rates[i] < lp->rate; i++) {
++		if (need > (u64)rates[i] * lp->num_lanes * 8)
++			continue;
++		drm_dbg_dp(ctrl->drm_dev,
++			   "link rate %u (not %u): carries %lu kHz x %u bpp on %u lanes\n",
++			   rates[i], lp->rate, pixel_rate, panel->msm_dp_mode.bpp, lp->num_lanes);
++		lp->rate = rates[i];
++		return;
++	}
++}
++
+ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 			struct msm_dp_panel *panel)
+ {
+@@ -2374,6 +2401,7 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 			panel->link_info.num_lanes;
+ 		if (panel->msm_dp_mode.out_fmt_is_yuv_420)
+ 			pixel_rate >>= 1;
++		msm_dp_ctrl_fit_rate(ctrl, panel, pixel_rate);
+ 	}
+ 
+ 	drm_dbg_dp(ctrl->drm_dev, "rate=%d, num_lanes=%d, pixel_rate=%lu\n",
+@@ -2406,6 +2434,8 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 					 * reduce lane number
+ 					 */
+ 					rc = msm_dp_ctrl_link_lane_down_shift(ctrl, panel);
++					if (!rc)
++						msm_dp_ctrl_fit_rate(ctrl, panel, pixel_rate);
+ 					if (rc < 0) { /* lane == 1 already */
+ 						/* end with failure */
+ 						break;
+@@ -2423,10 +2453,13 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 			drm_dp_dpcd_read_link_status(ctrl->aux, link_status);
+ 
+ 			if (!drm_dp_clock_recovery_ok(link_status,
+-					ctrl->link->link_params.num_lanes))
++					ctrl->link->link_params.num_lanes)) {
+ 				rc = msm_dp_ctrl_link_rate_down_shift(ctrl);
+-			else
++			} else {
+ 				rc = msm_dp_ctrl_link_lane_down_shift(ctrl, panel);
++				if (!rc)
++					msm_dp_ctrl_fit_rate(ctrl, panel, pixel_rate);
++			}
+ 
+ 			if (rc < 0) {
+ 				/* end with failure */

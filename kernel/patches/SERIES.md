@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 222 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 228 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -522,6 +522,12 @@ What is left, and why:
 | 0220 | 1 | phy: qcom-qmp-combo | Check the DP PLL lock and retry the power-on | first | the PLL sometimes does not lock at the first power-on after a plug-in; it was not checked and the link then never trained |
 | 0221 | 1 | drm/msm/dp | Report a failed link training as link-status BAD | first | user space kept a mode on a link that had not trained and the output stayed black; without holding connection_mutex, which the property helper takes itself |
 | 0222 | 1 | phy: qcom-qmp-combo | Survive a failed re-init when the plug is turned over | first | the results were ignored, the pipe clock was disabled twice after a USB start-up time-out and a failed forced init dropped a reference it never took: the display froze |
+| 0223 | 1 | drm/msm/dp | Use TPS3 for channel EQ below HBR3 | first | TPS4 is the pattern of HBR3; with it at HBR2 an LG monitor never finished EQ. And 2 ms after each change of the drive settings |
+| 0224 | 1 | drm/msm/dp | Train at the lowest link rate that carries the mode | first | more margin on a weak link than the top rate every time |
+| 0225 | 1 | drm/msm/dp | Do not probe AUX after the USB-C side reported an unplug | first | a detect after the unplug started the PHY with its USB half down ("gcc_usb3_prim_phy_aux_clk status stuck at 'off'") |
+| 0226 | 1 | drm/msm/dp | Answer a USB-C monitor's IRQ_HPD | first | it was handled as a new plug-in; now the sink's status is read and a lost link restarted |
+| 0227 | 1 | drm/msm | Dither DisplayPort when the link carries fewer bits | first | 6-bit links showed bands: only DSI was dithered |
+| 0228 | 2 | drm/msm/dp | Step a failing link down, and climb back | no | for a USB-C port with a bad contact: fewer lanes or a lower rate after failed trainings, lost links or symbol errors, and back up later; 3840x2160 at 56 Hz on two lanes with `dp_tight_4k=56` (default off); thresholds are module parameters |
 
 The first version of `0208`-`0211`, without `0212` and `0213`, on a Surface
 Duo 2 (2026-12-25, `7.3.4-duo2-g9f25e1342`, booted
