@@ -1,0 +1,309 @@
+#!/usr/bin/env bash
+# Hardware video DECODING on the phone (iris) under everything that players do
+# to it, for a kernel with patches 0216-0251.
+#
+#   scripts/duo2-decoder-test all      boot the test kernel once, the steps
+#                                      below, then those of "duo2-encoder-test
+#                                      short", the kernel's messages to out/, back
+#                                      also after a failure. Reboots twice. About
+#                                      30 minutes; every step has a limit
+#   scripts/duo2-decoder-test decoder  the same without the encoder's steps,
+#                                      about 20 minutes
+#   scripts/duo2-decoder-test clips|copy   only make the streams (needs ffmpeg and
+#                                      docker here), or put them on the phone too
+#   scripts/duo2-decoder-test try|back as for duo2-encoder-test
+#   scripts/duo2-decoder-test run all|STEP...   in the order that is given:
+#       decoder    duo2-video-test check: right pictures, real time
+#       gstseek    40 random seeks each in H.264, HEVC and VP9 (GStreamer)
+#       mpvseek    25 seeks each in H.264, HEVC (mpv)
+#       resize     streams that change their size 3 times: GStreamer; and
+#                  FFmpeg, which hangs there by a fault of its own (mpv with it)
+#       cases      decoder-stress: another codec, larger pictures, small
+#                  buffers, 50 seeks, close at any moment, START in the moment
+#                  a drain ends, on real streams
+#       streams    decoder-stress: open groups, intra refresh, CRA, intra-only
+#                  start, new sizes without a key picture, parameter sets apart,
+#                  gaps, loops, drains; each picture against a software decoder's.
+#                  Lost or wrong ones that a client may expect fail, as a hang
+#       cut        an MPEG-TS that begins in the middle of a group: FFmpeg and
+#                  GStreamer; what FFmpeg shows against its software decoder
+#       valid      decoder-stress: random files, sizes and seeks, 60 s
+#       uhd        2160p30 in H.264 and HEVC
+#       players    4 players at once, one is killed
+#       uhdseek    seeks in H.264 2160p30 and HEVC 1080p30 at the same time
+#       opens      200 times open, play, close
+#       dsuspend   suspend while a video plays
+#       careless   NOT in "all": decoder-stress, calls in any order for 60 s. It
+#                  can crash the video firmware, the phone recovers from that
+#                  without a reset as far as it is known: ask the owner first
+#
+# The limits are enforced on the phone (lib/video-steps.sh): a step starts with
+# the battery under 36.0 C and stops at 40.0 C, at 75 C on a CPU, at a call, at
+# a kernel error. Nothing here adds load of its own.
+set -euo pipefail
+. "$(dirname "$0")/lib/remote.sh"
+DECODER="decoder gstseek mpvseek resize cases streams cut valid uhd players uhdseek opens dsuspend"
+ALL="$DECODER careless"
+ENCODER="small h1080 hevc uhd crop gst two kill midsleep reload vp9seek opens"
+STREAMS=$R/out/video-test/streams
+
+step_part() { cat <<'EOF'
+gstseek | uhdseek)
+    cat > seek.py <<'PY'
+import random, sys
+import gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+Gst.init(None)
+random.seed(1)
+seeks = int(sys.argv[3])
+p = Gst.parse_launch(f"filesrc location={sys.argv[1]} ! {sys.argv[2]} ! fakesink name=s sync=false")
+p.set_state(Gst.State.PAUSED)
+for n in range(seeks + 1):
+    r = p.get_state(20 * Gst.SECOND)[0]
+    e = p.get_bus().pop_filtered(Gst.MessageType.ERROR)
+    if e or r != Gst.StateChangeReturn.SUCCESS:
+        print(f"seek {n}: {e.parse_error()[0].message if e else r}")
+        sys.exit(1)
+    if n < seeks:
+        p.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
+                      random.randrange(9500) * Gst.MSECOND)
+p.set_state(Gst.State.NULL)
+print(f"{sys.argv[2]}: {seeks} seeks")
+PY
+    if [ "$STEP" = uhdseek ]; then
+        timeout -k 5 200 python3 seek.py $CLIPS/h264-2160p30.mp4 "qtdemux ! h264parse ! v4l2h264dec" 20 & a=$!
+        timeout -k 5 200 python3 seek.py $CLIPS/hevc-1080p30.mp4 "qtdemux ! h265parse ! v4l2h265dec" 60 & b=$!
+        watch $a $b || end "FAILED: seeks in two players"
+    else
+        for c in "h264-1080p30.mp4 qtdemux ! h264parse ! v4l2h264dec" "hevc-1080p30.mp4 qtdemux ! h265parse ! v4l2h265dec" \
+                 "vp9-1080p30.webm matroskademux ! v4l2vp9dec"; do
+            timeout -k 5 100 python3 seek.py "$CLIPS/${c%% *}" "${c#* }" 40 & watch $! || end "FAILED: seeks in ${c%% *}"
+            sleep 5
+        done
+    fi ;;
+mpvseek)
+    cat > seek.lua <<'LUA'
+local n = 0
+mp.add_periodic_timer(0.7, function()
+    n = n + 1
+    if n > 25 then
+        print("SEEKS DONE " .. tostring(mp.get_property("hwdec-current")))
+        mp.command("quit")
+        return
+    end
+    mp.commandv("seek", (n * 37) % 90, "absolute-percent", "exact")
+end)
+LUA
+    for f in h264-1080p30 hevc-1080p30; do
+        timeout -k 5 60 mpv --no-config --vo=null --ao=null --keep-open=yes --hwdec=v4l2m2m-copy --script=./seek.lua \
+            $CLIPS/$f.mp4 < /dev/null > mpv.log 2>&1 &
+        watch $! || { tail -5 mpv.log; end "FAILED: mpv $f"; }
+        grep -o 'SEEKS DONE.*' mpv.log | grep v4l2m2m || end "FAILED: $f did not stay on the hardware"
+        sleep 5
+    done ;;
+resize) # 4 parts of 60 pictures: 1280x720, 640x360, 1920x1080, 1280x720
+    cat > count.py <<'PY'
+import sys
+import gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+Gst.init(None)
+p = Gst.parse_launch(f"filesrc location={sys.argv[1]} ! {sys.argv[2]} ! fakesink name=s sync=false signal-handoffs=true")
+seen, sizes = [0], []
+def handoff(_sink, _buffer, pad):
+    s = pad.get_current_caps().get_structure(0)
+    size = (s.get_value("width"), s.get_value("height"))
+    if not sizes or sizes[-1] != size:
+        sizes.append(size)
+    seen[0] += 1
+p.get_by_name("s").connect("handoff", handoff)
+p.set_state(Gst.State.PLAYING)
+m = p.get_bus().timed_pop_filtered(60 * Gst.SECOND, Gst.MessageType.ERROR | Gst.MessageType.EOS)
+why = "timeout" if not m else m.parse_error()[0].message if m.type == Gst.MessageType.ERROR else "end"
+p.set_state(Gst.State.NULL)
+print(f"GStreamer {sys.argv[1].split('/')[-1]}: {seen[0]} pictures, sizes {sizes}, {why}")
+sys.exit(0 if seen[0] == 240 and len(sizes) == 4 and why == "end" else 1)
+PY
+    for c in "resize.h264 h264parse ! v4l2h264dec" "resize.hevc h265parse ! v4l2h265dec" "resize.webm matroskademux ! v4l2vp9dec"; do
+        timeout -k 5 70 python3 count.py "$CLIPS/streams/${c%% *}" "${c#* }" & watch $! || end "FAILED: GStreamer, ${c%% *}"
+    done
+    # FFmpeg waits for ever at the first change of size, with any driver, for the pictures
+    # that its caller holds (docs/hardware/video.md): noted, not a failure of this step.
+    # It has to be that wait, and the driver has to be fine after the kill
+    for c in h264 hevc; do
+        timeout -k 5 15 ffmpeg -y -nostdin -v debug -c:v ${c}_v4l2m2m -i $CLIPS/streams/resize.$c -f null -progress ff.txt - \
+            < /dev/null > ff.log 2>&1 & watch $! || grep -q 'waiting for user to release' ff.log ||
+            { tail -5 ff.log; end "FAILED: FFmpeg, $c"; }
+        say "FFmpeg $c: $(grep ^frame= ff.txt | tail -1 | tr -dc 0-9) of 240 pictures (it hangs: known)"
+        sleep 5
+    done ;;
+streams)
+    timeout -k 5 400 ./decoder-stress -c $CLIPS/streams/odd streams 1 0 calls.log & watch $! ||
+        { tail -n 15 calls.log; end "FAILED: decoder-stress streams"; }
+    rm calls.log ;;
+cut)
+    timeout -k 5 60 ffmpeg -y -nostdin -v fatal -c:v h264 -i $CLIPS/streams/odd/cut.ts -pix_fmt nv12 -fps_mode passthrough \
+        -f framemd5 sw.txt < /dev/null & watch $! || end "FAILED: FFmpeg, software"
+    timeout -k 5 60 ffmpeg -y -nostdin -v fatal -c:v h264_v4l2m2m -i $CLIPS/streams/odd/cut.ts -pix_fmt nv12 -fps_mode passthrough \
+        -f framemd5 hw.txt < /dev/null & watch $! || end "FAILED: FFmpeg, hardware"
+    for f in sw hw; do grep -v '^#' $f.txt | sed 's/.*, *//' | sort -u > $f.md5; done
+    say "FFmpeg: $(grep -c . hw.md5) pictures, $(comm -12 sw.md5 hw.md5 | grep -c .) of the software's $(grep -c . sw.md5) among them"
+    timeout -k 5 60 gst-launch-1.0 -q filesrc location=$CLIPS/streams/odd/cut.ts ! tsdemux ! h264parse ! v4l2h264dec ! \
+        fakesink sync=false & watch $! || end "FAILED: GStreamer" ;;
+cases | valid | careless)
+    timeout -k 5 400 ./decoder-stress -c $CLIPS/streams/sizes "$STEP" 1 60 calls.log & watch $! ||
+        { tail -n 15 calls.log; end "FAILED: decoder-stress $STEP"; }
+    rm calls.log ;;
+opens)
+    timeout -k 5 280 ./decoder-stress -c $CLIPS/streams/sizes opens 1 0 calls.log & watch $! ||
+        { tail -n 15 calls.log; end "FAILED: decoder-stress opens"; }
+    rm calls.log ;;
+uhd)
+    for f in h264-2160p30 hevc-2160p30; do
+        timeout -k 5 60 mpv --no-config --vo=null --ao=null --hwdec=v4l2m2m-copy \
+            --term-status-msg='STAT ${hwdec-current} dropped ${frame-drop-count}' $CLIPS/$f.mp4 < /dev/null > mpv.log 2>&1 &
+        watch $! || end "FAILED: mpv $f"
+        say "$f: $(tr '\r' '\n' < mpv.log | grep STAT | tail -1)"
+        tr '\r' '\n' < mpv.log | grep -q 'STAT v4l2m2m-copy' || end "FAILED: $f was not on the hardware"
+        sleep 8
+    done ;;
+players)
+    P=()
+    for f in h264-1080p30.mp4 hevc-1080p30.mp4 h264-1080p30.mp4 hevc-1080p30.mp4; do
+        i=${#P[@]}
+        timeout -k 5 90 ffmpeg -y -nostdin -v error -re -c:v ${f%%-*}_v4l2m2m -i $CLIPS/$f -f null -progress p$i.txt - < /dev/null &
+        P+=($!)
+    done
+    sleep 4
+    # The player, not the "timeout" around it
+    pkill -9 -P "${P[1]}" || end "FAILED: no player to kill"
+    wait "${P[1]}" 2>/dev/null
+    watch "${P[0]}" "${P[2]}" "${P[3]}" || end "FAILED: a player ended with an error"
+    for i in 0 2 3; do
+        n=$(grep ^frame= p$i.txt | tail -1 | tr -dc 0-9)
+        [ "$n" = 300 ] || end "FAILED: player $i: $n of 300 pictures"
+    done
+    say "one of 4 players killed, the others had all 300 pictures" ;;
+dsuspend)
+    # One file of 30 s: with -stream_loop the V4L2 decoder of FFmpeg stops after the first round
+    ffmpeg -y -nostdin -v error -stream_loop 2 -i $CLIPS/h264-1080p30.mp4 -c copy long.mp4 < /dev/null ||
+        end "FAILED: no clip of 30 s"
+    timeout -k 5 150 ffmpeg -y -nostdin -v error -re -c:v h264_v4l2m2m -i long.mp4 -f null \
+        -progress p.txt - < /dev/null & p=$!
+    sleep 5
+    nap || say "note: no suspend while it played (a busy core may refuse it)"
+    watch $p || end "FAILED: the player did not survive the suspend"
+    n=$(grep ^frame= p.txt | tail -1 | tr -dc 0-9)
+    say "$n of 900 pictures"
+    rm long.mp4
+    [ "$n" = 900 ] || end "FAILED: pictures lost over the suspend"
+    ;;
+EOF
+}
+
+limit() { # seconds
+    case $1 in decoder | cases | streams) echo 450 ;; gstseek | resize | opens) echo 330 ;; *) echo 240 ;; esac
+}
+
+# shellcheck source=lib/video-steps.sh
+. "$R/scripts/lib/video-steps.sh"
+
+# Small streams in all codecs and sizes; those of "resize" are four in one
+make_streams() {
+    local c s d f
+    mkdir -p "$STREAMS/sizes"
+    d=$(mktemp -d)
+    enc() { # OUT SIZE CODEC FRAMES
+        local aud
+        [ ! -s "$1" ] || return 0
+        case $3 in
+        h264) aud=(-c:v libx264 -preset veryfast -x264-params "keyint=15:aud=1:log-level=error") ;;
+        hevc) aud=(-c:v libx265 -preset veryfast -x265-params "keyint=15:aud=1:repeat-headers=1:pools=4:log-level=error") ;;
+        vp9) aud=(-c:v libvpx-vp9 -deadline realtime -cpu-used 8 -g 15 -auto-alt-ref 0 -lag-in-frames 0) ;;
+        esac
+        nice -n 10 ffmpeg -nostdin -v error -y -f lavfi -i "testsrc2=size=$2:rate=30,format=yuv420p" \
+            -frames:v "$4" -threads 4 "${aud[@]}" "$1"
+    }
+    for c in "h264 h264" "hevc hevc" "vp9 ivf"; do
+        for s in 320x240 640x360 854x480 720x1280 1920x1080; do
+            enc "$STREAMS/sizes/${c% *}-$s.${c#* }" $s "${c% *}" 60
+        done
+        : > "$d/list"
+        for s in 1280x720 640x360 1920x1080; do
+            f=$d/${c% *}-$s.$([ "${c% *}" = vp9 ] && echo webm || echo "${c#* }")
+            enc "$f" $s "${c% *}" 60
+            echo "file '$f'" >> "$d/list"
+        done
+        s=$(head -1 "$d/list")
+        echo "$s" >> "$d/list"
+        if [ "${c% *}" = vp9 ]; then
+            ffmpeg -nostdin -v error -y -f concat -safe 0 -i "$d/list" -c copy "$STREAMS/resize.webm"
+        else
+            sed "s/^file '\(.*\)'$/\1/" "$d/list" | xargs cat > "$STREAMS/resize.${c% *}"
+        fi
+    done
+    # Rare structures, and what a software decoder makes of them
+    [ -s "$STREAMS/odd/resize-640x360.ivf.ref" ] || {
+        docker image inspect duo2-vpx:trixie > /dev/null 2>&1 ||
+            printf 'FROM debian:trixie\nRUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libvpx-dev\n' |
+            docker build -q -t duo2-vpx:trixie -
+        docker run --rm -u "$(id -u):$(id -g)" -v "$HERE/lib":/s:ro -v "$d":/o duo2-vpx:trixie \
+            gcc -O2 -o /o/vp9-resize /s/vp9-resize.c -lvpx
+        nice -n 10 python3 "$HERE/lib/make-streams.py" "$STREAMS/odd" \
+            docker run --rm -i -v "$d":/o:ro duo2-vpx:trixie /o/vp9-resize
+    }
+    rm -r "${d:?}"
+}
+copy_streams() {
+    local stage
+    make_streams
+    duo2_ssh 'cd /var/tmp/duo2-video && ls h264-1080p30.mp4 hevc-2160p30.mp4' > /dev/null 2>&1 ||
+        "$HERE/duo2-video-test" clips
+    stage=$(duo2_stage video-streams)
+    : "${stage:?}"
+    duo2_scp -r "$STREAMS" "$DUO2_HOST:$stage"
+    duo2_ssh "sudo rm -rf /var/tmp/duo2-video/streams && sudo cp -r $stage /var/tmp/duo2-video/streams \
+        && sudo chmod -R a+rX /var/tmp/duo2-video/streams && rm -r $stage"
+}
+
+usage() { sed -n '2,/^set /{/^set /!p}' "$0"; }
+
+case ${1:-} in
+all | decoder)
+    copy_streams
+    if [ "$1" = decoder ]; then
+        # shellcheck disable=SC2086
+        run_all decoder $DECODER
+    fi
+    # shellcheck disable=SC2086
+    run_all decoder $DECODER encoder ;;
+copy)
+    copy_streams ;;
+clips)
+    make_streams
+    ls -l "$STREAMS" "$STREAMS/sizes" "$STREAMS/odd" ;;
+try)
+    "$HERE/duo2-try" ;;
+run)
+    shift
+    [ $# -gt 0 ] || { usage; exit 2; }
+    # shellcheck disable=SC2086
+    [ "$*" != all ] || set -- $DECODER encoder
+    then=
+    # "encoder" as the last one: the other script's steps, on the same boot
+    if [ "${!#}" = encoder ]; then
+        then=1
+        set -- "${@:1:$#-1}"
+    fi
+    [ $# = 0 ] || (run_steps "$@")
+    if [ -n "$then" ]; then
+        # shellcheck disable=SC2086
+        "$HERE/duo2-encoder-test" run $ENCODER
+    fi ;;
+back)
+    boot_back ;;
+*)
+    usage
+    exit 2 ;;
+esac
