@@ -15,6 +15,7 @@ BATTMGR_USB_PROPERTY_SET. With 500 mA requested the Duo 2 draws 0.5 A and
 the battery charges at about +0.37 A in the same state.
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/power/supply/qcom_battmgr.c | 36 +++++++++++++++++++++++++++++
  1 file changed, 36 insertions(+)
