@@ -22,6 +22,7 @@ before. A panel that is enabled without a frame shows the random data
 its memory holds after the reset.
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c   | 32 ++++++++
  drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h   |  2 +
