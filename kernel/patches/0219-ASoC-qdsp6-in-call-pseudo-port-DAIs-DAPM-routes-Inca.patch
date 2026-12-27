@@ -10,6 +10,7 @@ Give the three in-call pseudo-ports their DAIs (S16, mono or stereo, 8,
 caller) and VOC_REC_UL (the microphone).
 
 Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  sound/soc/qcom/qdsp6/q6afe-dai.c         | 13 ++++++++
  sound/soc/qcom/qdsp6/q6dsp-lpass-ports.c | 40 ++++++++++++++++++++++++

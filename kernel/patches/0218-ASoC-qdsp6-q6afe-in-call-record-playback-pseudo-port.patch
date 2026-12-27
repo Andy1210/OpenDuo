@@ -10,6 +10,7 @@ the uplink. They take a pseudo-port configuration (rate, channels, timer
 driven) instead of an interface's.
 
 Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  sound/soc/qcom/common.h      |  2 +-
  sound/soc/qcom/qdsp6/q6afe.c | 43 ++++++++++++++++++++++++++++++++++++

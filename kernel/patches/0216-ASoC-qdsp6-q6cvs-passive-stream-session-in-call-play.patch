@@ -10,6 +10,7 @@ that start and stop playback into the call (VSS_IPLAYBACK) and recording
 of it (VSS_IRECORD, the caller, the microphone or both).
 
 Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  sound/soc/qcom/qdsp6/q6cvs.c   | 106 +++++++++++++++++++++++++++++++++
  sound/soc/qcom/qdsp6/q6cvs.h   |   4 ++

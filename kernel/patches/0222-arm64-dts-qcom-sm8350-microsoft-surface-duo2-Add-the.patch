@@ -10,6 +10,7 @@ call's downlink and uplink), routed through q6routing, so a call
 screener can play a greeting to the caller and record the call.
 
 Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  .../qcom/sm8350-microsoft-surface-duo2.dts    | 36 +++++++++++++++++++
  1 file changed, 36 insertions(+)
