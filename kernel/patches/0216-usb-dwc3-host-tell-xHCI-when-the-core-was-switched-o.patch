@@ -27,6 +27,7 @@ xhci_resume() resets the controller and starts from scratch. With this
 the hub is back after a reset-resume on 13 of 13 suspends.
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/usb/dwc3/core.c |  1 +
  drivers/usb/dwc3/core.h |  3 +++
