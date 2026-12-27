@@ -1,0 +1,85 @@
+From 8ca35515902cd18f92566fb66621e62e32fb9ebb Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 17:54:26 -0500
+Subject: [PATCH 260/264] ASoC: qdsp6: q6afe: set the DisplayPort stream and
+ controller index
+
+The ADSP wants AFE_PARAM_ID_HDMI_DP_MST_VID_IDX_CFG and
+AFE_PARAM_ID_HDMI_DPTX_IDX_CFG before the HDMI-over-DP port is started, as
+the vendor driver's afe_set_display_stream() sends them. Also take
+ADSP_EALREADY on a port start as started: a start whose reply came after
+our timeout has started the port.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ sound/soc/qcom/qdsp6/q6afe.c | 35 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+diff --git a/sound/soc/qcom/qdsp6/q6afe.c b/sound/soc/qcom/qdsp6/q6afe.c
+index d6de3011c..4d1a4c955 100644
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -31,6 +31,11 @@
+ #define AFE_SVC_CMD_SET_PARAM		0x000100f3
+ #define AFE_PORT_CMDRSP_GET_PARAM_V2	0x00010106
+ #define AFE_PARAM_ID_HDMI_CONFIG	0x00010210
++/* DisplayPort: which stream (MST) and which DP controller feeds the port (as Qualcomm's downstream
++ * q6afe.c)
++ */
++#define AFE_PARAM_ID_HDMI_DP_MST_VID_IDX_CFG	0x000102b5
++#define AFE_PARAM_ID_HDMI_DPTX_IDX_CFG		0x000102b6
+ #define AFE_MODULE_AUDIO_DEV_INTERFACE	0x0001020C
+ #define AFE_MODULE_TDM			0x0001028A
+ 
+@@ -401,6 +406,11 @@ struct q6afe {
+ 	spinlock_t port_list_lock;
+ };
+ 
++struct afe_display_idx {
++	u32 minor_version;
++	u32 idx;
++} __packed;
++
+ struct afe_port_cmd_device_start {
+ 	u16 port_id;
+ 	u16 reserved;
+@@ -1109,6 +1119,13 @@ static int afe_apr_send_pkt(struct q6afe *afe, struct apr_pkt *pkt,
+ 				 msecs_to_jiffies(TIMEOUT_MS));
+ 	if (!ret) {
+ 		ret = -ETIMEDOUT;
++	} else if (result->status == 0x9 && rsp_opcode == AFE_PORT_CMD_DEVICE_START) {
++		/*
++		 * ADSP_EALREADY on a start: the port runs (a start whose reply came after our
++		 * timeout, seen on the SM8350 DisplayPort port). That is what was asked for.
++		 */
++		dev_info(afe->dev, "AFE port already started\n");
++		ret = 0;
+ 	} else if (result->status > 0) {
+ 		dev_err(afe->dev, "DSP returned error[%x]\n",
+ 			result->status);
+@@ -1733,6 +1750,24 @@ int q6afe_port_start(struct q6afe_port *port)
+ 		return ret;
+ 	}
+ 
++	/*
++	 * The ADSP's DisplayPort port needs the stream and controller index before it starts
++	 * (downstream afe_set_display_stream()); without them its start fails ("already" /
++	 * timeouts) on SM8350.
++	 */
++	if (port_id == AFE_PORT_ID_HDMI_OVER_DP_RX) {
++		struct afe_display_idx idx = { .minor_version = 1, .idx = 0 };
++
++		ret = q6afe_port_set_param_v2(port, &idx, AFE_PARAM_ID_HDMI_DP_MST_VID_IDX_CFG,
++					      AFE_MODULE_AUDIO_DEV_INTERFACE, sizeof(idx));
++		if (!ret)
++			ret = q6afe_port_set_param_v2(port, &idx, AFE_PARAM_ID_HDMI_DPTX_IDX_CFG,
++						      AFE_MODULE_AUDIO_DEV_INTERFACE, sizeof(idx));
++		if (ret)
++			dev_warn(afe->dev, "AFE port %x: DP stream/controller index not set: %d\n",
++				 port_id, ret);
++	}
++
+ 	if (port->scfg) {
+ 		ret  = q6afe_port_set_param_v2(port, port->scfg,
+ 					AFE_PARAM_ID_PORT_SLOT_MAPPING_CONFIG,

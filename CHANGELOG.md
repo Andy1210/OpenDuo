@@ -11,6 +11,11 @@ and git short hash, for example `20261116.71fc19a`.
 Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 
 ### Added
+- The kernel side of sound to a monitor over USB-C. The sound profile (UCM)
+  that offers the monitor as an output is not included yet.
+- An external monitor on the USB-C port works (DisplayPort alternate mode, up
+  to 3840x2160 at 60 Hz) with the `sm8350-microsoft-surface-duo2-dp.dtb`
+  bring-up tree. The standard tree does not switch it on yet.
 - Settings > Battery: "Limit charging to 90 %" (the firmware's charge hold) and
   "Charge the connected device" (USB-C reverse charging, shown while a USB PD
   partner is connected; it ends when the cable is pulled).

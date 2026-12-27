@@ -1,0 +1,127 @@
+From f4293debea5fa84869fbaa12fcbaf7ff21312bdf Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 21:26:33 -0500
+Subject: [PATCH 255/264] drm/msm/dpu: rm: Prefer mixers without DSPP when none
+ are needed
+
+With two DSC panels holding LM_0..LM_3 (all with DSPPs) and an external DP
+display needing a 2-LM topology, the first-fit search can give DP the
+DSPP-capable pair; a panel that then needs DSPPs only finds LM_4/LM_5,
+fails with -ENAVAIL ('LM_4, invalid DSPP_-1') and its pipeline stalls
+(garbage on the panel). Try mixers without a DSPP first when the topology
+needs none.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c | 84 +++++++++++++++-----------
+ 1 file changed, 49 insertions(+), 35 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
+index 7e77d88f8..ddacab041 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
+@@ -359,54 +359,68 @@ static int _dpu_rm_reserve_lms(struct dpu_rm *rm,
+ 	int lm_idx[MAX_BLOCKS];
+ 	int pp_idx[MAX_BLOCKS];
+ 	int dspp_idx[MAX_BLOCKS] = {0};
+-	int i, lm_count = 0;
++	int i, pass, lm_count = 0;
+ 
+ 	if (!topology->num_lm) {
+ 		DPU_ERROR("zero LMs in topology\n");
+ 		return -EINVAL;
+ 	}
+ 
+-	/* Find a primary mixer */
+-	for (i = 0; i < ARRAY_SIZE(rm->mixer_blks) &&
+-			lm_count < topology->num_lm; i++) {
+-		if (!rm->mixer_blks[i])
+-			continue;
+-
+-		/*
+-		 * Reset lm_count to an even index. This will drop the previous
+-		 * primary mixer if failed to find its peer.
+-		 */
+-		lm_count &= ~1;
+-		lm_idx[lm_count] = i;
+-
+-		if (!_dpu_rm_check_lm_and_get_connected_blks(rm, global_state,
+-				crtc_id, i, &pp_idx[lm_count],
+-				&dspp_idx[lm_count], topology)) {
+-			continue;
+-		}
+-
+-		++lm_count;
+-
+-		/* Valid primary mixer found, find matching peers */
+-		if (lm_count < topology->num_lm) {
+-			int j = _dpu_rm_get_lm_peer(rm, i);
+-
+-			/* ignore the peer if there is an error or if the peer was already processed */
+-			if (j < 0 || j < i)
++	/*
++	 * Find a primary mixer. A topology without DSPPs first tries the mixers
++	 * that have none, so that it does not take the DSPP-capable ones another
++	 * CRTC needs (e.g. two DSC panels using LM_0..LM_3, an external display
++	 * getting LM_4/LM_5); then any mixer.
++	 */
++	for (pass = (topology->num_dspp || topology->num_dsc) ? 1 : 0;
++	     pass < 2 && lm_count < topology->num_lm; pass++) {
++		for (i = 0; i < ARRAY_SIZE(rm->mixer_blks) &&
++		     lm_count < topology->num_lm; i++) {
++			if (!rm->mixer_blks[i])
+ 				continue;
+-
+-			if (!rm->mixer_blks[j])
++			if (pass == 0 && to_dpu_hw_mixer(rm->mixer_blks[i])->cap->dspp)
+ 				continue;
+ 
+-			if (!_dpu_rm_check_lm_and_get_connected_blks(rm,
+-					global_state, crtc_id, j,
+-					&pp_idx[lm_count], &dspp_idx[lm_count],
+-					topology)) {
++			/*
++			 * Reset lm_count to an even index. This will drop the previous
++			 * primary mixer if failed to find its peer.
++			 */
++			lm_count &= ~1;
++			lm_idx[lm_count] = i;
++
++			if (!_dpu_rm_check_lm_and_get_connected_blks(rm, global_state,
++								     crtc_id, i, &pp_idx[lm_count],
++								     &dspp_idx[lm_count],
++								     topology)) {
+ 				continue;
+ 			}
+ 
+-			lm_idx[lm_count] = j;
+ 			++lm_count;
++
++			/* Valid primary mixer found, find matching peers */
++			if (lm_count < topology->num_lm) {
++				int j = _dpu_rm_get_lm_peer(rm, i);
++
++				/* ignore the peer if there is an error or if the peer was already
++				 * processed
++				 */
++				if (j < 0 || j < i)
++					continue;
++
++				if (!rm->mixer_blks[j])
++					continue;
++
++				if (!_dpu_rm_check_lm_and_get_connected_blks(rm,
++									     global_state, crtc_id,
++									     j, &pp_idx[lm_count],
++									     &dspp_idx[lm_count],
++									     topology)) {
++					continue;
++				}
++
++				lm_idx[lm_count] = j;
++				++lm_count;
++			}
+ 		}
+ 	}
+ 

@@ -1,0 +1,74 @@
+From 853cbea2867baeaa665182052c1418b1953e6253 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 17:54:26 -0500
+Subject: [PATCH 262/264] drm/msm/dp: keep the audio engine on between streams
+
+Surface Duo 2 (SM8350, Elite audio): with the engine switched off at the
+end of every stream and on again for the next, the ADSP's DisplayPort port
+played only every second stream; after the link had been down (display off
+and on) it never played again. Once audio has played, the port starts only
+after an even number of engine off/on cycles.
+
+Keep the engine enabled between streams, and on the first stream after the
+link came back toggle it once more. Tested: 8 of 8 streams including three
+display off/on cycles, and through PipeWire.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/dp/dp_audio.c | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_audio.c b/drivers/gpu/drm/msm/dp/dp_audio.c
+index df222943a..c0da69cce 100644
+--- a/drivers/gpu/drm/msm/dp/dp_audio.c
++++ b/drivers/gpu/drm/msm/dp/dp_audio.c
+@@ -6,6 +6,7 @@
+ 
+ #define pr_fmt(fmt)	"[drm-dp] %s: " fmt, __func__
+ 
++#include <linux/delay.h>
+ #include <linux/platform_device.h>
+ 
+ #include <drm/display/drm_dp_helper.h>
+@@ -26,6 +27,7 @@ struct msm_dp_audio_private {
+ 	u32 channels;
+ 
+ 	struct msm_dp_audio msm_dp_audio;
++	bool ran;	/* a stream has played since the driver was bound */
+ };
+ 
+ static inline u32 msm_dp_read_link(struct msm_dp_audio_private *audio, u32 offset)
+@@ -298,6 +300,19 @@ int msm_dp_audio_prepare(struct drm_bridge *bridge,
+ 	msm_dp_audio_setup_sdp(audio);
+ 	msm_dp_audio_setup_acr(audio);
+ 	msm_dp_audio_safe_to_exit_level(audio);
++	/*
++	 * The first stream after the link came back (display off and on, replug): the engine was
++	 * switched off by the link going down. Once audio has played, the SM8350 ADSP's DisplayPort
++	 * port only starts again after the engine has gone off and on ONE MORE time (measured:
++	 * every start hangs until then), so do that here.
++	 */
++	if (audio->ran && !msm_dp_display->audio_enabled) {
++		msm_dp_audio_enable(audio, true);
++		usleep_range(20000, 25000);
++		msm_dp_audio_enable(audio, false);
++		usleep_range(20000, 25000);
++	}
++	audio->ran = true;
+ 	msm_dp_audio_enable(audio, true);
+ 	msm_dp_display_signal_audio_start(msm_dp_display);
+ 	msm_dp_display->audio_enabled = true;
+@@ -330,7 +345,11 @@ void msm_dp_audio_shutdown(struct drm_bridge *bridge,
+ 	if (!msm_dp_display->audio_enabled)
+ 		return;
+ 
+-	msm_dp_audio_enable(audio, false);
++	/*
++	 * Leave the audio engine on between streams. With it switched off and on again for every
++	 * stream the SM8350 ADSP's DisplayPort port played only every second stream. The link going
++	 * down switches it off.
++	 */
+ 	/* signal the dp display to safely shutdown clocks */
+ 	msm_dp_display_signal_audio_complete(msm_dp_display);
+ }

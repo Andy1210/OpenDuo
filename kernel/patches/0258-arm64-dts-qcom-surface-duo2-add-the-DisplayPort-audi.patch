@@ -1,0 +1,44 @@
+From 57c5352f76b6eea8cbc65e21fc1f030957226c69 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:18:39 -0500
+Subject: [PATCH 258/264] arm64: dts: qcom: surface-duo2: add the DisplayPort
+ audio link
+
+Route MultiMedia playback to the DisplayPort controller through the Q6 AFE
+DISPLAY_PORT_RX port, as on qcm6490-fairphone-fp5, for sound to a monitor
+on USB-C.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ .../dts/qcom/sm8350-microsoft-surface-duo2.dts  | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts b/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
+index 0ef5a237b..9bb5c1e5c 100644
+--- a/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
++++ b/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
+@@ -327,6 +327,23 @@ platform {
+ 				sound-dai = <&q6routing>;
+ 			};
+ 		};
++
++		/* sound to a monitor over USB-C DisplayPort (as qcm6490-fairphone-fp5) */
++		displayport-rx-dai-link {
++			link-name = "DisplayPort Playback";
++
++			codec {
++				sound-dai = <&mdss_dp>;
++			};
++
++			cpu {
++				sound-dai = <&q6afedai DISPLAY_PORT_RX>;
++			};
++
++			platform {
++				sound-dai = <&q6routing>;
++			};
++		};
+ 	};
+ 
+ 	/*

@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 251 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 264 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -228,6 +228,7 @@ behind a role switch down while nothing is attached). The GPU recovery fixes `00
 | 0045 | Fenglin Wu, linux-input, "input: misc: Add Qualcomm SPMI PMIC haptics driver" RESEND v7 2/2 (https://patchwork.kernel.org/project/linux-input/patch/20261103-qcom-spmi-haptics-v7-2-418de67ef84a@oss.qualcomm.com/), as posted |
 | 0138 | Hungyu Lin, "media: iris: cancel sys error work on driver removal", in linux-next as 4524809316482b64ff092afb7e7b0525ce137c75 (Bryan O'Donoghue's tree), cherry-picked as it is |
 | 0086-0103 | The out-of-tree q6voice series as collected in sc7280-mainline/linux PR #35 (postmarketOS): Stephan Gerhold's msm8916-mainline commits (`0086`-`0093`, cherry-pick ids in the messages), Otto Pflüger's VoiceMMode1 (`0094`, msm8953-mainline), Richard Acayan's CVD 2.3 and API updates (`0095`-`0101`), Bhushan Shah's (`0102`) and Val Packett's (`0103`) |
+| 0259 | Jianfeng Liu, dri-devel, 2025-09-25, "drm/display: add hw_params callback function to drm_connector_hdmi_audio_ops" v2 (https://lore.kernel.org/all/20250925040530.20731-1-liujianfeng1994@gmail.com/), as posted |
 
 Unapplied work in progress lives in `kernel/drafts/` (GPU, video codec, pen
 charger). The video drafts `0006` and `0009` are applied now, as `0138` and
@@ -551,6 +552,19 @@ What is left, and why:
 | 0249 | 1 | media: iris | gen1: leave the buffers with the firmware after a drain | first | the driver answered the end of a drain with a flush and sent the same buffers again at START: with a slow client VP9 then stood still, and in rare cases the flush itself was not answered (3 times in some 140,000 drains). No flush there any more, but for an H.264 drain without a picture, which needs it (`0247`); a millisecond before one that follows the end of a drain at once. Proved on a phone for the standstill at START, likely for the flush without an answer |
 | 0250 | 1 | media: iris | gen1: do not wait for a key frame for ever | first | corrects `0248`: H.264 and HEVC without a place to start (intra refresh, intra pictures without a recovery point message) stayed without a picture after a drain or a restart of CAPTURE. The driver goes on after 300 pictures |
 | 0251 | 1 | media: iris | decoder: look into the bitstream for gen1 only | first | `0247` and `0248` had gen2 map and parse a picture for nothing. Found by reading, not tested on gen2 |
+| 0252 | 1 | arm64: dts: qcom: surface-duo2 | Enable DisplayPort over USB-C | series | the DP controller with four lanes (up to HBR3), and the plug orientation GPIO (81, stock usb3phy_portselect) for pmic-glink |
+| 0253 | 2 | arm64: dts: qcom: surface-duo2 | A DisplayPort bring-up DTB | no | sm8350-microsoft-surface-duo2-dp.dtb: bringup-j (USB 2.0, so the USB console stays) with the PHY linked to the USB-C connector again and following the altmode; booted with duo2-try --dtb |
+| 0254 | 2 | arm64: dts: qcom: surface-duo2 | The DP AUX switch (GPIO 26) in the bring-up DTB | no | the SBU lines reach the AUX channel through a switch that GPIO 26 enables (stock qcom,aux-en-gpio); without it AUX times out after the altmode HPD |
+| 0255 | 1 | drm/msm/dpu | rm: prefer mixers without DSPP when none are needed | first | the two DSC panels need LM_0..LM_3 with their DSPPs; an external display took one of them and a panel showed garbage |
+| 0256 | 1 | phy: qcom-qmp-combo | Check the DP PLL lock and retry the power-on | first | the PLL sometimes does not lock at the first power-on after a plug-in; it was not checked and the link then never trained |
+| 0257 | 1 | drm/msm/dp | Report a failed link training as link-status BAD | first | user space kept a mode on a link that had not trained and the output stayed black; without holding connection_mutex, which the property helper takes itself |
+| 0258 | 1 | arm64: dts: qcom: surface-duo2 | Add the DisplayPort audio link | series | DISPLAY_PORT_RX to the DP controller, as on qcm6490-fairphone-fp5 |
+| 0259 | 3 | drm/display: hdmi-audio | add hw_params callback function to drm_connector_hdmi_audio_ops (Jianfeng Liu) | track | posted to dri-devel (v2); drop once merged. Without it the AFE port starts before the DP side is set up (-110) |
+| 0260 | 1 | ASoC: qdsp6: q6afe | Set the DisplayPort stream and controller index | first | the ADSP wants both before the port starts; a port that is "already started" counts as started |
+| 0261 | 1 | ASoC: qdsp6: q6afe-dai | Ask again when a port start got no reply | first | the first start can go unanswered although the port starts |
+| 0262 | 1 | drm/msm/dp | Keep the audio engine on between streams | first | switched off and on for each stream, the ADSP's port played only every second one |
+| 0263 | 1 | ASoC: qcom: sm8250 | Fix the back end format instead of adding to it | first | a 32-bit stream reached the 16-bit back end as 32-bit |
+| 0264 | 1 | arm64: dts: qcom: surface-duo2 | A playback stream of its own for the monitor | series | MultiMedia4 (PCM 5): on the stream shared with in-call playback a mono 8 kHz stream failed |
 
 `0216`-`0251` are for the **decoder**, which every app can open: what an audit of the
 driver (2026-12-25), two reviews, random calls on a phone and a last review
