@@ -9,6 +9,7 @@ display controller dithered for DSI only: DisplayPort just lost the low
 bits and showed bands. Dither to what goes out on the link.
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c | 14 +++++++++++++-
  drivers/gpu/drm/msm/dp/dp_display.c         | 12 ++++++++++++

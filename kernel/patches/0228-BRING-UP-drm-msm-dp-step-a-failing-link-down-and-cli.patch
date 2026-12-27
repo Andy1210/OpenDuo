@@ -26,6 +26,7 @@ The thresholds are module parameters.
 
 Assisted-by: Claude:claude-fable-5-2
 Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/gpu/drm/msm/dp/dp_ctrl.c    | 176 +++++++++-
  drivers/gpu/drm/msm/dp/dp_ctrl.h    |   1 +

@@ -11,6 +11,7 @@ Use TPS3 below HBR3, and wait 2 ms after each change of the drive
 settings: a USB-C dock reported a stale status without it.
 
 Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/gpu/drm/msm/dp/dp_ctrl.c | 15 ++++++++++++++-
  1 file changed, 14 insertions(+), 1 deletion(-)

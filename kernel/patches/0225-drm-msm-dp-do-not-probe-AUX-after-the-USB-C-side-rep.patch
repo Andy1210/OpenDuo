@@ -14,6 +14,7 @@ Report disconnected without touching the PHY until the Type-C side reports
 the cable back.
 
 Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/gpu/drm/msm/dp/dp_display.c | 14 ++++++++++++++
  1 file changed, 14 insertions(+)

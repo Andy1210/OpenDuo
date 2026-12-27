@@ -12,6 +12,7 @@ hotplug event from a work item, so the compositor sets the mode again
 (up to 3 rounds per plug-in).
 
 Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/gpu/drm/msm/dp/dp_display.c | 37 ++++++++++++++++++++++++++++-
  1 file changed, 36 insertions(+), 1 deletion(-)
