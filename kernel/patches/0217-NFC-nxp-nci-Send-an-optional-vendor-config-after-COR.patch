@@ -1,0 +1,128 @@
+From de5d6380cdbdb497897f5ed777cf6d244fb5061a Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:18:39 -0500
+Subject: [PATCH 217/218] NFC: nxp-nci: Send an optional vendor config after
+ CORE_INIT
+
+Controllers like the NXP SN100 need vendor settings before polling finds
+anything (TVDD for the RF field, RF tuning blocks, the proprietary
+extension enable). Vendors ship them as a config file that the Android
+HAL turns into NCI commands.
+
+Load nxp-nci/config.bin if it is present: NCI commands back to back, each
+as GID, OID, length and payload, sent from post_setup. Without the file
+nothing changes. Complete the requests of the responses such a config
+uses and the NCI core does not know (2F 00, 2F 02, 2F 21, 20 09), or each
+waits for its timeout.
+
+Assisted-by: Claude:claude-opus-5-5
+Assisted-by: Claude:claude-fable-5-2
+---
+ drivers/nfc/nxp-nci/core.c | 65 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 65 insertions(+)
+
+diff --git a/drivers/nfc/nxp-nci/core.c b/drivers/nfc/nxp-nci/core.c
+index 102d5fafe..d54cdf11e 100644
+--- a/drivers/nfc/nxp-nci/core.c
++++ b/drivers/nfc/nxp-nci/core.c
+@@ -11,6 +11,7 @@
+  */
+ 
+ #include <linux/delay.h>
++#include <linux/firmware.h>
+ #include <linux/module.h>
+ #include <linux/nfc.h>
+ 
+@@ -112,7 +113,16 @@ static int nxp_nci_rf_txldo_error_ntf(struct nci_dev *ndev,
+ 	return 0;
+ }
+ 
++static int nxp_nci_prop_rsp(struct nci_dev *ndev, struct sk_buff *skb);
++
++/* NCI 2.0; the NCI core does not know it: complete its response here */
++#define NXP_NCI_CORE_SET_POWER_SUB_STATE nci_opcode_pack(NCI_GID_CORE, 0x09)
++
+ static const struct nci_driver_ops nxp_nci_core_ops[] = {
++	{
++		.opcode = NXP_NCI_CORE_SET_POWER_SUB_STATE,
++		.rsp = nxp_nci_prop_rsp,
++	},
+ 	{
+ 		.opcode = NXP_NCI_RF_PLL_UNLOCKED_NTF,
+ 		.ntf = nxp_nci_rf_pll_unlocked_ntf,
+@@ -123,13 +133,67 @@ static const struct nci_driver_ops nxp_nci_core_ops[] = {
+ 	},
+ };
+ 
++/*
++ * Responses to the proprietary commands a vendor config sends (2F 00: standby,
++ * 2F 02: enable the proprietary extensions, 2F 21): complete the request, or
++ * nci_core_cmd() waits for its timeout.
++ */
++static int nxp_nci_prop_rsp(struct nci_dev *ndev, struct sk_buff *skb)
++{
++	nci_req_complete(ndev, skb->len ? skb->data[0] : NCI_STATUS_OK);
++	return 0;
++}
++
++static const struct nci_driver_ops nxp_nci_prop_ops[] = {
++	{ .opcode = nci_opcode_pack(NCI_GID_PROPRIETARY, 0x00), .rsp = nxp_nci_prop_rsp },
++	{ .opcode = nci_opcode_pack(NCI_GID_PROPRIETARY, 0x02), .rsp = nxp_nci_prop_rsp },
++	{ .opcode = nci_opcode_pack(NCI_GID_PROPRIETARY, 0x21), .rsp = nxp_nci_prop_rsp },
++};
++
++/*
++ * Controllers such as the SN1xx need vendor configuration (clock, TVDD for the
++ * RF field, RF tuning) before they can poll; vendors keep it in a config file.
++ * An optional firmware file holds those NCI commands back to back, each as
++ * GID byte, OID byte, payload length, payload; it is sent after CORE_INIT.
++ */
++#define NXP_NCI_CONFIG_NAME "nxp-nci/config.bin"
++
++static int nxp_nci_post_setup(struct nci_dev *ndev)
++{
++	struct nxp_nci_info *info = nci_get_drvdata(ndev);
++	const struct firmware *fw;
++	const u8 *p, *end;
++	int sent = 0, r;
++
++	if (firmware_request_nowarn(&fw, NXP_NCI_CONFIG_NAME, info->pdev))
++		return 0;
++
++	for (p = fw->data, end = fw->data + fw->size; p + 3 <= end; p += 3 + p[2]) {
++		if (p + 3 + p[2] > end)
++			break;
++		r = nci_core_cmd(ndev, nci_opcode_pack(p[0] & 0x0f, p[1] & 0x3f),
++				 p[2], p + 3);
++		if (r)
++			dev_warn(info->pdev, "config command %02x %02x failed: %d\n",
++				 p[0], p[1], r);
++		else
++			sent++;
++	}
++	dev_info(info->pdev, "sent %d vendor config commands\n", sent);
++	release_firmware(fw);
++	return 0;
++}
++
+ static const struct nci_ops nxp_nci_ops = {
+ 	.open = nxp_nci_open,
+ 	.close = nxp_nci_close,
+ 	.send = nxp_nci_send,
+ 	.fw_download = nxp_nci_fw_download,
++	.post_setup = nxp_nci_post_setup,
+ 	.core_ops = nxp_nci_core_ops,
+ 	.n_core_ops = ARRAY_SIZE(nxp_nci_core_ops),
++	.prop_ops = nxp_nci_prop_ops,
++	.n_prop_ops = ARRAY_SIZE(nxp_nci_prop_ops),
+ };
+ 
+ int nxp_nci_probe(void *phy_id, struct device *pdev,
+@@ -201,6 +265,7 @@ void nxp_nci_remove(struct nci_dev *ndev)
+ }
+ EXPORT_SYMBOL(nxp_nci_remove);
+ 
++MODULE_FIRMWARE(NXP_NCI_CONFIG_NAME);
+ MODULE_LICENSE("GPL");
+ MODULE_DESCRIPTION("NXP NCI NFC driver");
+ MODULE_AUTHOR("Clément Perrochaud <clement.perrochaud@nxp.com>");
