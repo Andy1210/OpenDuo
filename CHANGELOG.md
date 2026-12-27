@@ -11,6 +11,9 @@ and git short hash, for example `20261116.71fc19a`.
 Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 
 ### Added
+- During a call, apps can play audio to the caller and record both sides (in-call
+  music and voice record), e.g. for a call screener. Nothing in OpenDuo uses
+  it yet.
 - Settings > Battery: "Limit charging to 90 %" (the firmware's charge hold) and
   "Charge the connected device" (USB-C reverse charging, shown while a USB PD
   partner is connected; it ends when the cable is pulled).

@@ -1,0 +1,63 @@
+From c9f9190981d3f39f52df31666b9bc2d9c908db1f Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 20:46:13 -0500
+Subject: [PATCH 221/221] arm64: dts: qcom: sm8350-microsoft-surface-duo2: Add
+ the in-call music and record links
+
+Back-end links for the q6afe pseudo-ports VOICE_PLAYBACK_TX (in-call
+music: playback into a call) and VOICE_RECORD_RX / VOICE_RECORD_TX (the
+call's downlink and uplink), routed through q6routing, so a call
+screener can play a greeting to the caller and record the call.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ .../qcom/sm8350-microsoft-surface-duo2.dts    | 36 +++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts b/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
+index 139a07e6c..50abcedf4 100644
+--- a/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
++++ b/arch/arm64/boot/dts/qcom/sm8350-microsoft-surface-duo2.dts
+@@ -327,6 +327,42 @@ platform {
+ 				sound-dai = <&q6routing>;
+ 			};
+ 		};
++
++		incall-music-dai-link {
++			link-name = "Incall Music";
++
++			cpu {
++				sound-dai = <&q6afedai VOICE_PLAYBACK_TX>;
++			};
++
++			platform {
++				sound-dai = <&q6routing>;
++			};
++		};
++
++		incall-rec-dl-dai-link {
++			link-name = "Incall Record DL";
++
++			cpu {
++				sound-dai = <&q6afedai VOICE_RECORD_RX>;
++			};
++
++			platform {
++				sound-dai = <&q6routing>;
++			};
++		};
++
++		incall-rec-ul-dai-link {
++			link-name = "Incall Record UL";
++
++			cpu {
++				sound-dai = <&q6afedai VOICE_RECORD_TX>;
++			};
++
++			platform {
++				sound-dai = <&q6routing>;
++			};
++		};
+ 	};
+ 
+ 	/*
