@@ -1,8 +1,13 @@
-From 075a8610b0e88e1867cdeda4b2addfb29a3ecd50 Mon Sep 17 00:00:00 2001
+From 10473031f0c5ac48732b535f1e8acfa9b3e02ee9 Mon Sep 17 00:00:00 2001
 From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 19:10:32 -0500
-Subject: [PATCH 218/221] ASoC: qdsp6: in-call pseudo-port DAIs, DAPM routes,
+Subject: [PATCH 219/222] ASoC: qdsp6: in-call pseudo-port DAIs, DAPM routes,
  Incall_Music / VOC_REC mixers
+
+Give the three in-call pseudo-ports their DAIs (S16, mono or stereo, 8,
+16 or 48 kHz), and routes: a front end plays into a call through the
+"Incall_Music Audio Mixer", and records it through VOC_REC_DL (the
+caller) and VOC_REC_UL (the microphone).
 
 Assisted-by: Claude:claude-opus-5-5
 ---

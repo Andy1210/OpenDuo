@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 221 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 222 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -516,11 +516,12 @@ What is left, and why:
 | 0214 | 1 | media: iris | gen1: let the firmware report its errors | first | the firmware refused good VP9 frames at random ("unsupported stream"), in plain playback and most of all in seeks: it polls too briefly for the hardware's header parser. With its error messages on, as venus always has them, it goes on and the pictures are right |
 | 0215 | 1 | media: iris | take the core lock to look for an instance | first | a REQBUFS walked the list of open instances without the lock: a kernel oops (and a restart) while another client opened and closed the decoder in a loop. Older than this series |
 | 0216 | 1 | ASoC: qdsp6: q6cvs | Passive stream session + in-call playback/record commands | series | after the q6voice series (0086-0096): a passive CVS session on the call's stream and the VSS_IPLAYBACK / VSS_IRECORD start and stop commands |
-| 0217 | 1 | ASoC: qdsp6: q6afe | In-call record/playback pseudo-ports (0x8003-0x8005) | series | VOICE_RECORD_RX/TX and VOICE_PLAYBACK_TX as AFE ports (dt-bindings ids added in the same patch, as q6afe's other ports) |
-| 0218 | 1 | ASoC: qdsp6 | In-call pseudo-port DAIs, DAPM routes, Incall_Music / VOC_REC mixers | series | q6afe-dai DAIs and q6routing mixers for the pseudo-ports |
-| 0219 | 1 | ASoC: qdsp6: q6voice | Incall Music / Incall Record controls | series | per voice path "Incall Music Switch" / "Incall Record" kcontrols that start the playback / record on the passive session (checkpatch's complex-macro note on the control list: false positive, as 0104/0106) |
-| 0220 | 1 | ASoC: qcom: common | Allow a DSP back end without a codec | first | a link with a platform and no codec (the pseudo-ports) is a no_pcm back end with the dummy codec, not a front end |
-| 0221 | 1 | arm64: dts: qcom: sm8350-microsoft-surface-duo2 | Add the in-call music and record links | series | back-end links for the three pseudo-ports through q6routing |
+| 0217 | 1 | ASoC: dt-bindings: qcom,q6dsp-lpass-ports | Add the in-call pseudo-ports | series | the ids of the three DSP pseudo-ports |
+| 0218 | 1 | ASoC: qdsp6: q6afe | In-call record/playback pseudo-ports (0x8003-0x8005) | series | VOICE_RECORD_RX/TX and VOICE_PLAYBACK_TX as AFE ports |
+| 0219 | 1 | ASoC: qdsp6 | In-call pseudo-port DAIs, DAPM routes, Incall_Music / VOC_REC mixers | series | q6afe-dai DAIs and q6routing mixers for the pseudo-ports |
+| 0220 | 1 | ASoC: qdsp6: q6voice | Incall Music / Incall Record controls | series | per voice path "Incall Music Switch" / "Incall Record" kcontrols that start the playback / record on the passive session |
+| 0221 | 1 | ASoC: qcom: common | Allow a DSP back end without a codec | first | a link with a platform and no codec (the pseudo-ports) is a no_pcm back end with the dummy codec, not a front end |
+| 0222 | 1 | arm64: dts: qcom: sm8350-microsoft-surface-duo2 | Add the in-call music and record links | series | back-end links for the three pseudo-ports through q6routing |
 
 The first version of `0208`-`0211`, without `0212` and `0213`, on a Surface
 Duo 2 (2026-12-25, `7.3.4-duo2-g9f25e1342`, booted
