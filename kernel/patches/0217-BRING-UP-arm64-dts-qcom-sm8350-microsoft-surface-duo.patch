@@ -10,6 +10,7 @@ acquire drm_bridge). Put the link back on top of bringup-j and let the PHY
 follow the altmode (mode-switch), keeping USB 2.0 for the USB console.
 
 Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  .../qcom/sm8350-microsoft-surface-duo2-dp.dts | 21 +++++++++++++++++++
  1 file changed, 21 insertions(+)
