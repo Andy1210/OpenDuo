@@ -1,0 +1,43 @@
+From f19bc1848547f009abd04742935abe5700de805c Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 11:44:01 +0100
+Subject: [PATCH 230/243] media: iris: gen1: keep the capture buffers until the
+ session is loaded
+
+A client can start the capture queue first, and queue more buffers there
+before it starts the bitstream queue. The buffers from before
+VIDIOC_STREAMON wait for the bitstream queue, but the later ones go to the
+firmware at once. The session has no resources yet, so it answers with an
+error (0x1006, incorrect state) and without the number of the buffer. The
+driver finds no such buffer ("error in ftb done") and gives the session up.
+
+Let these buffers wait, too. The same after the bitstream queue was
+stopped at the end of a drain or at a change of the format, which unloads
+the session.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vdec.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index aa817231895c..249dd612f946 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -653,6 +653,16 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
+ 		return 0;
+ 	}
+ 
++	/*
++	 * A gen1 session without resources refuses capture buffers, and is lost
++	 * by that. They follow when the bitstream queue is started.
++	 */
++	if (buf->type == BUF_OUTPUT && inst->hfi_session_ops->session_renew &&
++	    !(inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES)) {
++		buf->attr |= BUF_ATTR_DEFERRED;
++		return 0;
++	}
++
+ 	if (buf->type == BUF_INPUT && iris_vdec_holds_input(inst)) {
+ 		buf->attr |= BUF_ATTR_DEFERRED;
+ 		return 0;

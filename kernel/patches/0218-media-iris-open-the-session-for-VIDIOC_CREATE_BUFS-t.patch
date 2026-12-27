@@ -1,0 +1,71 @@
+From a1e1e90e43f3d7071f2a30c6430f761db074e79f Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 23:35:41 +0100
+Subject: [PATCH 218/243] media: iris: open the session for VIDIOC_CREATE_BUFS,
+ too
+
+The session of the firmware is opened in the queue_setup callback, but
+only on the path of VIDIOC_REQBUFS. A client that allocates with
+VIDIOC_CREATE_BUFS alone gets its queues started without a session: the
+firmware is sent properties, internal buffers and pictures for a session
+it does not know, nothing checks the size of the pictures, and as the
+firmware has no session to end, the ARP buffer of an encoder is kept
+until the core is taken down, each time anew.
+
+Check and open the session on both paths. Remember it as opened after it
+was, not before, so that a failure is not taken for an open session.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vb2.c | 24 +++++++++++++--------
+ 1 file changed, 15 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index 62f3f5f85895..56b7a344705a 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -119,18 +119,20 @@ int iris_vb2_queue_setup(struct vb2_queue *q,
+ 
+ 	if (*num_planes) {
+ 		if (*num_planes != f->fmt.pix_mp.num_planes ||
+-		    sizes[0] < f->fmt.pix_mp.plane_fmt[0].sizeimage)
++		    sizes[0] < f->fmt.pix_mp.plane_fmt[0].sizeimage) {
+ 			ret = -EINVAL;
+-		goto unlock;
++			goto unlock;
++		}
+ 	}
+ 
+-	ret = iris_check_session_supported(inst);
+-	if (ret)
+-		goto unlock;
++	/* VIDIOC_CREATE_BUFS (*num_planes is set) can be the first one, too */
++	if (!*num_planes || !inst->once_per_session_set) {
++		ret = iris_check_session_supported(inst);
++		if (ret)
++			goto unlock;
++	}
+ 
+ 	if (!inst->once_per_session_set) {
+-		inst->once_per_session_set = true;
+-
+ 		ret = inst->hfi_session_ops->session_open(inst);
+ 		if (ret) {
+ 			ret = -EINVAL;
+@@ -141,10 +143,14 @@ int iris_vb2_queue_setup(struct vb2_queue *q,
+ 		ret = iris_inst_change_state(inst, IRIS_INST_INIT);
+ 		if (ret)
+ 			goto unlock;
++
++		inst->once_per_session_set = true;
+ 	}
+ 
+-	*num_planes = 1;
+-	sizes[0] = f->fmt.pix_mp.plane_fmt[0].sizeimage;
++	if (!*num_planes) {
++		*num_planes = 1;
++		sizes[0] = f->fmt.pix_mp.plane_fmt[0].sizeimage;
++	}
+ 
+ unlock:
+ 	mutex_unlock(&inst->lock);
