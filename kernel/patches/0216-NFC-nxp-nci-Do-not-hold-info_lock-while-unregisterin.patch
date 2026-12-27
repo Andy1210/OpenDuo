@@ -12,6 +12,7 @@ for good.
 Unregister first, then take the lock to power the chip off.
 
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/nfc/nxp-nci/core.c | 11 +++++++----
  1 file changed, 7 insertions(+), 4 deletions(-)

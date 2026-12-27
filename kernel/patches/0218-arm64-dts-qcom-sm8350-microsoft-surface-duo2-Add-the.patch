@@ -9,6 +9,7 @@ interrupt on GPIO 87, firmware download on GPIO 86 (stock device tree,
 qcom,sn-nci). The mainline nxp-nci driver starts it.
 
 Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  .../dts/qcom/sm8350-microsoft-surface-duo2.dts  | 17 +++++++++++++++++
  1 file changed, 17 insertions(+)

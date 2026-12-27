@@ -17,6 +17,7 @@ waits for its timeout.
 
 Assisted-by: Claude:claude-opus-5-5
 Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
 ---
  drivers/nfc/nxp-nci/core.c | 65 ++++++++++++++++++++++++++++++++++++++
  1 file changed, 65 insertions(+)
