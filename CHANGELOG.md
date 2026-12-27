@@ -42,6 +42,8 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   identity key.
 
 ### Fixed
+- A phone panel no longer shows garbage or stays dark when it is switched on
+  while a monitor is connected (after a fold, a wake or a monitor that left).
 - Settings > Bluetooth and Settings > Pen say in plain words why a pairing or a
   connection failed and what to do (the device is not in pairing mode, not
   reachable, its pairing is lost...) instead of BlueZ's error text, and say

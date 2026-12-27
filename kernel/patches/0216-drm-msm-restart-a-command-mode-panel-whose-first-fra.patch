@@ -1,0 +1,332 @@
+From e0fcec8d13bee0c651d55beaf536a115f0f5f5f3 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 22:37:53 -0500
+Subject: [PATCH] drm/msm: restart a command-mode panel whose first frame was
+ lost
+
+Two changes for command-mode DSI panels.
+
+A panel that is switched off has its CTL reset and flushed empty now, as
+a video-mode interface already does (dpu_encoder_helper_phys_cleanup()).
+Its pipes, DSCs and interface stayed attached in hardware otherwise.
+Without an external display the display block powers off in between and
+hides that. With a monitor connected, the next switch-on of the first
+panel lost its frames ("frame done timeout", "first frame not sent") on
+11 of 13 tries on a Surface Duo 2.
+
+And msm_atomic_commit_late_bridge_enables() waited for the first frame
+but did not look at the result. When the frame does not reach the panel,
+leave the panel dark and switch that output off and on again
+(drm_atomic_helper_reset_crtc()), at most twice, then enable it as
+before. A panel that is enabled without a frame shows the random data
+its memory holds after the reset.
+
+Assisted-by: Claude:claude-fable-5-2
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c   | 32 ++++++++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h   |  2 +
+ .../drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c  |  7 ++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c       | 16 ++--
+ drivers/gpu/drm/msm/msm_atomic.c              | 75 ++++++++++++++++++-
+ drivers/gpu/drm/msm/msm_drv.h                 |  1 +
+ drivers/gpu/drm/msm/msm_kms.c                 | 10 +++
+ drivers/gpu/drm/msm/msm_kms.h                 | 16 +++-
+ 8 files changed, 149 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index ab5c3f966..73ab1fe11 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -2302,6 +2302,20 @@ void dpu_encoder_helper_phys_cleanup(struct dpu_encoder_phys *phys_enc)
+ 
+ 	dpu_encoder_helper_reset_mixers(phys_enc);
+ 
++	/*
++	 * On a modeset the mixers are not in the global state any more, so they
++	 * were not found above: flush the ones that feed our pingpongs.
++	 */
++	if (phys_enc->intf_mode == INTF_MODE_CMD && ctl->ops.update_pending_flush_mixer) {
++		const struct dpu_mdss_cfg *cat = phys_enc->dpu_kms->catalog;
++		int j;
++
++		for (i = 0; i < MAX_CHANNELS_PER_ENC; i++)
++			for (j = 0; dpu_enc->hw_pp[i] && j < cat->mixer_count; j++)
++				if (cat->mixer[j].pingpong == dpu_enc->hw_pp[i]->idx)
++					ctl->ops.update_pending_flush_mixer(ctl, cat->mixer[j].id);
++	}
++
+ 	/*
+ 	 * TODO: move the once-only operation like CTL flush/trigger
+ 	 * into dpu_encoder_virt_disable() and all operations which need
+@@ -2873,6 +2887,24 @@ int dpu_encoder_wait_for_commit_done(struct drm_encoder *drm_enc)
+ 	return ret;
+ }
+ 
++/**
++ * dpu_encoder_frame_lost - whether the last frame never got through
++ * @drm_enc:	encoder pointer
++ *
++ * Returns: true from the timeout of a frame until the next kickoff.
++ */
++bool dpu_encoder_frame_lost(struct drm_encoder *drm_enc)
++{
++	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
++	int i;
++
++	for (i = 0; i < dpu_enc->num_phys_encs; i++)
++		if (dpu_enc->phys_encs[i]->enable_state == DPU_ENC_ERR_NEEDS_HW_RESET)
++			return true;
++
++	return false;
++}
++
+ /**
+  * dpu_encoder_wait_for_tx_complete() - Wait for encoder to transfer pixels to panel
+  * @drm_enc:	encoder pointer
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+index 4942097e7..c0739e1aa 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+@@ -56,6 +56,8 @@ int dpu_encoder_wait_for_commit_done(struct drm_encoder *drm_encoder);
+ 
+ int dpu_encoder_wait_for_tx_complete(struct drm_encoder *drm_encoder);
+ 
++bool dpu_encoder_frame_lost(struct drm_encoder *drm_enc);
++
+ enum dpu_intf_mode dpu_encoder_get_intf_mode(struct drm_encoder *encoder);
+ 
+ void dpu_encoder_virt_runtime_resume(struct drm_encoder *encoder);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+index 6afd918f8..1f5332d0c 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+@@ -579,6 +579,13 @@ static void dpu_encoder_phys_cmd_disable(struct dpu_encoder_phys *phys_enc)
+ 		ctl->ops.update_pending_flush_intf(ctl, phys_enc->hw_intf->idx);
+ 	}
+ 
++	/*
++	 * Reset the CTL and flush it without its pipes, DSCs and interface. They
++	 * stay attached in hardware otherwise, and the next display that gets one
++	 * of them (or this CTL) stops at its first frame.
++	 */
++	dpu_encoder_helper_phys_cleanup(phys_enc);
++
+ 	phys_enc->enable_state = DPU_ENC_DISABLED;
+ }
+ 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index c73ae6757..66f0df83b 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -541,14 +541,20 @@ static bool dpu_kms_late_bridge_enable(struct msm_kms *kms,
+ 	return dpu_encoder_get_intf_mode(encoder) == INTF_MODE_CMD;
+ }
+ 
+-static void dpu_kms_wait_for_tx_done(struct msm_kms *kms,
+-				     struct drm_encoder *encoder)
++static int dpu_kms_wait_for_tx_done(struct msm_kms *kms,
++				    struct drm_encoder *encoder)
+ {
+ 	int ret = dpu_encoder_wait_for_tx_complete(encoder);
+ 
+-	if (ret && ret != -EWOULDBLOCK)
+-		DPU_ERROR("enc%d: first frame not sent: %d\n",
+-			  DRMID(encoder), ret);
++	/* the wait for the commit may have given up on the frame already */
++	if (!ret && dpu_encoder_frame_lost(encoder))
++		ret = -ETIMEDOUT;
++
++	if (!ret || ret == -EWOULDBLOCK)
++		return 0;
++
++	DPU_ERROR("enc%d: first frame not sent: %d\n", DRMID(encoder), ret);
++	return ret;
+ }
+ 
+ static void dpu_kms_wait_flush(struct msm_kms *kms, unsigned crtc_mask)
+diff --git a/drivers/gpu/drm/msm/msm_atomic.c b/drivers/gpu/drm/msm/msm_atomic.c
+index 0bdf019a1..0c852f176 100644
+--- a/drivers/gpu/drm/msm/msm_atomic.c
++++ b/drivers/gpu/drm/msm/msm_atomic.c
+@@ -4,8 +4,12 @@
+  * Author: Rob Clark <robdclark@gmail.com>
+  */
+ 
++#include <drm/drm_atomic_helper.h>
+ #include <drm/drm_atomic_uapi.h>
+ #include <drm/drm_bridge.h>
++#include <drm/drm_drv.h>
++#include <drm/drm_modeset_lock.h>
++#include <drm/drm_print.h>
+ #include <drm/drm_vblank.h>
+ 
+ #include "msm_atomic_trace.h"
+@@ -269,6 +273,73 @@ static bool msm_atomic_commit_modeset_enables(struct msm_kms *kms,
+ 	return late;
+ }
+ 
++#define MSM_OUTPUT_RESTARTS	2
++
++/*
++ * The first frame of a modeset did not reach the panel: switch that output off
++ * and on again. The panel is still dark at this point; enabling it would show
++ * the random data its memory holds since the reset.
++ */
++void msm_atomic_restart_work(struct work_struct *work)
++{
++	struct msm_output_restart *restart =
++		container_of(work, struct msm_output_restart, work);
++	struct drm_crtc *crtc = restart->crtc;
++	struct drm_modeset_acquire_ctx ctx;
++	int ret, idx;
++
++	if (!drm_dev_enter(crtc->dev, &idx))
++		return;
++
++	DRM_MODESET_LOCK_ALL_BEGIN(crtc->dev, ctx, 0, ret);
++	/* switched off meanwhile: the next time it is switched on is a restart too */
++	if (crtc->state->active)
++		ret = drm_atomic_helper_reset_crtc(crtc, &ctx);
++	else
++		restart->tries = 0;
++	DRM_MODESET_LOCK_ALL_END(crtc->dev, ctx, ret);
++
++	if (ret)
++		drm_err(crtc->dev, "[CRTC:%d:%s] restart failed: %d\n",
++			crtc->base.id, crtc->name, ret);
++	drm_dev_exit(idx);
++}
++
++/*
++ * Whether to leave the panel dark because its output is going to be restarted.
++ * After MSM_OUTPUT_RESTARTS restarts in a row it is enabled whatever happens.
++ */
++static bool msm_atomic_first_frame_lost(struct msm_kms *kms,
++					struct drm_connector_state *conn_state)
++{
++	struct drm_crtc *crtc = conn_state->crtc;
++	struct msm_output_restart *restart =
++		&kms->output_restart[drm_crtc_index(crtc)];
++	int ret = 0;
++
++	if (kms->funcs->wait_for_tx_done)
++		ret = kms->funcs->wait_for_tx_done(kms, conn_state->best_encoder);
++
++	if (!ret) {
++		if (restart->tries)
++			drm_info(crtc->dev, "[CRTC:%d:%s] first frame sent after %u restart(s)\n",
++				 crtc->base.id, crtc->name, restart->tries);
++		restart->tries = 0;
++		return false;
++	}
++
++	if (restart->tries >= MSM_OUTPUT_RESTARTS) {
++		restart->tries = 0;
++		return false;
++	}
++
++	restart->tries++;
++	drm_warn(crtc->dev, "[CRTC:%d:%s] first frame lost (%d): restart %u of %u\n",
++		 crtc->base.id, crtc->name, ret, restart->tries, MSM_OUTPUT_RESTARTS);
++	queue_work(system_dfl_wq, &restart->work);
++	return true;
++}
++
+ static void msm_atomic_commit_late_bridge_enables(struct msm_kms *kms,
+ 						  struct drm_atomic_commit *state)
+ {
+@@ -285,8 +356,8 @@ static void msm_atomic_commit_late_bridge_enables(struct msm_kms *kms,
+ 		    !msm_atomic_late_bridges(kms, new_conn_state))
+ 			continue;
+ 
+-		if (kms->funcs->wait_for_tx_done)
+-			kms->funcs->wait_for_tx_done(kms, new_conn_state->best_encoder);
++		if (msm_atomic_first_frame_lost(kms, new_conn_state))
++			continue;
+ 
+ 		bridge = drm_bridge_chain_get_first_bridge(new_conn_state->best_encoder);
+ 		drm_atomic_bridge_chain_enable(bridge, state);
+diff --git a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+index eb4bbae85..af84c70cf 100644
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -210,6 +210,7 @@ struct msm_pending_timer;
+ int msm_atomic_init_pending_timer(struct msm_pending_timer *timer,
+ 		struct msm_kms *kms, int crtc_idx);
+ void msm_atomic_destroy_pending_timer(struct msm_pending_timer *timer);
++void msm_atomic_restart_work(struct work_struct *work);
+ void msm_atomic_commit_tail(struct drm_atomic_commit *state);
+ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_commit *state);
+ struct drm_atomic_commit *msm_atomic_state_alloc(struct drm_device *dev);
+diff --git a/drivers/gpu/drm/msm/msm_kms.c b/drivers/gpu/drm/msm/msm_kms.c
+index e5d0ea629..bf5ad2085 100644
+--- a/drivers/gpu/drm/msm/msm_kms.c
++++ b/drivers/gpu/drm/msm/msm_kms.c
+@@ -242,6 +242,11 @@ void msm_drm_kms_uninit(struct device *dev)
+ 
+ 	flush_workqueue(kms->wq);
+ 
++	for (i = 0; i < MAX_CRTCS; i++) {
++		if (kms->output_restart[i].crtc)
++			cancel_work_sync(&kms->output_restart[i].work);
++	}
++
+ 	/* clean up event worker threads */
+ 	for (i = 0; i < MAX_CRTCS; i++) {
+ 		if (kms->event_thread[i].worker)
+@@ -301,8 +306,13 @@ int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv)
+ 	drm_helper_move_panel_connectors_to_head(ddev);
+ 
+ 	drm_for_each_crtc(crtc, ddev) {
++		struct msm_output_restart *restart;
+ 		struct msm_drm_thread *ev_thread;
+ 
++		restart = &kms->output_restart[drm_crtc_index(crtc)];
++		restart->crtc = crtc;
++		INIT_WORK(&restart->work, msm_atomic_restart_work);
++
+ 		/* initialize event thread */
+ 		ev_thread = &kms->event_thread[drm_crtc_index(crtc)];
+ 		ev_thread->dev = ddev;
+diff --git a/drivers/gpu/drm/msm/msm_kms.h b/drivers/gpu/drm/msm/msm_kms.h
+index 79d422b27..d09ada426 100644
+--- a/drivers/gpu/drm/msm/msm_kms.h
++++ b/drivers/gpu/drm/msm/msm_kms.h
+@@ -102,10 +102,11 @@ struct msm_kms_funcs {
+ 
+ 	/**
+ 	 * Wait until the frame flushed last on @encoder has been
+-	 * transferred (with ->late_bridge_enable()).
++	 * transferred (with ->late_bridge_enable()). Returns 0, or a negative
++	 * error code if the frame did not get there.
+ 	 */
+-	void (*wait_for_tx_done)(struct msm_kms *kms,
+-				 struct drm_encoder *encoder);
++	int (*wait_for_tx_done)(struct msm_kms *kms,
++				struct drm_encoder *encoder);
+ 
+ 	/**
+ 	 * Clean up after commit is completed.  This is called after
+@@ -135,6 +136,13 @@ struct msm_kms_funcs {
+ 
+ struct msm_kms;
+ 
++/* Restarts an output whose panel did not get the first frame after a modeset */
++struct msm_output_restart {
++	struct work_struct work;
++	struct drm_crtc *crtc;
++	unsigned int tries;
++};
++
+ /*
+  * A per-crtc timer for pending async atomic flushes.  Scheduled to expire
+  * shortly before vblank to flush pending async updates.
+@@ -185,6 +193,8 @@ struct msm_kms {
+ 	unsigned pending_crtc_mask;
+ 	struct msm_pending_timer pending_timers[MAX_CRTCS];
+ 
++	struct msm_output_restart output_restart[MAX_CRTCS];
++
+ 	struct workqueue_struct *wq;
+ 	struct msm_drm_thread event_thread[MAX_CRTCS];
+ };
