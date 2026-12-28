@@ -33,7 +33,8 @@ Gen1 driver.
   says 1080 lines instead of 1088, for a client that selects the picture size
   (GStreamer does, FFmpeg does not). Nothing installed uses the encoder.
   Its node belongs to the `video` group (`72-duo2-video.rules`), like the decoder's: every
-  app can open it ("The encoder for apps" below). Never boot a kernel without `0208`-`0272` with this
+  app can open it ("The encoder for apps" below). The rule is in the image and in the package
+  `openduo-kernel-surface-duo2`, so it comes with a kernel that is made for it. Never boot a kernel without `0208`-`0272` with this
   rule. To find a node, read `/sys/class/video4linux/video*/name`.
 
 ## The encoder for apps
