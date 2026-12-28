@@ -5,8 +5,8 @@
  * as it goes. In the environment: HEVC=1, CROP=1 (select WIDTH x HEIGHT within
  * the aligned frame), REFMT=1 (then set the OUTPUT format once more), RATE=
  * (bit/s), CBR=1, NOISE=N (0 to N - 1 on top of the pattern), FPS= (30),
- * CAPFIRST=1 (start the CAPTURE queue first). Exit 0: every frame came back, and
- * the drain ended.
+ * CAPFIRST=1 (start the CAPTURE queue first). Exit 0: every frame came back,
+ * and the drain ended.
  */
 #include <errno.h>
 #include <fcntl.h>
