@@ -92,6 +92,7 @@ struct session {
 	bool leading_wrong; /* the same, behind a recovery point */
 	bool flushed_all; /* both sides, and no picture since */
 	bool lost_output; /* the next picture is written to nowhere */
+	bool stopped; /* and not unloaded yet */
 	bool drained; /* the end of a drain, and no picture since */
 	bool stands_still; /* flushed then, and not set up again: VP9 gives nothing back */
 	/* What VP9 pictures refer to: the last key picture and the last one */
@@ -102,7 +103,7 @@ struct session {
 	u32 id, codec;
 	/* The stream, or for an encoder both sides of it */
 	u32 width, height, raw_width, raw_height, raw_format;
-	u32 rate_control, frame_rate, b_frames, ltr, layers, max_layers, work_mode;
+	u32 rate_control, frame_rate, b_frames, layers, max_layers, work_mode;
 	unsigned long end_at;
 	ktime_t drained_at; /* the end of a drain was reported */
 	struct queued in[MAX_QUEUE], out[2][MAX_QUEUE];
@@ -521,7 +522,6 @@ static struct iris_inst *shadow(struct session *s)
 		inst->fw_caps[FRAME_RC_ENABLE].value = s->rate_control != HFI_RATE_CONTROL_OFF;
 		inst->hfi_rc_type = s->rate_control;
 		inst->fw_caps[B_FRAME].value = s->b_frames;
-		inst->fw_caps[LTR_COUNT].value = s->ltr;
 		inst->hfi_layer_count = s->max_layers;
 	} else {
 		src->width = s->width;
@@ -728,6 +728,7 @@ static bool encode(struct session *s)
 	if (!s->nout[0])
 		return false;
 	if (b->address == EOS_ADDRESS) {
+		s->drained_at = ktime_get();
 		output_done(s, 0, out, 0, HFI_BUFFERFLAG_EOS, NULL);
 		drop_first(s->out[0], &s->nout[0]);
 		input_done(s, b);
@@ -766,7 +767,11 @@ static bool encode(struct session *s)
 static void set_property(struct session *s, u32 *d)
 {
 	struct hfi_uncompressed_format_select *format = (void *)&d[1];
+	struct hfi_quantization_range_v2 *qp = (void *)&d[1];
 	struct hfi_framesize *size = (void *)&d[1];
+
+	if (s->stopped)
+		violation("property %x for session %x, which is stopped", d[0], s->id);
 
 	switch (d[0]) {
 	case HFI_PROPERTY_PARAM_FRAME_SIZE:
@@ -808,7 +813,18 @@ static void set_property(struct session *s, u32 *d)
 		s->b_frames = d[1];
 		break;
 	case HFI_PROPERTY_PARAM_VENC_LTRMODE:
-		s->ltr = d[1] == HFI_LTR_MODE_DISABLE ? 0 : d[2];
+	case HFI_PROPERTY_CONFIG_VENC_USELTRFRAME:
+	case HFI_PROPERTY_CONFIG_VENC_MARKLTRFRAME:
+		/* What the firmware does without the reference nobody has seen */
+		violation("long term references");
+		break;
+	case HFI_PROPERTY_PARAM_VENC_SESSION_QP_RANGE_V2:
+		if ((qp->min_qp.qp_packed & 0xff) > (qp->max_qp.qp_packed & 0xff))
+			violation("a QP from %x to %x", qp->min_qp.qp_packed, qp->max_qp.qp_packed);
+		break;
+	case HFI_PROPERTY_PARAM_VENC_INTRA_REFRESH:
+		if (d[1] != HFI_INTRA_REFRESH_NONE && !d[2])
+			violation("a refresh of no block");
 		break;
 	case HFI_PROPERTY_PARAM_VENC_HIER_P_MAX_NUM_ENH_LAYER:
 		if (s->loaded)
@@ -825,6 +841,8 @@ static void set_property(struct session *s, u32 *d)
 
 static void queue_input(struct session *s, struct queued *b)
 {
+	if (s->stopped)
+		violation("input for session %x, which is stopped", s->id);
 	if (s->encoder && !s->loaded)
 		violation("a picture for session %x without resources", s->id);
 	/* Seen on the phone: a division by it */
@@ -975,15 +993,16 @@ static void command(void)
 	case HFI_CMD_SESSION_STOP:
 		memset(s->refs, 0, sizeof(s->refs));
 		/* Seen on the phone, after a drain without a flush */
-		if (!s->encoder && !s->paused)
+		if (!s->paused)
 			flush(s, false);
+		s->stopped = true;
 		s->nin = s->nout[0] = s->nout[1] = s->nkept = 0;
 		s->paused = false;
 		if (!one_of(mute_every))
 			answer(HFI_MSG_SESSION_STOP, id, 0);
 		break;
 	case HFI_CMD_SESSION_RELEASE_RESOURCES:
-		s->loaded = s->flushed = s->parsed = false;
+		s->loaded = s->flushed = s->parsed = s->stopped = false;
 		answer(HFI_MSG_SESSION_RELEASE_RESOURCES, id, 0);
 		break;
 	case HFI_CMD_SESSION_FLUSH:
@@ -995,7 +1014,7 @@ static void command(void)
 		s->reported = s->paused;
 		s->parsed = false;
 		/* Seen on the phone: 1 of some 30,000 of them was never answered */
-		if (!s->encoder && ((struct hfi_session_flush_pkt *)h)->flush_type != HFI_FLUSH_ALL &&
+		if (((struct hfi_session_flush_pkt *)h)->flush_type != HFI_FLUSH_ALL &&
 		    ktime_us_delta(ktime_get(), s->drained_at) < 900)
 			violation("a flush while session %x ends a drain", id);
 		if (((struct hfi_session_flush_pkt *)h)->flush_type == HFI_FLUSH_ALL) {
@@ -1031,6 +1050,8 @@ static void command(void)
 		struct hfi_session_fill_buffer_pkt *p = (void *)h;
 		u32 stream = s->encoder ? 0 : p->stream_id;
 
+		if (s->stopped)
+			violation("a buffer for session %x, which is stopped", id);
 		if (s->encoder && !s->loaded)
 			violation("a buffer for session %x without resources", id);
 		/* Seen on the phone: an error that ends the session */

@@ -1,0 +1,192 @@
+From b7740a16b6d9511690b07d2d1948cd2d0cc7cfcb Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 23:36:12 +0100
+Subject: [PATCH 255/269] media: iris: check the sizes that an encoder client
+ asks for
+
+Only the raw size was checked, and only when the queues start. The size
+of the stream was not: any number was taken, also one so large that the
+size of the buffers overflows to something small, and one larger than
+the picture, at which the Gen1 firmware crashes. A new raw format or a
+new crop also changed the size of the stream while the capture queue had
+buffers for the old one, or while the firmware was encoding. And the
+crop was changed without the lock.
+
+Limit the sizes to those of the hardware in VIDIOC_TRY_FMT, refuse a new
+raw size or crop while there are capture buffers or the raw queue runs
+or starts, make the crop an even number of samples and no smaller than
+the hardware takes, take the lock for it, and refuse to start a Gen1
+encoder with a stream larger than the picture.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vb2.c  |  6 +++
+ drivers/media/platform/qcom/iris/iris_venc.c | 57 ++++++++++++++++++--
+ drivers/media/platform/qcom/iris/iris_venc.h |  1 +
+ drivers/media/platform/qcom/iris/iris_vidc.c | 11 ++--
+ 4 files changed, 66 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index 00bc2a02a2ba..afa253723d38 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -212,6 +212,12 @@ int iris_vb2_start_streaming(struct vb2_queue *q, unsigned int count)
+ 	if (ret)
+ 		goto error;
+ 
++	if (inst->domain == ENCODER) {
++		ret = iris_venc_check_scaling(inst);
++		if (ret)
++			goto error;
++	}
++
+ 	if (V4L2_TYPE_IS_OUTPUT(q->type)) {
+ 		if (inst->domain == DECODER)
+ 			ret = iris_vdec_streamon_input(inst);
+diff --git a/drivers/media/platform/qcom/iris/iris_venc.c b/drivers/media/platform/qcom/iris/iris_venc.c
+index 7c4996f57542..692037b6729e 100644
+--- a/drivers/media/platform/qcom/iris/iris_venc.c
++++ b/drivers/media/platform/qcom/iris/iris_venc.c
+@@ -168,6 +168,7 @@ int iris_venc_enum_fmt(struct iris_inst *inst, struct v4l2_fmtdesc *f)
+ 
+ int iris_venc_try_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ {
++	struct platform_inst_caps *caps = inst->core->iris_platform_data->inst_caps;
+ 	struct v4l2_pix_format_mplane *pixmp = &f->fmt.pix_mp;
+ 	struct v4l2_format *f_inst;
+ 	bool supported;
+@@ -190,11 +191,19 @@ int iris_venc_try_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ 			f->fmt.pix_mp.height = f_inst->fmt.pix_mp.height;
+ 			f->fmt.pix_mp.pixelformat = f_inst->fmt.pix_mp.pixelformat;
+ 		}
++		/* No size given: no scaling */
++		if (!pixmp->width || !pixmp->height) {
++			pixmp->width = inst->fmt_src->fmt.pix_mp.width;
++			pixmp->height = inst->fmt_src->fmt.pix_mp.height;
++		}
+ 		break;
+ 	default:
+ 		return -EINVAL;
+ 	}
+ 
++	pixmp->width = clamp(pixmp->width, caps->min_frame_width, caps->max_frame_width);
++	pixmp->height = clamp(pixmp->height, caps->min_frame_height, caps->max_frame_height);
++
+ 	if (pixmp->field == V4L2_FIELD_ANY)
+ 		pixmp->field = V4L2_FIELD_NONE;
+ 
+@@ -307,13 +316,21 @@ static int iris_venc_s_fmt_input(struct iris_inst *inst, struct v4l2_format *f)
+ 	return 0;
+ }
+ 
+-int iris_venc_s_fmt(struct iris_inst *inst, struct v4l2_format *f)
++/*
++ * The size of the raw picture and of the crop decide about the size of the
++ * stream, and with it about the buffers of both queues and the internal ones:
++ * no change while the capture queue has buffers, or while the firmware works.
++ */
++static bool iris_venc_size_is_fixed(struct iris_inst *inst)
+ {
+-	struct vb2_queue *q;
+-
+-	q = v4l2_m2m_get_vq(inst->m2m_ctx, f->type);
++	return vb2_is_busy(v4l2_m2m_get_dst_vq(inst->m2m_ctx)) ||
++		iris_queue_is_active(v4l2_m2m_get_src_vq(inst->m2m_ctx));
++}
+ 
+-	if (vb2_is_busy(q))
++int iris_venc_s_fmt(struct iris_inst *inst, struct v4l2_format *f)
++{
++	if (vb2_is_busy(v4l2_m2m_get_vq(inst->m2m_ctx, f->type)) ||
++	    iris_venc_size_is_fixed(inst))
+ 		return -EBUSY;
+ 
+ 	switch (f->type) {
+@@ -352,13 +369,23 @@ int iris_venc_subscribe_event(struct iris_inst *inst,
+ 
+ int iris_venc_s_selection(struct iris_inst *inst, struct v4l2_selection *s)
+ {
++	struct platform_inst_caps *caps = inst->core->iris_platform_data->inst_caps;
++
+ 	if (s->type != V4L2_BUF_TYPE_VIDEO_OUTPUT)
+ 		return -EINVAL;
+ 
++	if (iris_venc_size_is_fixed(inst))
++		return -EBUSY;
++
+ 	switch (s->target) {
+ 	case V4L2_SEL_TGT_CROP:
+ 		s->r.left = 0;
+ 		s->r.top = 0;
++		/* The chroma of 4:2:0 has half the size: whole samples of it */
++		s->r.width = clamp(s->r.width, caps->min_frame_width, S32_MAX - 1U);
++		s->r.width = round_up(s->r.width, 2);
++		s->r.height = clamp(s->r.height, caps->min_frame_height, S32_MAX - 1U);
++		s->r.height = round_up(s->r.height, 2);
+ 
+ 		if (s->r.width > inst->fmt_src->fmt.pix_mp.width ||
+ 		    s->r.height > inst->fmt_src->fmt.pix_mp.height)
+@@ -462,6 +489,26 @@ int iris_venc_g_param(struct iris_inst *inst, struct v4l2_streamparm *s_parm)
+ 	return 0;
+ }
+ 
++/*
++ * The Gen1 firmware scales down only: asked for a stream larger than the
++ * picture, it crashes (Err_Fatal in venus_venc_hal.c).
++ */
++int iris_venc_check_scaling(struct iris_inst *inst)
++{
++	struct platform_inst_caps *caps = inst->core->iris_platform_data->inst_caps;
++	struct v4l2_pix_format_mplane *src = &inst->fmt_src->fmt.pix_mp;
++	struct v4l2_pix_format_mplane *dst = &inst->fmt_dst->fmt.pix_mp;
++
++	if (dst->width < caps->min_frame_width || dst->height < caps->min_frame_height)
++		return -EINVAL;
++
++	if (inst->core->iris_firmware_data == &iris_hfi_gen1_data &&
++	    (dst->width > src->width || dst->height > src->height))
++		return -EINVAL;
++
++	return 0;
++}
++
+ int iris_venc_streamon_input(struct iris_inst *inst)
+ {
+ 	int ret;
+diff --git a/drivers/media/platform/qcom/iris/iris_venc.h b/drivers/media/platform/qcom/iris/iris_venc.h
+index 00c1716b2747..bf30d48c53f5 100644
+--- a/drivers/media/platform/qcom/iris/iris_venc.h
++++ b/drivers/media/platform/qcom/iris/iris_venc.h
+@@ -17,6 +17,7 @@ int iris_venc_subscribe_event(struct iris_inst *inst, const struct v4l2_event_su
+ int iris_venc_s_selection(struct iris_inst *inst, struct v4l2_selection *s);
+ int iris_venc_g_param(struct iris_inst *inst, struct v4l2_streamparm *s_parm);
+ int iris_venc_s_param(struct iris_inst *inst, struct v4l2_streamparm *s_parm);
++int iris_venc_check_scaling(struct iris_inst *inst);
+ int iris_venc_streamon_input(struct iris_inst *inst);
+ int iris_venc_streamon_output(struct iris_inst *inst);
+ int iris_venc_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf);
+diff --git a/drivers/media/platform/qcom/iris/iris_vidc.c b/drivers/media/platform/qcom/iris/iris_vidc.c
+index bf55b592b917..cc761999083c 100644
+--- a/drivers/media/platform/qcom/iris/iris_vidc.c
++++ b/drivers/media/platform/qcom/iris/iris_vidc.c
+@@ -570,13 +570,16 @@ static int iris_g_selection(struct file *filp, void *fh, struct v4l2_selection *
+ static int iris_s_selection(struct file *filp, void *fh, struct v4l2_selection *s)
+ {
+ 	struct iris_inst *inst = iris_get_inst(filp);
++	int ret;
+ 
+-	if (inst->domain == DECODER)
++	if (inst->domain != ENCODER)
+ 		return -EINVAL;
+-	else if (inst->domain == ENCODER)
+-		return iris_venc_s_selection(inst, s);
+ 
+-	return -EINVAL;
++	mutex_lock(&inst->lock);
++	ret = iris_venc_s_selection(inst, s);
++	mutex_unlock(&inst->lock);
++
++	return ret;
+ }
+ 
+ static int iris_subscribe_event(struct v4l2_fh *fh, const struct v4l2_event_subscription *sub)

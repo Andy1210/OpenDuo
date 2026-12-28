@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Hardware video ENCODING on the phone (iris), for a kernel with
-# patches 0208-0215. Without 0208-0211 the first frame resets the phone, so
+# patches 0208-0272. Without 0208-0211 the first frame resets the phone, so
 # nothing here opens the encoder without the "non-pixel" node.
 #
 #   scripts/duo2-encoder-test short       everything in one go, about 20 minutes:
@@ -10,7 +10,7 @@
 #   scripts/duo2-encoder-test try         boot the test kernel ONCE (duo2-try)
 #   scripts/duo2-encoder-test run [STEP...]   all steps, or these, in order:
 #       small h720 h1080 hevc uhd crop gst two both kill midsleep reload
-#       suspend seek vp9seek opens decoder long
+#       suspend seek vp9seek opens decoder rounds long
 #   scripts/duo2-encoder-test back        reboot to the known-good kernel and
 #                                         remove the test kernel
 #
@@ -26,8 +26,8 @@
 # No step crashes the firmware on purpose: the driver has no switch for it.
 set -euo pipefail
 . "$(dirname "$0")/lib/remote.sh"
-ALL="small h720 h1080 hevc uhd crop gst two both kill midsleep reload suspend seek vp9seek opens decoder long"
-SHORT="small h1080 hevc uhd crop gst two kill midsleep reload vp9seek opens decoder"
+ALL="small h720 h1080 hevc uhd rate crop gst two both kill midsleep reload suspend seek vp9seek opens decoder rounds long"
+SHORT="small h1080 hevc uhd rate crop gst two kill midsleep reload vp9seek opens decoder rounds"
 
 step_part() { cat <<'EOF'
 small)
@@ -40,6 +40,27 @@ hevc)
     enc 1280 720 300 HEVC=1; enc 1920 1080 300 HEVC=1 ;;
 uhd)
     enc 3840 2160 300; enc 3840 2160 300 HEVC=1 ;;
+rate) # pictures that need more than they are allowed: is the bit rate kept?
+    # Before 0270 it was 12 to 50 times too high, whichever queue was started first
+    for c in "RATE=8000000" "RATE=8000000 CAPFIRST=1" "RATE=2000000" "RATE=8000000 CBR=1" "RATE=8000000 FPS=60" \
+        "RATE=8000000 HEVC=1" "RATE=8000000 HEVC=1 CAPFIRST=1" "RATE=2000000 HEVC=1 CBR=1"; do
+        enc 1280 720 300 "NOISE=100 $c"
+        r=${c#RATE=} r=${r%% *} f=30
+        case $c in *FPS=60*) f=60 ;; esac
+        k=$(($(stat -c %s a.bin) * 8 * f / 300))
+        say "$c: $((k / 1000)) kbit/s"
+        [ $k -ge $((r / 2)) ] && [ $k -le $((r * 3 / 2)) ] || end "FAILED: the bit rate is not kept"
+    done
+    # GStreamer's timestamps only count the pictures, one per second
+    for f in 30 60; do
+        timeout -k 5 60 gst-launch-1.0 -q videotestsrc num-buffers=300 pattern=snow \
+            ! video/x-raw,format=NV12,width=1280,height=720,framerate=$f/1 ! v4l2h264enc extra-controls=c,video_bitrate=8000000 \
+            ! "video/x-h264,level=(string)4.2" ! h264parse ! filesink location=g.bin < /dev/null &
+        watch $! || end "FAILED: GStreamer"
+        k=$(($(stat -c %s g.bin) * 8 * f / 300))
+        say "GStreamer, $f frames/s: $((k / 1000)) kbit/s"
+        [ $k -ge 4000000 ] && [ $k -le 12000000 ] || end "FAILED: the bit rate is not kept"
+    done ;;
 crop) # the stream has to say the selected size (0213), with the right picture in it
     cat > pix.py <<'PY'
 import subprocess, sys
@@ -65,8 +86,8 @@ PY
             [ "$(size a.bin | cut -d, -f2,3)" = "${s/ /,}" ] || end "FAILED: $c says $(size a.bin), not $s"
             python3 pix.py $s || end "FAILED: $c: wrong pictures"
             # OUTPUT set again after the selection: whole blocks, and no upscaling.
-            # Not at 320 x 240: there the driver then refuses the CAPTURE buffers
-            [ "$s" = "320 240" ] || enc $s 30 "CROP=1 REFMT=1 $c=1"
+            # At 320 x 240 the driver refused the CAPTURE buffers before 0218
+            enc $s 30 "CROP=1 REFMT=1 $c=1"
         done
     done ;;
 gst)
@@ -174,6 +195,9 @@ opens) # open() of the decoder all the time, while encoders start, stop and die
     kill -0 $o || end "FAILED: the open() loop ended"
     kill $o; wait $o 2>/dev/null
     [ ! -s opens.err ] || { sort opens.err | uniq -c | head -5; end "FAILED: an open() failed"; } ;;
+rounds) # 50 STREAMOFF / STREAMON of both queues, resets, other sizes on one node
+    timeout -k 5 140 ./encoder-stress cases 1 0 calls.log & watch $! || { tail -n 15 calls.log; end "FAILED: encoder-stress cases"; }
+    rm calls.log ;;
 long)
     say "before: $(hot) C"
     timeout -k 5 330 ./encoder-test 1920 1080 9000 33 1.bin & p=$!
@@ -188,7 +212,7 @@ EOF
 }
 
 limit() { # seconds
-    case $1 in long) echo 480 ;; suspend | decoder) echo 420 ;; h1080 | uhd | gst | seek | reload | midsleep | vp9seek | opens) echo 240 ;; *) echo 150 ;; esac
+    case $1 in long) echo 480 ;; suspend | decoder) echo 420 ;; h1080 | uhd | rate | gst | seek | reload | midsleep | vp9seek | opens) echo 240 ;; *) echo 150 ;; esac
 }
 
 # shellcheck source=lib/video-steps.sh

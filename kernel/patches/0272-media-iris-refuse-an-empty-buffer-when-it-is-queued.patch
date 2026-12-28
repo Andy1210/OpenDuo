@@ -1,0 +1,47 @@
+From 5c46101a4bd4d3865d30e734451ee39300640399 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Mon, 28 Dec 2026 14:16:17 +0100
+Subject: [PATCH 272/272] media: iris: refuse an empty buffer when it is queued
+
+For a DMABUF that comes with neither its length nor the bytes used, an
+OUTPUT buffer reaches the driver with no data in it. VIDIOC_QBUF took it,
+and it was only refused on its way to the firmware, which ended the
+session. If the queue had not started yet, the buffer went back to vb2 as
+an error right before start_streaming() failed, and vb2 warned about a
+done list that was not empty. Any client can do that with two calls.
+
+Refuse such a buffer in buf_prepare(). For what else can go wrong with a
+buffer before the start, keep it for the error path of start_streaming(),
+which returns it as vb2 wants it.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vb2.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index 3e9bf65197bd..0b8a2cf6fdc9 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -310,6 +310,9 @@ int iris_vb2_buf_prepare(struct vb2_buffer *vb)
+ 			vbuf->field = V4L2_FIELD_NONE;
+ 		if (vbuf->field != V4L2_FIELD_NONE)
+ 			return -EINVAL;
++		/* Refused here, the session goes on; in buf_queue() it would end */
++		if (!vb->planes[0].bytesused)
++			return -EINVAL;
+ 		/*
+ 		 * The picture has the size of the format wherever it begins:
+ 		 * with an offset the hardware reads past the end of the buffer.
+@@ -418,6 +421,11 @@ void iris_vb2_buf_queue(struct vb2_buffer *vb2)
+ exit:
+ 	if (ret) {
+ 		iris_inst_change_state(inst, IRIS_INST_ERROR);
++		/* As above: start_streaming() is next, and gives it back as QUEUED */
++		if (!vb2_start_streaming_called(vb2->vb2_queue)) {
++			v4l2_m2m_buf_queue(m2m_ctx, vbuf);
++			goto unlock;
++		}
+ 		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
+ 		iris_vb2_queue_error(inst);
+ 	}

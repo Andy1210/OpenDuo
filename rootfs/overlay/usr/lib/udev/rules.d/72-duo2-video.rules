@@ -1,8 +1,7 @@
-# duo2-os: the video core's ENCODER node (iris, "qcom-iris-encoder") is
-# root's only. On a kernel without patches 0208-0211 the first frame given
-# to it resets the phone; with them it worked in tests on one phone, which
-# also survived five crashes of the video firmware at the first frame. That is
-# little for a path where a mistake resets the phone, so it stays root's
-# (docs/hardware/video.md). Nothing
-# installed needs it. The decoder node stays the video group's (the GUI user, the players).
-SUBSYSTEM=="video4linux", ATTR{name}=="qcom-iris-encoder", GROUP="root", MODE="0600", TAG-="uaccess", TAG-="seat"
+# duo2-os: the video core's ENCODER node (iris, "qcom-iris-encoder") belongs to
+# the video group, like the decoder's: the GUI user, and so every app. It needs
+# a kernel with patches 0208-0272: before 0211 the first frame given to it
+# resets the phone, before 0272 an app could make the hardware reach outside its
+# buffers (docs/hardware/video.md). No uaccess: the GUI session has no logind
+# seat.
+SUBSYSTEM=="video4linux", ATTR{name}=="qcom-iris-encoder", GROUP="video", MODE="0660", TAG-="uaccess", TAG-="seat"

@@ -1,0 +1,46 @@
+From 4f634e7e6014c1ae5ed377650a816c07ce98daed Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Mon, 28 Dec 2026 11:53:20 +0100
+Subject: [PATCH 271/272] media: iris: encoder: the raw frame interval sets the
+ coded one
+
+The V4L2 encoder interface says that VIDIOC_S_PARM on the OUTPUT queue
+also sets the frame interval of the CAPTURE queue. The driver kept the two
+apart, and the firmware gets only the latter: a client that sets the first
+alone was coded as 30 frames/s whatever it asked for, with twice the bit
+rate at 60.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_venc.c | 11 +++++------
+ 1 file changed, 5 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_venc.c b/drivers/media/platform/qcom/iris/iris_venc.c
+index 542f538b0976..cfe2e9f93b00 100644
+--- a/drivers/media/platform/qcom/iris/iris_venc.c
++++ b/drivers/media/platform/qcom/iris/iris_venc.c
+@@ -448,9 +448,9 @@ int iris_venc_s_param(struct iris_inst *inst, struct v4l2_streamparm *s_parm)
+ 		goto reset_rate;
+ 	}
+ 
+-	if (is_frame_rate)
+-		inst->frame_rate = fps;
+-	else
++	/* The interval of the raw pictures sets that of the coded ones, too */
++	inst->frame_rate = fps;
++	if (!is_frame_rate)
+ 		inst->operating_rate = fps;
+ 
+ 	if ((s_parm->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE && vb2_is_streaming(src_q)) ||
+@@ -467,9 +467,8 @@ int iris_venc_s_param(struct iris_inst *inst, struct v4l2_streamparm *s_parm)
+ 
+ reset_rate:
+ 	if (ret) {
+-		if (is_frame_rate)
+-			inst->frame_rate = default_rate;
+-		else
++		inst->frame_rate = default_rate;
++		if (!is_frame_rate)
+ 			inst->operating_rate = default_rate;
+ 	}
+ 

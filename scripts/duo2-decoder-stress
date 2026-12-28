@@ -56,6 +56,7 @@ BAD='cut here|WARNING:|BUG:|Oops|Internal error|blocked for more|soft lockup|rcu
 CRASH='qcom-iris.*(watchdog|sys error)'
 MARK="duo2-decoder-stress $$ $(date +%s)"
 FAKE="fake error of duo2-decoder-stress"
+FAKES="fake error of duo2-(encoder|decoder)-stress"
 
 say() { echo "[$PART] $*"; }
 node() { # the numbers change from boot to boot
@@ -70,7 +71,8 @@ REL=$2 SEED=$3 T='' KMSG=''
 
 # Followed all the time, from before the first call on: the kernel's own buffer
 # goes round. The fake errors of other runs do not count.
-count() { grep -E "$1" "$2" | grep -vE "$FAKE" | wc -l; }
+# Without the fake errors, also those of the other script in the same boot
+count() { grep -E "$1" "$2" | grep -vE "$FAKES" | wc -l; }
 bad() { echo $(($(count "$BAD" kmsg) + $(grep -E "$BAD" kmsg | grep -c "$MARK, in the run"))); }
 crashes() { count "$CRASH" kmsg; }
 # The kernel log of the whole boot, by another way than the follower: the
@@ -135,7 +137,7 @@ done
 N=$(node) || stop "no decoder node"
 whole_boot
 if [ "$(count "$BAD" boot)" != 0 ]; then
-    grep -E "$BAD" boot | grep -v "$FAKE" | sort | uniq -c | sort -rn | head -5
+    grep -E "$BAD" boot | grep -vE "$FAKES" | sort | uniq -c | sort -rn | head -5
     [ -n "${EARLIER:-}" ] || stop "the kernel's log has errors from before the start: restart the phone"
 fi
 EARLIER_BAD=$(count "$BAD" boot)

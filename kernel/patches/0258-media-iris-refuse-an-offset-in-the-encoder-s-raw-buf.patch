@@ -1,0 +1,37 @@
+From 96e34d64f270b6bfec2e2abd61555589b51909ea Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 23:36:59 +0100
+Subject: [PATCH 258/269] media: iris: refuse an offset in the encoder's raw
+ buffers
+
+The data_offset of a raw buffer goes to the firmware as the start of the
+picture, while its size is that of the format, whatever is left of the
+buffer. With an offset, which vb2 only compares with bytesused, the
+hardware reads past the end of the buffer. All clients share one address
+space there: it can encode the picture of another one into the stream.
+
+Refuse an offset. The strides leave no room for one in a buffer of the
+size that the driver asks for.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_vb2.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index 4394f88cf2ac..3e9bf65197bd 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -310,6 +310,12 @@ int iris_vb2_buf_prepare(struct vb2_buffer *vb)
+ 			vbuf->field = V4L2_FIELD_NONE;
+ 		if (vbuf->field != V4L2_FIELD_NONE)
+ 			return -EINVAL;
++		/*
++		 * The picture has the size of the format wherever it begins:
++		 * with an offset the hardware reads past the end of the buffer.
++		 */
++		if (inst->domain == ENCODER && vb->planes[0].data_offset)
++			return -EINVAL;
+ 	}
+ 
+ 	if (!(inst->sub_state & IRIS_INST_SUB_DRC)) {

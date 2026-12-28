@@ -1,0 +1,375 @@
+From e3d444b1000033b268d2361f10a8de0e8c7ab19a Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 01:49:15 +0100
+Subject: [PATCH 262/269] media: iris: give the ARP buffers of lost sessions
+ back
+
+A session whose end the firmware does not confirm keeps its ARP buffer
+assigned to the non-pixel VM until the core is taken down. That happened
+more often than needed, and nothing took the core down for it:
+
+- After a stop that failed the driver sends the end of the session, and
+  does not wait. The close waits for the answer to that one now, and goes
+  on waiting if the answer was to something else.
+
+- The end can be confirmed after the wait. Give the buffer back then. The
+  ids of sessions are never used again, so it is known whose end that was.
+
+What is left goes back with a restart of the core, at the next time that
+the device is opened and nobody else has it open, once there are eight of
+these buffers. Start no further encoder session with 32 of them, 6.4 MB:
+that is only reached while somebody keeps the device open all the time.
+
+If there is no ARP buffer, the start of the capture queue has failed as
+for any other reason: stop the session, too.
+
+The buffer goes back in no other case than before: the end was confirmed,
+or the core is down.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../media/platform/qcom/iris/iris_buffer.c    |  2 +-
+ .../qcom/iris/iris_hfi_gen1_command.c         |  6 +-
+ .../qcom/iris/iris_hfi_gen1_response.c        | 10 +++
+ .../media/platform/qcom/iris/iris_instance.h  |  2 +-
+ .../media/platform/qcom/iris/iris_non_pixel.c | 70 +++++++++++++++++--
+ .../media/platform/qcom/iris/iris_non_pixel.h |  5 +-
+ drivers/media/platform/qcom/iris/iris_venc.c  |  2 +-
+ drivers/media/platform/qcom/iris/iris_vidc.c  | 52 +++++++++-----
+ 8 files changed, 117 insertions(+), 32 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+index d52d20dfb9be..a4e3ada38d32 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -942,7 +942,7 @@ void iris_destroy_internal_buffer(struct iris_inst *inst, struct iris_buffer *bu
+ 
+ 	list_del(&buffer->list);
+ 	if (buffer->non_pixel)
+-		iris_non_pixel_free(core, buffer, inst->session_lost);
++		iris_non_pixel_free(inst, buffer);
+ 	else
+ 		dma_free_attrs(core->dev, buffer->buffer_size, buffer->kvaddr,
+ 			       buffer->device_addr, buffer->dma_attrs);
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 9ade9255290f..8ad9088d5979 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -161,6 +161,8 @@ static int iris_hfi_gen1_session_open(struct iris_inst *inst)
+ 	packet.session_codec = codec;
+ 
+ 	inst->session_boot = READ_ONCE(inst->core->boot_count);
++	/* From here on only the end of the session says that the hardware is done */
++	inst->session_lost = true;
+ 	inst->session_ending = false;
+ 
+ 	reinit_completion(&inst->completion);
+@@ -189,10 +191,8 @@ static int iris_hfi_gen1_session_close(struct iris_inst *inst)
+ 	iris_hfi_gen1_packet_session_cmd(inst, &packet, HFI_CMD_SYS_SESSION_END);
+ 
+ 	ret = iris_hfi_queue_cmd_write(inst, &packet, packet.shdr.hdr.size);
+-	if (!ret) {
+-		inst->session_lost = true;
++	if (!ret)
+ 		inst->session_ending = true;
+-	}
+ 
+ 	return ret;
+ }
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index 4593998793f7..e6db49a6c020 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -12,6 +12,7 @@
+ #include "iris_hfi_gen1.h"
+ #include "iris_hfi_gen1_defines.h"
+ #include "iris_instance.h"
++#include "iris_non_pixel.h"
+ #include "iris_vdec.h"
+ #include "iris_vpu_buffer.h"
+ #include "iris_vpu_common.h"
+@@ -805,6 +806,15 @@ static void iris_hfi_gen1_handle_response(struct iris_core *core, void *response
+ 	default:
+ 		pkt = (struct hfi_session_pkt *)hdr;
+ 		inst = iris_get_instance(core, pkt->shdr.session_id);
++		if (!inst && hdr->pkt_type == HFI_MSG_SYS_SESSION_END) {
++			struct hfi_msg_session_hdr_pkt *shdr;
++
++			shdr = (struct hfi_msg_session_hdr_pkt *)hdr;
++			/* It came too late for the one who closed the session */
++			if (shdr->error_type == HFI_ERR_NONE)
++				iris_non_pixel_session_ended(core, pkt->shdr.session_id);
++			return;
++		}
+ 		if (!inst) {
+ 			dev_warn(dev, "no valid instance(pkt session_id:%x, pkt:%x)\n",
+ 				 pkt->shdr.session_id,
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index 00329c695179..f82c29f9989c 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -98,7 +98,7 @@ struct iris_saved_format {
+  * @held_before_drain: how many of the bitstream buffers kept back belong before it
+  * @prev_format: the format before the last source change in the middle of a stream
+  * @session_used: the firmware session has been started before
+- * @session_lost: the session was closed and the firmware has not confirmed its end
++ * @session_lost: the firmware was asked for the session and has not confirmed its end
+  * @session_ending: the firmware was asked to end the session
+  * @session_stopping: the firmware was asked to stop the session
+  * @session_stale: the firmware session knows a format that is not the client's
+diff --git a/drivers/media/platform/qcom/iris/iris_non_pixel.c b/drivers/media/platform/qcom/iris/iris_non_pixel.c
+index eee4e9a05cfc..772ce72bd4fd 100644
+--- a/drivers/media/platform/qcom/iris/iris_non_pixel.c
++++ b/drivers/media/platform/qcom/iris/iris_non_pixel.c
+@@ -18,16 +18,21 @@
+ 
+ #include "iris_buffer.h"
+ #include "iris_core.h"
++#include "iris_instance.h"
+ #include "iris_non_pixel.h"
+ 
+ /* The range the firmware is told to protect as non-pixel (cp_nonpixel_*) */
+ #define NON_PIXEL_IOVA_START	0x01000000
+ #define NON_PIXEL_IOVA_END	0x25800000
++/* Buffers kept for sessions without an end: restart the core, start no encoder */
++#define NON_PIXEL_RESTART_KEPT	8
++#define NON_PIXEL_MAX_KEPT	32
+ 
+ struct iris_non_pixel_buffer {
+ 	struct list_head list;
+ 	struct sg_table *sgt;
+ 	size_t size;
++	u32 session_id;
+ };
+ 
+ bool iris_non_pixel_needed(struct iris_core *core)
+@@ -69,6 +74,27 @@ static int iris_non_pixel_reclaim(struct sg_table *sgt, unsigned int nents)
+ 	return err;
+ }
+ 
++/* With core->lock held */
++bool iris_non_pixel_restart_wanted(struct iris_core *core)
++{
++	return list_count_nodes(&core->non_pixel_deferred) >= NON_PIXEL_RESTART_KEPT;
++}
++
++/*
++ * The buffers kept for sessions without an end pile up while the core is in
++ * use, and a client can cause that again and again.
++ */
++static bool iris_non_pixel_too_many_kept(struct iris_core *core)
++{
++	size_t kept;
++
++	mutex_lock(&core->lock);
++	kept = list_count_nodes(&core->non_pixel_deferred);
++	mutex_unlock(&core->lock);
++
++	return kept >= NON_PIXEL_MAX_KEPT;
++}
++
+ int iris_non_pixel_alloc(struct iris_core *core, struct iris_buffer *buffer)
+ {
+ 	static const struct qcom_scm_vmperm perm = {
+@@ -88,6 +114,11 @@ int iris_non_pixel_alloc(struct iris_core *core, struct iris_buffer *buffer)
+ 	}
+ 	dev = &core->non_pixel_pdev->dev;
+ 
++	if (iris_non_pixel_too_many_kept(core)) {
++		dev_err_ratelimited(dev, "too many sessions without an end: no more encoding\n");
++		return -ENOMEM;
++	}
++
+ 	np = kzalloc_obj(*np);
+ 	if (!np)
+ 		return -ENOMEM;
+@@ -141,19 +172,25 @@ static void iris_non_pixel_release(struct iris_core *core, struct iris_non_pixel
+ }
+ 
+ /*
+- * @in_use: the firmware did not confirm the end of the session. The hardware
+- * may then still write to the buffer: keep it until the core is taken down,
+- * which is at the recovery from a crash or when the driver is removed. A runtime
+- * suspend is not enough: the firmware goes on with its sessions after it.
++ * If the firmware did not confirm the end of the session, the hardware may still
++ * write to the buffer: keep it until that comes after all, or until the core is
++ * taken down, which is at the recovery from a crash, when nobody has the device
++ * open, or when the driver is removed. If that was before now, nobody writes to
++ * it any more. A runtime suspend is not enough: the firmware goes on with its
++ * sessions after it.
+  */
+-void iris_non_pixel_free(struct iris_core *core, struct iris_buffer *buffer, bool in_use)
++void iris_non_pixel_free(struct iris_inst *inst, struct iris_buffer *buffer)
+ {
+ 	struct iris_non_pixel_buffer *np = buffer->non_pixel;
++	struct iris_core *core = inst->core;
+ 
+ 	buffer->non_pixel = NULL;
++	np->session_id = inst->session_id;
+ 
+ 	mutex_lock(&core->lock);
+-	if (core->state == IRIS_CORE_ERROR || (in_use && core->state != IRIS_CORE_DEINIT)) {
++	if (inst->session_boot == core->boot_count &&
++	    (core->state == IRIS_CORE_ERROR ||
++	     (inst->session_lost && core->state != IRIS_CORE_DEINIT))) {
+ 		list_add_tail(&np->list, &core->non_pixel_deferred);
+ 		np = NULL;
+ 	}
+@@ -163,6 +200,27 @@ void iris_non_pixel_free(struct iris_core *core, struct iris_buffer *buffer, boo
+ 		iris_non_pixel_release(core, np);
+ }
+ 
++/* The firmware confirmed the end of a session that is closed by now */
++void iris_non_pixel_session_ended(struct iris_core *core, u32 session_id)
++{
++	struct iris_non_pixel_buffer *np, *next;
++	LIST_HEAD(ended);
++
++	mutex_lock(&core->lock);
++	if (core->state == IRIS_CORE_INIT) {
++		list_for_each_entry_safe(np, next, &core->non_pixel_deferred, list) {
++			if (np->session_id == session_id)
++				list_move_tail(&np->list, &ended);
++		}
++	}
++	mutex_unlock(&core->lock);
++
++	list_for_each_entry_safe(np, next, &ended, list) {
++		list_del(&np->list);
++		iris_non_pixel_release(core, np);
++	}
++}
++
+ /* With core->lock held and the core taken down */
+ void iris_non_pixel_free_deferred(struct iris_core *core)
+ {
+diff --git a/drivers/media/platform/qcom/iris/iris_non_pixel.h b/drivers/media/platform/qcom/iris/iris_non_pixel.h
+index 047758353c0b..9c443d265de1 100644
+--- a/drivers/media/platform/qcom/iris/iris_non_pixel.h
++++ b/drivers/media/platform/qcom/iris/iris_non_pixel.h
+@@ -7,6 +7,7 @@
+ 
+ struct iris_buffer;
+ struct iris_core;
++struct iris_inst;
+ struct platform_driver;
+ 
+ extern struct platform_driver iris_non_pixel_driver;
+@@ -15,7 +16,9 @@ bool iris_non_pixel_needed(struct iris_core *core);
+ void iris_non_pixel_init(struct iris_core *core);
+ void iris_non_pixel_deinit(struct iris_core *core);
+ int iris_non_pixel_alloc(struct iris_core *core, struct iris_buffer *buffer);
+-void iris_non_pixel_free(struct iris_core *core, struct iris_buffer *buffer, bool in_use);
++void iris_non_pixel_free(struct iris_inst *inst, struct iris_buffer *buffer);
++void iris_non_pixel_session_ended(struct iris_core *core, u32 session_id);
++bool iris_non_pixel_restart_wanted(struct iris_core *core);
+ void iris_non_pixel_free_deferred(struct iris_core *core);
+ 
+ #endif
+diff --git a/drivers/media/platform/qcom/iris/iris_venc.c b/drivers/media/platform/qcom/iris/iris_venc.c
+index 74a6fa2d1b41..435cc1331249 100644
+--- a/drivers/media/platform/qcom/iris/iris_venc.c
++++ b/drivers/media/platform/qcom/iris/iris_venc.c
+@@ -583,7 +583,7 @@ int iris_venc_streamon_output(struct iris_inst *inst)
+ 
+ 	ret = iris_alloc_and_queue_persist_bufs(inst, BUF_ARP);
+ 	if (ret)
+-		return ret;
++		goto error;
+ 
+ 	iris_get_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+ 
+diff --git a/drivers/media/platform/qcom/iris/iris_vidc.c b/drivers/media/platform/qcom/iris/iris_vidc.c
+index cc761999083c..7c99cc660a96 100644
+--- a/drivers/media/platform/qcom/iris/iris_vidc.c
++++ b/drivers/media/platform/qcom/iris/iris_vidc.c
+@@ -14,6 +14,7 @@
+ #include "iris_ctrls.h"
+ #include "iris_vidc.h"
+ #include "iris_instance.h"
++#include "iris_non_pixel.h"
+ #include "iris_vdec.h"
+ #include "iris_venc.h"
+ #include "iris_vb2.h"
+@@ -147,6 +148,23 @@ iris_m2m_queue_init(void *priv, struct vb2_queue *src_vq, struct vb2_queue *dst_
+ 	return vb2_queue_init(dst_vq);
+ }
+ 
++/*
++ * The ARP buffers of sessions whose end was never confirmed go back when the
++ * core is taken down. Do that once there are some and nobody uses it.
++ */
++static void iris_free_kept_buffers(struct iris_core *core)
++{
++	bool restart;
++
++	mutex_lock(&core->lock);
++	restart = core->state == IRIS_CORE_INIT && list_empty(&core->instances) &&
++		iris_non_pixel_restart_wanted(core);
++	mutex_unlock(&core->lock);
++
++	if (restart)
++		iris_core_deinit(core);
++}
++
+ int iris_open(struct file *filp)
+ {
+ 	struct iris_core *core = video_drvdata(filp);
+@@ -167,6 +185,8 @@ int iris_open(struct file *filp)
+ 	if (ret < 0)
+ 		return ret;
+ 
++	iris_free_kept_buffers(core);
++
+ 	ret = iris_core_init(core);
+ 	if (ret) {
+ 		dev_err(core->dev, "core init failed\n");
+@@ -247,35 +267,29 @@ int iris_open(struct file *filp)
+ static void iris_session_close(struct iris_inst *inst)
+ {
+ 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
+-	bool wait_for_response = true;
+-	int ret;
+ 
+-	if (inst->state == IRIS_INST_DEINIT)
++	if (inst->state == IRIS_INST_DEINIT || inst->core->state != IRIS_CORE_INIT)
+ 		return;
+ 
+ 	/* A stop or a new session that failed has asked for the end already */
+ 	if (inst->session_ending) {
+-		/* A late answer to the command before it ends one wait, too */
+-		while (inst->session_lost && !iris_wait_for_session_response(inst, false))
+-			;
+-		return;
++		if (!inst->session_lost)
++			return;
++	} else {
++		reinit_completion(&inst->completion);
++		if (hfi_ops->session_close(inst))
++			return;
+ 	}
+ 
+-	reinit_completion(&inst->completion);
+-
+ 	/*
+ 	 * Only the firmware can say that the hardware is done with the buffers:
+-	 * the response handler clears this when the session has really ended.
+-	 * An error, or a late answer to another command, ends the wait too.
++	 * the response handler clears session_lost when the session has really
++	 * ended. An error, or a late answer to another command, ends a wait too.
+ 	 */
+-	inst->session_lost = true;
+-
+-	ret = hfi_ops->session_close(inst);
+-	if (ret)
+-		wait_for_response = false;
+-
+-	if (wait_for_response)
+-		iris_wait_for_session_response(inst, false);
++	do {
++		if (iris_wait_for_session_response(inst, false))
++			return;
++	} while (inst->session_lost);
+ }
+ 
+ static void iris_check_num_queued_internal_buffers(struct iris_inst *inst, u32 plane)

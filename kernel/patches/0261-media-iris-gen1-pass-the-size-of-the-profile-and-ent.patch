@@ -1,0 +1,54 @@
+From 4dec4df781b6e47289f45287aaaecbf0a19271ea Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 23:37:48 +0100
+Subject: [PATCH 261/269] media: iris: gen1: pass the size of the profile and
+ entropy properties
+
+The profile with its level, and the entropy mode with its CABAC model,
+are two words each, but the packet is allocated for one: the last word is
+written four bytes past what was asked for. The allocator rounds the
+size up, so nothing was overwritten so far.
+
+Pass the real sizes.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_ctrls.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_ctrls.c b/drivers/media/platform/qcom/iris/iris_ctrls.c
+index f49944390d19..bf3cd1dba74e 100644
+--- a/drivers/media/platform/qcom/iris/iris_ctrls.c
++++ b/drivers/media/platform/qcom/iris/iris_ctrls.c
+@@ -634,7 +634,7 @@ int iris_set_profile_level_gen1(struct iris_inst *inst, enum platform_inst_fw_ca
+ 					     HFI_HOST_FLAGS_NONE,
+ 					     iris_get_port_info(inst, cap_id),
+ 					     HFI_PAYLOAD_U32_ENUM,
+-					     &pl, sizeof(u32));
++					     &pl, sizeof(pl));
+ }
+ 
+ int iris_set_header_mode_gen1(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id)
+@@ -846,19 +846,19 @@ int iris_set_entropy_mode_gen1(struct iris_inst *inst, enum platform_inst_fw_cap
+ 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
+ 	u32 entropy_mode = inst->fw_caps[cap_id].value;
+ 	u32 hfi_id = inst->fw_caps[cap_id].hfi_id;
+-	u32 hfi_val;
++	struct hfi_h264_entropy_control entropy = {};
+ 
+ 	if (inst->codec != V4L2_PIX_FMT_H264)
+ 		return 0;
+ 
+-	hfi_val = (entropy_mode == V4L2_MPEG_VIDEO_H264_ENTROPY_MODE_CAVLC) ?
++	entropy.entropy_mode = (entropy_mode == V4L2_MPEG_VIDEO_H264_ENTROPY_MODE_CAVLC) ?
+ 		HFI_H264_ENTROPY_CAVLC : HFI_H264_ENTROPY_CABAC;
+ 
+ 	return hfi_ops->session_set_property(inst, hfi_id,
+ 					 HFI_HOST_FLAGS_NONE,
+ 				     iris_get_port_info(inst, cap_id),
+ 				     HFI_PAYLOAD_U32,
+-				     &hfi_val, sizeof(u32));
++				     &entropy, sizeof(entropy));
+ }
+ 
+ int iris_set_entropy_mode_gen2(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id)

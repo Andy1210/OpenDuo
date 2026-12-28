@@ -1,0 +1,138 @@
+From 8419d4871ea09c1d5e3bcf3cd2f6ef549591637b Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 01:48:29 +0100
+Subject: [PATCH 257/269] media: iris: check the encoder's buffers before the
+ firmware gets them
+
+A buffer of the encoder is compared with the format at VIDIOC_QBUF, or at
+VIDIOC_PREPARE_BUF, but it goes to the firmware later. Compare again when a
+queue starts, as for the capture queue of the decoder, and refuse to start:
+the hardware would read or write behind the end of the buffer.
+
+One change of the size came without a VIDIOC_S_FMT: above 1280x720 the
+stream needs twice the space when the rate control is off. The format kept
+the old size, and the buffers allocated for it were refused at VIDIOC_QBUF.
+Refresh the format with the control, and refuse the control when the
+buffers are there and too small for it.
+
+And a control that must not change while the firmware works could still be
+changed while the queue was being started.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../media/platform/qcom/iris/iris_buffer.c    | 13 ++++++--
+ drivers/media/platform/qcom/iris/iris_ctrls.c | 33 ++++++++++++++++++-
+ drivers/media/platform/qcom/iris/iris_vb2.c   |  5 ++-
+ drivers/media/platform/qcom/iris/iris_venc.c  |  4 +++
+ 4 files changed, 49 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+index b9438265c33b..d52d20dfb9be 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -1093,9 +1093,18 @@ bool iris_queued_buffers_fit(struct iris_inst *inst, enum iris_buffer_type buf_t
+ 	u32 size = iris_get_buffer_size(inst, buf_type);
+ 	struct v4l2_m2m_buffer *buffer, *n;
+ 
+-	/* A bitstream may come in smaller buffers, a picture not */
+-	if (buf_type == BUF_INPUT)
++	if (buf_type == BUF_INPUT) {
++		/* A bitstream may come in smaller buffers, a picture not */
++		if (inst->domain == DECODER)
++			return true;
++
++		v4l2_m2m_for_each_src_buf_safe(m2m_ctx, buffer, n) {
++			if (vb2_plane_size(&buffer->vb.vb2_buf, 0) < size)
++				return false;
++		}
++
+ 		return true;
++	}
+ 
+ 	v4l2_m2m_for_each_dst_buf_safe(m2m_ctx, buffer, n) {
+ 		if (vb2_plane_size(&buffer->vb.vb2_buf, 0) < size)
+diff --git a/drivers/media/platform/qcom/iris/iris_ctrls.c b/drivers/media/platform/qcom/iris/iris_ctrls.c
+index bf17d310eac0..f49944390d19 100644
+--- a/drivers/media/platform/qcom/iris/iris_ctrls.c
++++ b/drivers/media/platform/qcom/iris/iris_ctrls.c
+@@ -306,6 +306,25 @@ static u32 iris_get_v4l2_id(enum platform_inst_fw_cap_type cap_id)
+ 	}
+ }
+ 
++/*
++ * Without rate control a picture can take more space in the stream. The client
++ * has to know before it allocates the buffers, and not learn it when it queues
++ * them.
++ */
++static int iris_update_bitstream_size(struct iris_inst *inst)
++{
++	struct v4l2_plane_pix_format *plane = &inst->fmt_dst->fmt.pix_mp.plane_fmt[0];
++	u32 size = iris_get_buffer_size(inst, BUF_OUTPUT);
++
++	if (vb2_is_busy(v4l2_m2m_get_dst_vq(inst->m2m_ctx)))
++		return size > plane->sizeimage ? -EBUSY : 0;
++
++	plane->sizeimage = size;
++	inst->buffers[BUF_OUTPUT].size = size;
++
++	return 0;
++}
++
+ static int iris_op_s_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct iris_inst *inst = container_of(ctrl->handler, struct iris_inst, ctrl_handler);
+@@ -319,10 +338,22 @@ static int iris_op_s_ctrl(struct v4l2_ctrl *ctrl)
+ 		return -EINVAL;
+ 
+ 	q = v4l2_m2m_get_src_vq(inst->m2m_ctx);
+-	if (vb2_is_streaming(q) &&
++	if (iris_queue_is_active(q) &&
+ 	    (!(inst->fw_caps[cap_id].flags & CAP_FLAG_DYNAMIC_ALLOWED)))
+ 		return -EINVAL;
+ 
++	if (inst->domain == ENCODER && (cap_id == FRAME_RC_ENABLE || cap_id == BITRATE_MODE)) {
++		s64 prev = cap[cap_id].value;
++		int ret;
++
++		cap[cap_id].value = ctrl->val;
++		ret = iris_update_bitstream_size(inst);
++		if (ret) {
++			cap[cap_id].value = prev;
++			return ret;
++		}
++	}
++
+ 	cap[cap_id].flags |= CAP_FLAG_CLIENT_SET;
+ 
+ 	inst->fw_caps[cap_id].value = ctrl->val;
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index afa253723d38..4394f88cf2ac 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -198,9 +198,8 @@ int iris_vb2_start_streaming(struct vb2_queue *q, unsigned int count)
+ 		return -EBUSY;
+ 	}
+ 
+-	/* The hardware would write behind the end of them. The session is fine. */
+-	if (inst->domain == DECODER && V4L2_TYPE_IS_CAPTURE(q->type) &&
+-	    !iris_queued_buffers_fit(inst, BUF_OUTPUT)) {
++	/* The hardware would go on behind the end of them. The session is fine. */
++	if (!iris_queued_buffers_fit(inst, iris_v4l2_type_to_driver(q->type))) {
+ 		iris_helper_buffers_done(inst, q->type, VB2_BUF_STATE_QUEUED);
+ 		mutex_unlock(&inst->lock);
+ 		return -EINVAL;
+diff --git a/drivers/media/platform/qcom/iris/iris_venc.c b/drivers/media/platform/qcom/iris/iris_venc.c
+index cd75a55217a7..82f5e6e74094 100644
+--- a/drivers/media/platform/qcom/iris/iris_venc.c
++++ b/drivers/media/platform/qcom/iris/iris_venc.c
+@@ -599,6 +599,10 @@ int iris_venc_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
+ 	if (buf->type == BUF_INPUT)
+ 		iris_set_ts_metadata(inst, vbuf);
+ 
++	/* VIDIOC_PREPARE_BUF can have been before a change of the format */
++	if (vb2_plane_size(vb2, 0) < iris_get_buffer_size(inst, buf->type))
++		return -EINVAL;
++
+ 	q = v4l2_m2m_get_vq(inst->m2m_ctx, vb2->type);
+ 	if (!vb2_is_streaming(q)) {
+ 		buf->attr |= BUF_ATTR_DEFERRED;

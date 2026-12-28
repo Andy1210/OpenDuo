@@ -1,0 +1,60 @@
+From b61299d9557937d11e803bd1046aeb4df7bf1043 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 27 Dec 2026 21:19:54 +0100
+Subject: [PATCH 266/269] media: iris: gen1: do not flush the encoder at the
+ end of a drain
+
+When the last buffer of a drain comes, the driver sends a flush of the
+output. For the decoder that flush could hang the firmware, which is still
+busy with the end of the drain then, and it is gone but for one case. The
+encoder has the same flush at the same moment, and more against it: nothing
+waits for its end. The buffers that the client queues in the meantime, and
+the V4L2_ENC_CMD_START that goes on after the drain, run into it, and so
+does the stop of the session. The capture buffers come back empty, behind
+the one with V4L2_BUF_FLAG_LAST.
+
+Leave it out, as the venus driver does. The firmware keeps the capture
+buffers, for the pictures behind the drain.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../platform/qcom/iris/iris_hfi_gen1_response.c   | 15 ++++++++-------
+ 1 file changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index e6db49a6c020..6fe9188b3193 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -506,24 +506,25 @@ static void iris_hfi_gen1_session_etb_done(struct iris_inst *inst, void *packet)
+  * is another flush: of both sides, or of the output if the firmware does not
+  * know the stream yet. The firmware is still busy with the end of the drain when
+  * its message is here, and a flush in that moment can hang it.
++ *
++ * The encoder keeps its buffers, too: they are good for the pictures behind the
++ * drain.
+  */
+ static void iris_hfi_gen1_flush_at_eos(struct iris_inst *inst)
+ {
+ 	struct hfi_session_flush_pkt flush_pkt;
+ 
+-	if (inst->domain == DECODER) {
+-		if (!inst->drain_empty || inst->codec != V4L2_PIX_FMT_H264)
+-			return;
+-		usleep_range(1000, 1500);
+-	}
++	if (inst->domain != DECODER || !inst->drain_empty || inst->codec != V4L2_PIX_FMT_H264)
++		return;
++
++	usleep_range(1000, 1500);
+ 
+ 	reinit_completion(&inst->flush_completion);
+ 
+ 	flush_pkt.shdr.hdr.size = sizeof(struct hfi_session_flush_pkt);
+ 	flush_pkt.shdr.hdr.pkt_type = HFI_CMD_SESSION_FLUSH;
+ 	flush_pkt.shdr.session_id = inst->session_id;
+-	flush_pkt.flush_type = inst->domain == DECODER && inst->sequence_known ?
+-		HFI_FLUSH_ALL : HFI_FLUSH_OUTPUT;
++	flush_pkt.flush_type = inst->sequence_known ? HFI_FLUSH_ALL : HFI_FLUSH_OUTPUT;
+ 	if (!iris_hfi_queue_cmd_write(inst, &flush_pkt, flush_pkt.shdr.hdr.size))
+ 		inst->flush_responses_pending++;
+ }

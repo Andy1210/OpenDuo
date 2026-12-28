@@ -1,0 +1,59 @@
+From a82d6c030c58e79ac656de8ee905489d428c3f6d Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 27 Dec 2026 21:19:54 +0100
+Subject: [PATCH 268/269] media: iris: gen1: do not offer long term references
+
+The driver passes the numbers of a client on as they are: it can ask the
+firmware to use a reference that was never marked, or one that a stop has
+thrown away. What the hardware reads then nobody has tested, and a crash of
+the firmware ends the sessions of all clients. No known program sets these
+controls.
+
+Leave them out, as the B frames.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../media/platform/qcom/iris/iris_hfi_gen1.c  | 30 -------------------
+ 1 file changed, 30 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1.c
+index 8b9146126d15..38713a2c187b 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1.c
+@@ -245,36 +245,6 @@ static const struct platform_inst_fw_cap inst_fw_cap_sm8250_enc[] = {
+ 		.flags = CAP_FLAG_OUTPUT_PORT | CAP_FLAG_DYNAMIC_ALLOWED,
+ 		.set = iris_set_ir_period_gen1,
+ 	},
+-	{
+-		.cap_id = LTR_COUNT,
+-		.min = 0,
+-		.max = MAX_LTR_FRAME_COUNT_GEN1,
+-		.step_or_mask = 1,
+-		.value = 0,
+-		.hfi_id = HFI_PROPERTY_PARAM_VENC_LTRMODE,
+-		.flags = CAP_FLAG_OUTPUT_PORT,
+-		.set = iris_set_ltr_count_gen1,
+-	},
+-	{
+-		.cap_id = USE_LTR,
+-		.min = 0,
+-		.max = ((1 << MAX_LTR_FRAME_COUNT_GEN1) - 1),
+-		.step_or_mask = 0,
+-		.value = 0,
+-		.hfi_id = HFI_PROPERTY_CONFIG_VENC_USELTRFRAME,
+-		.flags = CAP_FLAG_INPUT_PORT | CAP_FLAG_DYNAMIC_ALLOWED,
+-		.set = iris_set_use_ltr,
+-	},
+-	{
+-		.cap_id = MARK_LTR,
+-		.min = 0,
+-		.max = (MAX_LTR_FRAME_COUNT_GEN1 - 1),
+-		.step_or_mask = 1,
+-		.value = 0,
+-		.hfi_id = HFI_PROPERTY_CONFIG_VENC_MARKLTRFRAME,
+-		.flags = CAP_FLAG_INPUT_PORT | CAP_FLAG_DYNAMIC_ALLOWED,
+-		.set = iris_set_mark_ltr,
+-	},
+ 	{
+ 		.cap_id = LAYER_ENABLE,
+ 		.min = 0,
