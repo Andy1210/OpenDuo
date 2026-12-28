@@ -45,7 +45,9 @@ test)
     in_docker make -s -C /o/kernel M=/o/module -j4 modules
     in_docker make -s -C /o/kernel INSTALL_MOD_PATH=/o/root INSTALL_MOD_STRIP=1 modules_install
     in_docker make -s -C /o/kernel M=/o/module INSTALL_MOD_PATH=/o/root modules_install
-    in_docker gcc -O2 -static -Wall -Wextra -Werror -o /o/root/bin/decoder-stress /lib-src/decoder-stress.c
+    for p in decoder encoder; do
+        in_docker gcc -O2 -static -Wall -Wextra -Werror -o /o/root/bin/$p-stress /lib-src/$p-stress.c
+    done
     install -m 755 "$HERE/init" "$OUT/root/init"
     # shellcheck disable=SC2016 # for the shell in the container
     in_docker sh -ec 'cp /usr/bin/busybox root/bin/; /usr/bin/busybox --list | while read -r a; do

@@ -1,0 +1,39 @@
+From f193ca7b63fafdb5bbea3d2ca9d6d31a1053a3c8 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Fri, 25 Dec 2026 23:37:15 +0100
+Subject: [PATCH 259/269] media: iris: gen1: release the encoder's internal
+ buffers at a stop
+
+Each start of the encoder's raw queue gives the firmware a new set of
+scratch buffers, but a stop never takes the old one back. The driver
+keeps them all until the device is closed, so a client that stops and
+starts adds some megabytes each time, without a limit, and the firmware
+is told of a second set, which crashed it with the decoder.
+
+Release them between the stop and the release of the resources, as for
+the decoder.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 13e8a7a6b2dc..1d526e175246 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -453,6 +453,14 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 			if (!ret)
+ 				ret = iris_wait_for_session_response(inst, false);
+ 
++			/* As for the decoder: the next start sets a new set */
++			if (!ret && inst->state != IRIS_INST_ERROR) {
++				reinit_completion(&inst->completion);
++				ret = iris_release_input_internal_buffers(inst);
++				if (ret)
++					return ret;
++			}
++
+ 			reinit_completion(&inst->completion);
+ 			iris_hfi_gen1_packet_session_cmd(inst, &pkt,
+ 							 HFI_CMD_SESSION_RELEASE_RESOURCES);

@@ -260,6 +260,11 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   the hardware access memory outside the buffers. A firmware that hangs is restarted.
   Not released yet: all tests passed on a phone (`7.3.4-duo2-g96c0daeb0`), with one known
   limit in VP9 that the driver had before (docs/hardware/video.md).
+- The same for the video encoder's driver (kernel patches `0254`-`0272`): sizes, offsets and
+  buffers are checked, controls that crashed the firmware (B frames) or could (long-term
+  references) are gone. It keeps the bit rate it is asked for: a recording of the camera was
+  nearly four times too large. Apps can use the hardware encoder now
+  (docs/hardware/video.md).
 - A VP9 video that changes its size without a key frame no longer crashes the video
   firmware (`0246`).
 - Firewall closed by default; SSH only in developer mode, key login only.

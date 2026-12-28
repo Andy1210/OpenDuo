@@ -1,0 +1,42 @@
+From 53cafe0a0b45c7a6c6a66e15fc59e4446b5d6c66 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 27 Dec 2026 21:19:55 +0100
+Subject: [PATCH 269/269] media: iris: gen1: no empty QP range or intra refresh
+ for the encoder
+
+The lowest and the highest QP are two controls, so a client can ask for a
+range with nothing in it. And with a refresh period longer than the picture
+has blocks, the number of blocks to refresh is rounded to zero, with the
+refresh switched on.
+
+Both values are only passed on to the firmware. Do not test there what it
+makes of them: raise the highest QP to the lowest, and refresh one block.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_ctrls.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_ctrls.c b/drivers/media/platform/qcom/iris/iris_ctrls.c
+index 261a21c38ea5..1d989ef235ce 100644
+--- a/drivers/media/platform/qcom/iris/iris_ctrls.c
++++ b/drivers/media/platform/qcom/iris/iris_ctrls.c
+@@ -1133,6 +1133,9 @@ int iris_set_qp_range(struct iris_inst *inst, enum platform_inst_fw_cap_type cap
+ 		range.max_qp.qp_packed = inst->fw_caps[MAX_FRAME_QP_H264].value;
+ 	}
+ 
++	/* Two controls: a client can leave the range empty */
++	range.max_qp.qp_packed = max(range.max_qp.qp_packed, range.min_qp.qp_packed);
++
+ 	return hfi_ops->session_set_property(inst, hfi_id,
+ 					 HFI_HOST_FLAGS_NONE,
+ 				     iris_get_port_info(inst, cap_id),
+@@ -1217,7 +1220,7 @@ int iris_set_ir_period_gen1(struct iris_inst *inst, enum platform_inst_fw_cap_ty
+ 	 * refreshed within one ir_period.
+ 	 */
+ 	hfi_val.mbs = (fmt->width / codec_align) * (fmt->height / codec_align);
+-	hfi_val.mbs /= ir_period;
++	hfi_val.mbs = max(hfi_val.mbs / ir_period, 1);
+ 
+ 	return hfi_ops->session_set_property(inst, hfi_id,
+ 					     HFI_HOST_FLAGS_NONE,

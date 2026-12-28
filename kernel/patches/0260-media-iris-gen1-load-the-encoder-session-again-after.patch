@@ -1,0 +1,146 @@
+From a1d4cd667ab5194fd45daa5342cf88f313512409 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 01:48:29 +0100
+Subject: [PATCH 260/269] media: iris: gen1: load the encoder session again
+ after a stop of one queue
+
+A stop of either queue of a Gen1 encoder stops the session and releases its
+resources, and only a start of the raw queue loads it again. A client that
+stops the capture queue alone, which is how the V4L2 API resets an encoder,
+could go on to queue pictures, to drain, and to start the capture queue:
+all of that went to a session without resources and without scratch
+buffers.
+
+Load the session when the capture queue starts again. Keep the buffers back
+until both queues run, refuse a drain in between, and forget one that was
+going on. Do not stop a session twice.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ .../qcom/iris/iris_hfi_gen1_command.c         | 10 ++++-
+ drivers/media/platform/qcom/iris/iris_state.c |  3 +-
+ drivers/media/platform/qcom/iris/iris_venc.c  | 39 +++++++++++++++++--
+ 3 files changed, 46 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 1d526e175246..9ade9255290f 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -444,8 +444,7 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 						   IRIS_INST_SUB_DRAIN_LAST, 0);
+ 		}
+ 	} else {
+-		if (inst->state == IRIS_INST_STREAMING ||
+-		    inst->state == IRIS_INST_INPUT_STREAMING ||
++		if (inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES ||
+ 		    inst->state == IRIS_INST_ERROR) {
+ 			reinit_completion(&inst->completion);
+ 			iris_hfi_gen1_packet_session_cmd(inst, &pkt, HFI_CMD_SESSION_STOP);
+@@ -469,6 +468,13 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 				ret = iris_wait_for_session_response(inst, false);
+ 
+ 			iris_inst_change_sub_state(inst, IRIS_INST_SUB_LOAD_RESOURCES, 0);
++
++			/*
++			 * A drain that has not come to its end never will. One that
++			 * has is kept for the V4L2_ENC_CMD_START of the client.
++			 */
++			if (!(inst->sub_state & IRIS_INST_SUB_DRAIN_LAST))
++				iris_inst_change_sub_state(inst, IRIS_INST_SUB_DRAIN, 0);
+ 		}
+ 
+ 		iris_helper_buffers_done(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+diff --git a/drivers/media/platform/qcom/iris/iris_state.c b/drivers/media/platform/qcom/iris/iris_state.c
+index 5552725c614e..a708c971f4d1 100644
+--- a/drivers/media/platform/qcom/iris/iris_state.c
++++ b/drivers/media/platform/qcom/iris/iris_state.c
+@@ -117,7 +117,8 @@ static bool iris_inst_allow_sub_state(struct iris_inst *inst, enum iris_inst_sub
+ 		return false;
+ 	case IRIS_INST_INPUT_STREAMING:
+ 		if (sub_state & (IRIS_INST_SUB_FIRST_IPSC | IRIS_INST_SUB_DRC |
+-			IRIS_INST_SUB_DRAIN | IRIS_INST_SUB_INPUT_PAUSE))
++			IRIS_INST_SUB_DRAIN | IRIS_INST_SUB_INPUT_PAUSE |
++			IRIS_INST_SUB_LOAD_RESOURCES))
+ 			return true;
+ 		return false;
+ 	case IRIS_INST_OUTPUT_STREAMING:
+diff --git a/drivers/media/platform/qcom/iris/iris_venc.c b/drivers/media/platform/qcom/iris/iris_venc.c
+index 82f5e6e74094..74a6fa2d1b41 100644
+--- a/drivers/media/platform/qcom/iris/iris_venc.c
++++ b/drivers/media/platform/qcom/iris/iris_venc.c
+@@ -515,7 +515,17 @@ int iris_venc_check_scaling(struct iris_inst *inst)
+ 	return 0;
+ }
+ 
+-int iris_venc_streamon_input(struct iris_inst *inst)
++/*
++ * A stop of one queue unloads a Gen1 session: without its internal buffers no
++ * picture may go to it until both queues run again.
++ */
++static bool iris_venc_is_unloaded(struct iris_inst *inst)
++{
++	return inst->core->iris_firmware_data == &iris_hfi_gen1_data &&
++		!(inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES);
++}
++
++static int iris_venc_prepare_input(struct iris_inst *inst)
+ {
+ 	int ret;
+ 
+@@ -537,7 +547,14 @@ int iris_venc_streamon_input(struct iris_inst *inst)
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = iris_queue_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++	return iris_queue_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++}
++
++int iris_venc_streamon_input(struct iris_inst *inst)
++{
++	int ret;
++
++	ret = iris_venc_prepare_input(inst);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -546,8 +563,20 @@ int iris_venc_streamon_input(struct iris_inst *inst)
+ 
+ int iris_venc_streamon_output(struct iris_inst *inst)
+ {
++	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
+ 	int ret;
+ 
++	/* Only this queue was stopped: the reset of an encoder in the V4L2 API */
++	if (inst->state == IRIS_INST_INPUT_STREAMING && iris_venc_is_unloaded(inst)) {
++		ret = iris_venc_prepare_input(inst);
++		if (ret)
++			goto error;
++
++		ret = hfi_ops->session_start(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++		if (ret)
++			goto error;
++	}
++
+ 	ret = iris_set_properties(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+ 	if (ret)
+ 		goto error;
+@@ -604,7 +633,7 @@ int iris_venc_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
+ 		return -EINVAL;
+ 
+ 	q = v4l2_m2m_get_vq(inst->m2m_ctx, vb2->type);
+-	if (!vb2_is_streaming(q)) {
++	if (!vb2_is_streaming(q) || iris_venc_is_unloaded(inst)) {
+ 		buf->attr |= BUF_ATTR_DEFERRED;
+ 		return 0;
+ 	}
+@@ -661,6 +690,10 @@ int iris_venc_stop_cmd(struct iris_inst *inst)
+ 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
+ 	int ret;
+ 
++	/* Nothing in it that could be drained, and nobody would answer */
++	if (iris_venc_is_unloaded(inst))
++		return -EBUSY;
++
+ 	ret = hfi_ops->session_drain(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+ 	if (ret)
+ 		return ret;

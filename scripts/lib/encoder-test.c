@@ -3,8 +3,10 @@
  * encoder-test WIDTH HEIGHT FRAMES PACE_MS OUT: feed a moving pattern to the
  * iris encoder and write the stream to OUT. PACE_MS 0 = as fast
  * as it goes. In the environment: HEVC=1, CROP=1 (select WIDTH x HEIGHT within
- * the aligned frame), REFMT=1 (then set the OUTPUT format once more). Exit 0:
- * every frame came back, and the drain ended.
+ * the aligned frame), REFMT=1 (then set the OUTPUT format once more), RATE=
+ * (bit/s), CBR=1, NOISE=N (0 to N - 1 on top of the pattern), FPS= (30),
+ * CAPFIRST=1 (start the CAPTURE queue first). Exit 0: every frame came back, and
+ * the drain ended.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -60,7 +62,21 @@ static double now(void) {
   return t.tv_sec + t.tv_nsec / 1e9;
 }
 
+static int number(const char *name, int otherwise) {
+  const char *s = getenv(name);
+
+  return s ? atoi(s) : otherwise;
+}
+
+static void control(uint32_t id, int value, const char *name) {
+  struct v4l2_control c = {.id = id, .value = value};
+
+  xi(VIDIOC_S_CTRL, &c, name);
+}
+
 int main(int argc, char **argv) {
+  int fps = number("FPS", 30), noise = number("NOISE", 0);
+  uint32_t seed = 1;
   uint32_t codec = getenv("HEVC") ? V4L2_PIX_FMT_HEVC : V4L2_PIX_FMT_H264;
   int w, h, frames, pace, aw, ah, stride, i, q, type, sent = 0, got = 0,
                                                       last = 0, nfree = NB;
@@ -119,8 +135,13 @@ int main(int argc, char **argv) {
   if (getenv("REFMT"))
     format(OUT_Q, w, h, V4L2_PIX_FMT_NV12);
   struct v4l2_streamparm sp = {.type = CAP_Q};
-  sp.parm.capture.timeperframe = (struct v4l2_fract){1, 30};
+  sp.parm.capture.timeperframe = (struct v4l2_fract){1, fps};
   xi(VIDIOC_S_PARM, &sp, "S_PARM");
+  if (getenv("RATE"))
+    control(V4L2_CID_MPEG_VIDEO_BITRATE, number("RATE", 0), "RATE");
+  if (getenv("CBR"))
+    control(V4L2_CID_MPEG_VIDEO_BITRATE_MODE, V4L2_MPEG_VIDEO_BITRATE_MODE_CBR,
+            "CBR");
 
   for (q = 0; q < 2; q++) {
     type = q ? CAP_Q : OUT_Q;
@@ -146,10 +167,10 @@ int main(int argc, char **argv) {
     b = buffer(CAP_Q, i, &plane);
     xi(VIDIOC_QBUF, &b, "QBUF capture");
   }
-  type = OUT_Q;
-  xi(VIDIOC_STREAMON, &type, "STREAMON output");
-  type = CAP_Q;
-  xi(VIDIOC_STREAMON, &type, "STREAMON capture");
+  type = getenv("CAPFIRST") ? CAP_Q : OUT_Q;
+  xi(VIDIOC_STREAMON, &type, "STREAMON, first queue");
+  type = getenv("CAPFIRST") ? OUT_Q : CAP_Q;
+  xi(VIDIOC_STREAMON, &type, "STREAMON, second queue");
 
   start = next = now();
   while (!last) {
@@ -161,12 +182,16 @@ int main(int argc, char **argv) {
       for (int r = 0; r < ah; r++)
         for (int x = 0; x < stride; x++)
           y[(size_t)r * stride + x] = 16 + ((x + r + sent * 4) & 127);
+      for (size_t n = 0; noise && n < (size_t)stride * ah; n++) {
+        seed = seed * 1664525 + 1013904223;
+        y[n] += (seed >> 24) % noise;
+      }
       memset(y + (size_t)stride * ah, 128, size - (size_t)stride * ah);
       b = buffer(OUT_Q, i, &plane);
       plane.bytesused = size;
       plane.length = len;
-      b.timestamp.tv_sec = sent / 30;
-      b.timestamp.tv_usec = sent % 30 * 33333;
+      b.timestamp.tv_sec = sent / fps;
+      b.timestamp.tv_usec = sent % fps * (1000000 / fps);
       xi(VIDIOC_QBUF, &b, "QBUF output");
       next += pace / 1000.0;
       if (++sent == frames) {

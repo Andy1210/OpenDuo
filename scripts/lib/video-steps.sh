@@ -5,8 +5,8 @@
 # starts only when the battery is under 36.0 C.
 #
 # Source it with ALL (the names of the steps), step_part (prints the phone's
-# "case" branches for them) and limit (seconds for a step) defined; it gives
-# quick_ssh, run_steps, run_all, boot_back.
+# "case" branches for them) and limit (seconds for a step) defined, and EXTRA (more
+# files that the steps need on the phone) if there are any; it gives quick_ssh, run_steps, run_all, boot_back.
 
 HERE=$R/scripts
 KOUT=${DUO2_KOUT:-out/linux}
@@ -45,7 +45,7 @@ node() { # decoder|encoder
     f=${f%/name}
     echo "/dev/${f##*/}"
 }
-closed() { [ "$(stat -c %U:%a "$(node encoder)")" = root:600 ]; }
+closed() { [ "$(stat -c %U:%G:%a "$(node encoder)")" = root:video:660 ]; } # to others than the group
 # Since the start of the step, also when the kernel's buffer has gone round
 kbad() {
     dmesg | awk -v m="$MARK" 'index($0, m) { n = 0; next } { l[n++] = $0 }
@@ -59,11 +59,13 @@ hot() {
     echo $((m / 1000))
 }
 guard() {
+    local c
     [ "$(mmcli -m any --voice-list-calls 2>/dev/null | grep -c Call/)" = 0 ] || end "STOPPED: a call is up"
     [ -z "$(kbad)" ] || { kbad | head; end "STOPPED: kernel error"; }
     [ "$(cat /sys/class/power_supply/qcom-battmgr-bat/capacity)" -ge 30 ] || end "STOPPED: battery under 30 %"
     [ "$(cat /sys/class/power_supply/qcom-battmgr-bat/temp)" -lt 400 ] || end "STOPPED: the battery is at 40 C"
-    [ "$(hot)" -lt 75 ] || end "STOPPED: a CPU is at $(hot) C"
+    c=$(hot)
+    [ "$c" -lt 75 ] || end "STOPPED: a CPU is at $c C"
 }
 # watch PID...: wait for them, guarding; fails when one failed
 watch() {
@@ -117,6 +119,8 @@ closed || end "STOPPED: the encoder's node is open to others"
 [ -z "$(fuser "$(node decoder)" "$(node encoder)" 2>/dev/null)" ] || end "STOPPED: the video core is in use"
 guard
 [ "$(cat /sys/class/power_supply/qcom-battmgr-bat/temp)" -lt 360 ] || end "STOPPED: the battery is not under 36 C"
+# The heat of the step before is not this one's: a step that decodes in software came to 75 C with it
+for _ in $(seq 60); do [ "$(hot)" -ge 48 ] || break; sleep 2; done
 case $STEP in
 EOF
     step_part
@@ -160,12 +164,14 @@ run_steps() { # STEP...
     # shellcheck disable=SC2064 # now: W is gone when the shell ends
     trap "rm -rf '${W:?}'" EXIT
     # The image of telephony/81voltd/build.sh; static: nothing to install
-    for f in encoder-test decoder-stress; do
+    for f in encoder-test encoder-stress decoder-stress; do
         docker run --rm -u "$(id -u):$(id -g)" -v "$HERE/lib":/s:ro -v "$W":/o duo2-81voltd-cross:trixie \
             aarch64-linux-gnu-gcc -O2 -static -o "/o/$f" "/s/$f.c"
     done
     "$HERE/duo2-video-test" print-check > "$W/check.sh"
     phone_part > "$W/part.sh"
+    # shellcheck disable=SC2086
+    [ -z "${EXTRA:-}" ] || cp $EXTRA "$W/"
     S=$(duo2_stage encoder-test)
     : "${S:?}"
     duo2_ssh "mkdir -p $S"

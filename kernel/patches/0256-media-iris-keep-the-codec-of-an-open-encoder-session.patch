@@ -1,0 +1,36 @@
+From 3c2ac017a1f9482f3459617407f21e9fa9315624 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 01:48:29 +0100
+Subject: [PATCH 256/269] media: iris: keep the codec of an open encoder
+ session
+
+The firmware is told the codec when the session is opened, at the first
+allocation of buffers. After the buffers were freed the client of an
+encoder could set another codec: the internal buffers got the sizes of the
+new one, the firmware still worked with the old one, which may need larger
+ones.
+
+Refuse the change. A client has to open the device again for another codec.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_venc.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_venc.c b/drivers/media/platform/qcom/iris/iris_venc.c
+index 692037b6729e..cd75a55217a7 100644
+--- a/drivers/media/platform/qcom/iris/iris_venc.c
++++ b/drivers/media/platform/qcom/iris/iris_venc.c
+@@ -333,6 +333,12 @@ int iris_venc_s_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ 	    iris_venc_size_is_fixed(inst))
+ 		return -EBUSY;
+ 
++	/* The firmware was told the codec when the session was opened */
++	if (V4L2_TYPE_IS_CAPTURE(f->type) && inst->session_codec &&
++	    check_format(inst, f->fmt.pix_mp.pixelformat, f->type) &&
++	    f->fmt.pix_mp.pixelformat != inst->session_codec)
++		return -EBUSY;
++
+ 	switch (f->type) {
+ 	case V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE:
+ 		return iris_venc_s_fmt_input(inst, f);

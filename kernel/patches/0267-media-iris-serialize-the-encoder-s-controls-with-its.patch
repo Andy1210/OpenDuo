@@ -1,0 +1,173 @@
+From b7c665889417de5a9b6da4fbc67d2ab92b6a0fb1 Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sun, 27 Dec 2026 21:19:54 +0100
+Subject: [PATCH 267/269] media: iris: serialize the encoder's controls with
+ its session
+
+VIDIOC_S_CTRL takes no lock of the instance. While one thread of a client
+starts or stops a queue, another one can set the bit rate, which goes to a
+session that is just being loaded or unloaded, or a control that decides
+about the size of the buffers, after these have been allocated and before
+the firmware is told.
+
+Take the lock. Send a control only while the session of a gen1 encoder
+runs: each start of a queue sends them all.
+
+A stop drops the lock to wait for each answer. Mark the session in the
+meantime, as is done for the decoder: no control and no end of a drain
+(VIDIOC_ENCODER_CMD has no lock of the queues) for a session that stops.
+
+The fixed controls were refused only while the raw queue runs. Refuse them
+while the capture queue does, too: the internal buffers exist then.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_ctrls.c | 38 ++++++++++++++++++-
+ .../qcom/iris/iris_hfi_gen1_command.c         |  7 +++-
+ drivers/media/platform/qcom/iris/iris_venc.c  |  7 ++--
+ drivers/media/platform/qcom/iris/iris_venc.h  |  1 +
+ 4 files changed, 47 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_ctrls.c b/drivers/media/platform/qcom/iris/iris_ctrls.c
+index 38ff5834cf20..261a21c38ea5 100644
+--- a/drivers/media/platform/qcom/iris/iris_ctrls.c
++++ b/drivers/media/platform/qcom/iris/iris_ctrls.c
+@@ -10,6 +10,7 @@
+ #include "iris_hfi_gen1_defines.h"
+ #include "iris_hfi_gen2_defines.h"
+ #include "iris_instance.h"
++#include "iris_venc.h"
+ 
+ #define CABAC_MAX_BITRATE 160000000
+ #define CAVLC_MAX_BITRATE 220000000
+@@ -325,9 +326,8 @@ static int iris_update_bitstream_size(struct iris_inst *inst)
+ 	return 0;
+ }
+ 
+-static int iris_op_s_ctrl(struct v4l2_ctrl *ctrl)
++static int iris_set_ctrl(struct iris_inst *inst, struct v4l2_ctrl *ctrl)
+ {
+-	struct iris_inst *inst = container_of(ctrl->handler, struct iris_inst, ctrl_handler);
+ 	enum platform_inst_fw_cap_type cap_id;
+ 	struct platform_inst_fw_cap *cap;
+ 	struct vb2_queue *q;
+@@ -342,6 +342,12 @@ static int iris_op_s_ctrl(struct v4l2_ctrl *ctrl)
+ 	    (!(inst->fw_caps[cap_id].flags & CAP_FLAG_DYNAMIC_ALLOWED)))
+ 		return -EINVAL;
+ 
++	/* The first queue that starts gets internal buffers for these values */
++	if (inst->domain == ENCODER &&
++	    iris_queue_is_active(v4l2_m2m_get_dst_vq(inst->m2m_ctx)) &&
++	    !(inst->fw_caps[cap_id].flags & CAP_FLAG_DYNAMIC_ALLOWED))
++		return -EINVAL;
++
+ 	if (inst->domain == ENCODER && (cap_id == FRAME_RC_ENABLE || cap_id == BITRATE_MODE)) {
+ 		s64 prev = cap[cap_id].value;
+ 		int ret;
+@@ -358,6 +364,10 @@ static int iris_op_s_ctrl(struct v4l2_ctrl *ctrl)
+ 
+ 	inst->fw_caps[cap_id].value = ctrl->val;
+ 
++	/* The start of a queue sends them all, there is no session to change before */
++	if (inst->domain == ENCODER && iris_venc_is_waiting(inst))
++		return 0;
++
+ 	if (vb2_is_streaming(q)) {
+ 		if (cap[cap_id].set)
+ 			cap[cap_id].set(inst, cap_id);
+@@ -366,6 +376,30 @@ static int iris_op_s_ctrl(struct v4l2_ctrl *ctrl)
+ 	return 0;
+ }
+ 
++/*
++ * A client can set a control of the encoder while another thread of it starts or
++ * stops a queue. The firmware must not get a property in the middle of that, and
++ * the sizes of the buffers must not change.
++ *
++ * The decoder has no control that reaches the firmware later than the start. It
++ * sets one of its own with inst->lock held, so that lock cannot be taken here
++ * for it. The subclass tells lockdep that an encoder is never in that place.
++ */
++static int iris_op_s_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct iris_inst *inst = container_of(ctrl->handler, struct iris_inst, ctrl_handler);
++	int ret;
++
++	if (inst->domain != ENCODER)
++		return iris_set_ctrl(inst, ctrl);
++
++	mutex_lock_nested(&inst->lock, SINGLE_DEPTH_NESTING);
++	ret = iris_set_ctrl(inst, ctrl);
++	mutex_unlock(&inst->lock);
++
++	return ret;
++}
++
+ static const struct v4l2_ctrl_ops iris_ctrl_ops = {
+ 	.s_ctrl = iris_op_s_ctrl,
+ };
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 8ad9088d5979..f80acb04a6fd 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -446,6 +446,8 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 	} else {
+ 		if (inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES ||
+ 		    inst->state == IRIS_INST_ERROR) {
++			/* Each wait drops the lock: a control or a drain can come in */
++			inst->session_stopping = true;
+ 			reinit_completion(&inst->completion);
+ 			iris_hfi_gen1_packet_session_cmd(inst, &pkt, HFI_CMD_SESSION_STOP);
+ 			ret = iris_hfi_queue_cmd_write(inst, &pkt, pkt.shdr.hdr.size);
+@@ -456,8 +458,10 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 			if (!ret && inst->state != IRIS_INST_ERROR) {
+ 				reinit_completion(&inst->completion);
+ 				ret = iris_release_input_internal_buffers(inst);
+-				if (ret)
++				if (ret) {
++					inst->session_stopping = false;
+ 					return ret;
++				}
+ 			}
+ 
+ 			reinit_completion(&inst->completion);
+@@ -466,6 +470,7 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 			ret = iris_hfi_queue_cmd_write(inst, &pkt, pkt.shdr.hdr.size);
+ 			if (!ret)
+ 				ret = iris_wait_for_session_response(inst, false);
++			inst->session_stopping = false;
+ 
+ 			iris_inst_change_sub_state(inst, IRIS_INST_SUB_LOAD_RESOURCES, 0);
+ 
+diff --git a/drivers/media/platform/qcom/iris/iris_venc.c b/drivers/media/platform/qcom/iris/iris_venc.c
+index 153b16cf0d43..542f538b0976 100644
+--- a/drivers/media/platform/qcom/iris/iris_venc.c
++++ b/drivers/media/platform/qcom/iris/iris_venc.c
+@@ -525,11 +525,12 @@ static bool iris_venc_is_unloaded(struct iris_inst *inst)
+ 		!(inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES);
+ }
+ 
+-/* A gen1 session takes pictures and buffers for them once both queues run */
+-static bool iris_venc_is_waiting(struct iris_inst *inst)
++/* A gen1 session takes pictures and buffers for them while both queues run */
++bool iris_venc_is_waiting(struct iris_inst *inst)
+ {
+ 	return inst->core->iris_firmware_data == &iris_hfi_gen1_data &&
+-		(inst->state != IRIS_INST_STREAMING || iris_venc_is_unloaded(inst));
++		(inst->state != IRIS_INST_STREAMING || iris_venc_is_unloaded(inst) ||
++		 inst->session_stopping);
+ }
+ 
+ static int iris_venc_prepare_input(struct iris_inst *inst)
+diff --git a/drivers/media/platform/qcom/iris/iris_venc.h b/drivers/media/platform/qcom/iris/iris_venc.h
+index bf30d48c53f5..8c71e2cabc25 100644
+--- a/drivers/media/platform/qcom/iris/iris_venc.h
++++ b/drivers/media/platform/qcom/iris/iris_venc.h
+@@ -21,6 +21,7 @@ int iris_venc_check_scaling(struct iris_inst *inst);
+ int iris_venc_streamon_input(struct iris_inst *inst);
+ int iris_venc_streamon_output(struct iris_inst *inst);
+ int iris_venc_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf);
++bool iris_venc_is_waiting(struct iris_inst *inst);
+ int iris_venc_start_cmd(struct iris_inst *inst);
+ int iris_venc_stop_cmd(struct iris_inst *inst);
+ 

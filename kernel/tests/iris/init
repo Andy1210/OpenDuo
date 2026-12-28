@@ -40,6 +40,7 @@ heal() {
     faults 0 0 0
     sleep 8
     part "$1 afterwards" decoder-stress -m valid "$SEED" 5
+    part "$1 afterwards: encoder" encoder-stress valid "$SEED" 5
 }
 
 for w in $(cat /proc/cmdline); do
@@ -49,30 +50,39 @@ for p in $(echo "$PARTS" | tr , ' '); do
     case $p in
     cases)
         part "cases" decoder-stress -m cases "$SEED" 0
-        part "streams" decoder-stress -m streams "$SEED" 0 ;;
+        part "streams" decoder-stress -m streams "$SEED" 0
+        part "encoder cases" encoder-stress cases "$SEED" 0 ;;
     valid)
-        part "valid" decoder-stress -m valid "$SEED" "$SECS" ;;
+        part "valid" decoder-stress -m valid "$SEED" "$SECS"
+        part "encoder valid" encoder-stress valid "$SEED" "$SECS"
+        part "encoder controls" encoder-stress controls "$SEED" "$SECS"
+        part "encoder layers" encoder-stress layers "$SEED" "$SECS" ;;
     careless)
-        part "careless" decoder-stress -m careless "$SEED" "$SECS" ;;
+        part "careless" decoder-stress -m careless "$SEED" "$SECS"
+        part "encoder odd" encoder-stress odd "$SEED" "$SECS"
+        part "encoder hostile" encoder-stress hostile "$SEED" "$SECS" ;;
     crash)
         faults 300 0 0
-        hangs $((SECS + 60))
+        hangs $((2 * SECS + 60))
         decoder-stress -m careless "$SEED" "$SECS" /tmp/log
+        encoder-stress odd "$SEED" "$SECS" /tmp/log
         kill $HANGS
         heal crash ;;
     hold) # the interrupt thread waits for a lock: no reason to restart the firmware
         b=$(cat $P/boots)
         echo 150 > $P/hold_every
-        hangs $((SECS + 120))
+        hangs $((2 * SECS + 180))
         decoder-stress -m careless "$SEED" "$SECS" /tmp/log
+        encoder-stress odd "$SEED" "$SECS" /tmp/log
         kill $HANGS
         echo 0 > $P/hold_every
         [ "$(cat $P/boots)" = "$b" ] || echo "TEST: hold: FAILED: the firmware was restarted"
         heal hold ;;
     mute)
         faults 0 8 4
-        hangs $((SECS + 60))
+        hangs $((2 * SECS + 60))
         decoder-stress -m careless "$SEED" "$SECS" /tmp/log
+        encoder-stress odd "$SEED" "$SECS" /tmp/log
         kill $HANGS
         heal mute ;;
     esac

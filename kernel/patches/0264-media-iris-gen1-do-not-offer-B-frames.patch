@@ -1,0 +1,42 @@
+From 64234789f168a6491908c97bdc4636709e25a2ca Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 12:04:37 +0100
+Subject: [PATCH 264/269] media: iris: gen1: do not offer B frames
+
+With V4L2_CID_MPEG_VIDEO_B_FRAMES set the encoder reads from addresses
+that nothing is mapped at, and the firmware stops with an exception. On
+SM8350, HEVC at 480x1088 and at 1280x640 with 3 B frames, at the second
+picture:
+
+  arm-smmu 15000000.iommu: Unhandled context fault: fsr=0x402,
+  iova=0x543f5300, fsynr=0x1a0001, cbfrsynra=0x2500, cb=9
+
+The driver only puts the number into the intra period. It never announces
+it with HFI_PROPERTY_PARAM_VENC_MAX_NUM_B_FRAMES, as the venus driver
+does, which is probably what the firmware lays out its reference pictures
+by. Leave the control out until somebody has made B frames work.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1.c | 8 --------
+ 1 file changed, 8 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1.c
+index 0f7e7d6b25f4..8b9146126d15 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1.c
+@@ -275,14 +275,6 @@ static const struct platform_inst_fw_cap inst_fw_cap_sm8250_enc[] = {
+ 		.flags = CAP_FLAG_INPUT_PORT | CAP_FLAG_DYNAMIC_ALLOWED,
+ 		.set = iris_set_mark_ltr,
+ 	},
+-	{
+-		.cap_id = B_FRAME,
+-		.min = 0,
+-		.max = 3,
+-		.step_or_mask = 1,
+-		.value = 0,
+-		.flags = CAP_FLAG_OUTPUT_PORT,
+-	},
+ 	{
+ 		.cap_id = LAYER_ENABLE,
+ 		.min = 0,

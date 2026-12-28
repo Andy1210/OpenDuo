@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 253 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 272 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -554,15 +554,36 @@ What is left, and why:
 | 0251 | 1 | media: iris | decoder: look into the bitstream for gen1 only | first | `0247` and `0248` had gen2 map and parse a picture for nothing. Found by reading, not tested on gen2 |
 | 0252 | 3 | usb: dwc3: host | Fix dangling xhci pointer on init failure (David Collin) | track | upstream (a3fee4e3cebe7094864b0c9d0a6176fc7941ff45); drop once the series is based on a kernel that has it. The next patch uses the pointer at every system suspend |
 | 0253 | 1 | usb: dwc3: host | Tell xHCI when the core was switched off for suspend | first | without a wakeup source dwc3 resets its core for a system suspend, and xHCI then asked the reset controller to restore its state: SMMU fault, Host System Error, the hub behind USB-C lost until a replug |
+| 0254 | 1 | media: iris | refresh the encoder's capture size with every raw format | first | OUTPUT set again at 320x240: -EINVAL at QBUF of CAPTURE |
+| 0255 | 1 | media: iris | check the sizes that an encoder client asks for | first | the stream's size was not checked at all (overflow, an upscale, which crashes the firmware), and could change under queued buffers |
+| 0256 | 1 | media: iris | keep the codec of an open encoder session | first | after 0221. S_FMT to another codec after the first REQBUFS is -EBUSY for an encoder |
+| 0257 | 1 | media: iris | check the encoder's buffers before the firmware gets them | first | like 0222, both queues. The rate control switched off doubles the stream's buffers above 720p: the format follows, or the control is refused |
+| 0258 | 1 | media: iris | refuse an offset in the encoder's raw buffers | first | the hardware read past the end of the buffer: a page fault, or another client's picture |
+| 0259 | 1 | media: iris | gen1: release the encoder's internal buffers at a stop | first | each STREAMOFF and STREAMON added a set, without a limit |
+| 0260 | 1 | media: iris | gen1: load the encoder session again after a stop of one queue | first | the V4L2 API's encoder reset (STREAMOFF and STREAMON of CAPTURE alone) works; before it, pictures went to a session without resources |
+| 0261 | 1 | media: iris | gen1: pass the size of the profile and entropy properties | first | four bytes written past an allocation, inside what the allocator had rounded up |
+| 0262 | 1 | media: iris | give the ARP buffers of lost sessions back | first | after 0210, needs 0243 and 0245. A late answer to SESSION_END gives the buffer back; the rest goes back with a restart of the core when nobody has it open. At most 32 are kept |
+| 0263 | 1 | media: iris | gen1: make the encoder's buffers large enough for layers | first | the internal buffers did not count H.264 layers: the hardware wrote behind their end. At most 3 enhancement layers |
+| 0264 | 1 | media: iris | gen1: do not offer B frames | first | with V4L2_CID_MPEG_VIDEO_B_FRAMES the hardware read from addresses that nobody had given it and the firmware stopped, at the second picture. The driver never announces B frames as venus does (HFI_PROPERTY_PARAM_VENC_MAX_NUM_B_FRAMES), probably the cause; that was not tried |
+| 0265 | 1 | media: iris | gen1: no pictures for the encoder before both queues run | first | OUTPUT started and filled before CAPTURE: the first picture reached the firmware before the frame rate, a division by zero |
+| 0266 | 1 | media: iris | gen1: do not flush the encoder at the end of a drain | first | the encoder's half of 0249: the driver flushed the output while the firmware was still busy with the end of the drain, and waited for nothing. New capture buffers, V4L2_ENC_CMD_START and STREAMOFF ran into it. venus sends no flush there. Found by reading; for the real firmware it is a new sequence, **not run on a phone** |
+| 0267 | 1 | media: iris | serialize the encoder's controls with its session | first | VIDIOC_S_CTRL took no lock, VIDIOC_ENCODER_CMD could come in while a stop waited: a second thread of an app could send a property or an end marker to a session that was being loaded or stopped, or change the size of the internal buffers in the middle of a start. Found by reading |
+| 0268 | 1 | media: iris | gen1: do not offer long term references | first | a client could ask for a reference that was never marked; what the hardware reads then is not known. V4L2_CID_MPEG_VIDEO_LTR_COUNT, _USE_LTR_FRAMES and _FRAME_LTR_INDEX are gone for gen1 |
+| 0269 | 1 | media: iris | gen1: no empty QP range or intra refresh for the encoder | first | the lowest QP above the highest, or a refresh of zero blocks, went to the firmware as they were. Not seen to do harm |
+| 0270 | 1 | media: iris | gen1: take the encoder's bit rate from the frame rate | first | the firmware takes the time between two pictures from their timestamps, in microseconds; it got nanoseconds from the driver, and picture numbers from GStreamer. Noisy 720p asked for 8 Mbit/s came as 129, a recording of the camera as 31. Now 10 (VBR) and 7.6 (CBR), whichever queue starts first. Found by the recording test on the phone; gen1 of mainline has it too |
+| 0271 | 1 | media: iris | encoder: the raw frame interval sets the coded one | first | as dev-encoder.rst says for VIDIOC_S_PARM on OUTPUT; the firmware only got the interval of CAPTURE |
+| 0272 | 1 | media: iris | refuse an empty buffer when it is queued | first | a DMABUF with neither length nor bytes used, then VIDIOC_STREAMON: vb2 warned (videobuf2-core.c, "done list"), from any client. Found by the harmful calls of duo2-encoder-stress on the phone |
 
 `0216`-`0251` are for the **decoder**, which every app can open: what an audit of the
 driver (2026-12-25), two reviews, random calls on a phone and a last review
-(2026-12-26 and 27) found there. They need nothing after them. The encoder's own patches were
-written on top of `0238`, as `0239`-`0250`: they are not part of the series yet and will be
-`0252`-`0263`. Tried on the first version of `0249` with
-`git am -3`: all apply but "give the ARP buffers of lost sessions back" (`0247` there), which needs a hand, as
-`0243` has taken over the part that sends the end of a session once.
-The encoder's node stays closed to apps.
+(2026-12-26 and 27) found there. They need nothing after them.
+`0252` and `0253` belong to USB.
+
+`0254`-`0272` are for the **encoder** (the check in `0272` is in code that the decoder shares), on top of them; its node
+stays closed to apps.
+`0254`-`0265` were written on top of `0238`, as `0239`-`0250` there, and apply here unchanged but for `0262`:
+`0243` and `0245` have taken over the part that sends the end of a session once and waits for it.
+`0266`-`0269` come from a review of the encoder on the decoder's last state (2026-12-27), `0270`-`0272` from the first runs on a phone (2026-12-28). See "State of `0254`-`0272`" below.
 
 The last review's six fixes, each judged again: `0001` and `0005` are folded into `0236`,
 `0003` into `0233`, `0004` into `0235`, since they correct those patches; `0002` and `0006`
@@ -613,6 +634,49 @@ within 0.9 ms of the end of a drain) were the check's fault: a trace has the flu
 took the time after it had sent the message, and its thread had lost the CPU in between. It takes it before now. The model
 also gives the capture buffers back at SESSION_STOP now, as the phone does in a trace. It answers as the driver and these patches
 describe the firmware, so it cannot show that the real one takes the new sequences: it does not know the limit above.
+
+**State of `0254`-`0272`, 2026-12-28: passed on a phone.**
+
+- With all of them (`7.3.4-duo2-g5c46101a4`): every step of `duo2-record-test` (for `screen` a script chose the panel, not a
+  tap), `duo2-encoder-stress` `layers` and `careless` with seeds 1 and 2.
+- With all of them (`7.3.4-duo2-g503f87624`; `7.3.4-duo2-g5c46101a4` is the same code): `duo2-encoder-stress` `nasty` and `harmless`
+  with seeds 1 and 2, nine steps of `duo2-encoder-test`, `duo2-decoder-test` (decoder, gstseek, resize, cases, players),
+  `duo2-decoder-stress` (streams, decoder). No reset, no crash of the firmware, no error of the kernel.
+- With `0254`-`0271` (`7.3.4-duo2-g02fd72fda`), all 20 steps of `duo2-encoder-test`; eleven of them were not repeated with `0272`. `nasty` stopped there at the warning that `0272` cures.
+- With `0254`-`0269` (`7.3.4-duo2-g53cafe0a0`): the encoder's steps passed, and the first recording of the camera was
+  154 MB instead of 40 MB. `0270` is the answer. No test had looked at the bit rate before; the step `rate` does now.
+- Random noise in HEVC at 720p30, 640x368 and 8 to 160 Mbit/s: every picture came back empty, without an error. From
+  a lowest QP of 20, at 35 frames/s and more, or in 1080p it is coded. The pictures that do come have up to 0.68 MB, in a
+  buffer of 0.71 MB. Left as it is.
+
+**Before that, on a PC (`0254`-`0269`, 2026-12-27):**
+
+
+- On the PC: the full kernel is built; the iris driver compiles after each of the 16 patches with W=1 without a warning; `kernel/tests/iris/run` has
+  the encoder in every part now, and passed all of them with seeds 1 to 3, without a complaint. The
+  driver without `0266`-`0269` gets complaints there: flushes at the end of a drain, properties and pictures for a stopped session.
+  The model knows what the decoder's rounds on the phone showed, where the encoder can meet it: no flush within 0.9 ms of the end
+  of a drain, capture buffers given back at SESSION_STOP, nothing for a session that is stopped. That the real
+  encoder firmware wants or does the same is an assumption.
+- What ran on a phone (2026-12-26, `7.3.4-duo2-gd966c841c`, an earlier decoder part, with a flush at the end of
+  a drain and with long-term references): `duo2-encoder-stress` `harmless` 519 rounds, `layers` 247, `careless` 101, `nasty` 104,
+  no reset, no crash. `V4L2_ENC_CMD_START` after a drain, controls from a second thread, and noise as a compressed raw picture
+  (QC08C) were in none of these: they are in the tests now.
+- Before the node is opened: docs/hardware/video.md, "The encoder for apps".
+
+Calls of an encoder client that stopped the firmware, for all apps, and what became of them:
+
+| Call | Now |
+|---|---|
+| a stream larger than the picture (`venus_venc_hal.c:9326`) | refused (`0255`) |
+| B frames | not offered (`0264`) |
+| pictures before CAPTURE is started | kept until then (`0265`) |
+| layers, with buffers too small for them | larger buffers, 3 layers at most (`0263`) |
+| long-term references that do not exist | never seen to; not offered (`0268`) |
+| a property, a picture or an end marker for a session in the middle of a stop | never seen to; held back (`0267`) |
+
+Not closed: what the hardware makes of a compressed raw picture (QC08C) whose content makes no sense. The driver cannot check
+it. And what random calls have not found.
 
 **Earlier versions on a Surface Duo 2** (2026-12-26, all with the encoder's patches on
 top, booted for the tests, not promoted). What random calls found there, each with the calls that

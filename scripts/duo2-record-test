@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# Recordings as an app makes them, with the hardware encoder (iris) and in
+# software: load of all CPUs, heat, size of the file, and what a software decoder
+# makes of it. For a kernel with patches 0208-0272, booted (duo2-encoder-test try).
+#
+#   scripts/duo2-record-test run [STEP...]   all steps, or these, in order:
+#       source264 source265   GStreamer's test picture, 1080p30, 60 s in
+#                             hardware and 30 s in software; both are compared
+#       camera                the back camera through PipeWire, 720p30, H.264
+#       screen                a panel through the ScreenCast portal, in full size,
+#                             H.264: SOMEBODY HAS TO TAP A PANEL in the chooser,
+#                             twice, and something should move on the screen
+#   scripts/duo2-record-test usual           all but "screen": about 10 minutes
+#
+# The programs run as the GUI user, who gets access to the encoder's node for one
+# step only, by an ACL that goes at the end of it (a reboot removes it, too). The
+# limits are those of duo2-encoder-test. In software the encoder is FFmpeg's libx264
+# (veryfast) or libx265 (ultrafast), which gets the pictures through a pipe: some
+# percent of a core more than inside the program. It is stopped at 72 C.
+set -euo pipefail
+. "$(dirname "$0")/lib/remote.sh"
+USUAL="source264 source265 camera"
+ALL="$USUAL screen"
+export EXTRA="$R/shell/duo-screencast/duo-screencast-test"
+
+step_part() { cat <<'EOS'
+source264 | source265 | camera | screen)
+    X=/var/tmp/duo2-record
+    E=$(node encoder)
+    acl() { # on|off: the node for the GUI user too (the acl package is not installed)
+        python3 - "$1" "$E" "$(id -u "$GUI")" << 'PY'
+import os, struct, sys
+A = "system.posix_acl_access"
+NONE = 0xFFFFFFFF
+state, node, uid = sys.argv[1], sys.argv[2], int(sys.argv[3])
+if state == "on":
+    entries = [(1, 6, NONE), (2, 6, uid), (4, 0, NONE), (16, 6, NONE), (32, 0, NONE)]
+    with open("mode", "w") as f:
+        f.write(oct(os.stat(node).st_mode & 0o777))
+    os.setxattr(node, A, struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries))
+elif A in os.listxattr(node):
+    os.removexattr(node, A)
+    with open("mode") as f:
+        os.chmod(node, int(f.read(), 8))
+PY
+    }
+    trap 'acl off; rm -rf "${X:?}"' EXIT
+    trap 'exit 1' TERM INT
+    rm -rf "${X:?}"
+    install -d -m 755 $X
+    install -d -m 700 -o "$GUI" $X/o
+    install -m 755 duo-screencast-test $X/
+    # A list of plugins of its own: the usual one was made without the node
+    cat > $X/env.sh << 'SH'
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+export GST_REGISTRY=/var/tmp/duo2-record/o/registry
+[ ! -r /run/duo-wc/session.env ] || . /run/duo-wc/session.env
+set -o pipefail
+cd /var/tmp/duo2-record/o || exit 1
+SH
+    as_gui() { runuser -u "$GUI" -- bash -c ". $X/env.sh; $1"; }
+    busy() { awk '/^cpu / { print $2 + $3 + $4 + $7 + $8 + $9 }' /proc/stat; } # hundredths of a second
+    battery() { cat /sys/class/power_supply/qcom-battmgr-bat/temp; }
+    # measure NAME LIMIT-C COMMAND: 1 if it failed, 2 if it was too hot
+    measure() {
+        local c0 t0 c t p top=0 h rc=0 b0
+        b0=$(battery) c0=$(busy) t0=$(date +%s%N)
+        setsid runuser -u "$GUI" -- bash -c ". $X/env.sh; $3" < /dev/null > $X/log 2>&1 & p=$!
+        while kill -0 $p 2> /dev/null; do
+            h=$(hot)
+            [ "$h" -le "$top" ] || top=$h
+            if [ "$h" -ge "$2" ]; then kill -INT -- -$p; rc=2; break; fi
+            guard
+            sleep 1
+        done
+        wait $p || [ $rc = 2 ] || rc=1
+        c=$(($(busy) - c0)) t=$((($(date +%s%N) - t0) / 10000000))
+        say "$1: $((c * 100 / t)) % of a core for $((t / 100)) s (all of the phone), CPU up to $top C, battery $b0 -> $(battery)"
+        [ $rc != 1 ] || tail -n 15 $X/log
+        return $rc
+    }
+    # check FILE FRAMES: what it is, and whether FFmpeg decodes it in software without a
+    # word. On two CPUs, after a pause: on all of them, with the heat of an encoder in
+    # software before it, a CPU came to 77 C
+    check() {
+        local n
+        sleep 15
+        n=$(frames "$X/o/$1")
+        say "$1: $(size "$X/o/$1"), $n frames, $(stat -c %s "$X/o/$1") bytes"
+        timeout -k 5 150 ffmpeg -nostdin -v error -threads 2 -i "$X/o/$1" -f null - > $X/errors 2>&1 & watch $! || end "FAILED: $1 cannot be decoded"
+        [ ! -s $X/errors ] || { sort $X/errors | uniq -c | head -5; end "FAILED: errors in $1"; }
+        [ "${n:-0}" -ge "$2" ] || end "FAILED: $1 has $n frames, not $2 or more"
+    }
+    BIT="video_bitrate=8000000,video_gop_size=60"
+    HW264="v4l2h264enc extra-controls=c,$BIT ! 'video/x-h264,level=(string)4.2' ! h264parse"
+    HW265="v4l2h265enc extra-controls=c,$BIT ! 'video/x-h265,level=(string)4.1' ! h265parse"
+    SW264="-c:v libx264 -preset veryfast -b:v 8M -g 60"
+    SW265="-c:v libx265 -preset ultrafast -b:v 8M -g 60 -x265-params log-level=error"
+    PIPE="videoconvert ! video/x-raw,format=I420 ! y4menc ! fdsink"
+    FF="ffmpeg -nostdin -v error -y -f yuv4mpegpipe -i -"
+    PSNR=0
+    acl on || end "STOPPED: no ACL"
+    measure "at rest" 75 "sleep 10" || end "FAILED: at rest"
+    case $STEP in
+    source*)
+        c=${STEP#source} hw=HW$c sw=SW$c
+        # Named colours: left to itself GStreamer gives the encoder BT.601 and the pipe
+        # BT.709, which are other numbers for the same bars (26 dB)
+        SRC="videotestsrc is-live=true pattern=smpte75 horizontal-speed=4 num-buffers=N ! video/x-raw,format=NV12,width=1920,height=1080,framerate=30/1,colorimetry=bt709"
+        measure "hardware h$c" 75 "timeout -k 5 90 gst-launch-1.0 -q ${SRC/N/1800} ! ${!hw} ! filesink location=hw.h$c" ||
+            end "FAILED: GStreamer v4l2h${c}enc"
+        check hw.h$c 1800
+        sleep 20
+        measure "software h$c" 72 "timeout -k 5 90 gst-launch-1.0 -q ${SRC/N/900} ! $PIPE | $FF ${!sw} sw.h$c"
+        rc=$?
+        [ $rc != 1 ] || end "FAILED: software"
+        # Too hot: the picture is still good for the comparison
+        check sw.h$c 60
+        # Picture by picture: the two streams can name different frame rates
+        PSNR=$(timeout -k 5 100 ffmpeg -nostdin -hide_banner -i $X/o/hw.h$c -i $X/o/sw.h$c -frames:v 300 -lavfi \
+            "[0:v]settb=1/30,setpts=N[a];[1:v]settb=1/30,setpts=N[b];[a][b]psnr=shortest=1" -f null - 2>&1 |
+            grep -o 'average:[0-9]*' | cut -d: -f2)
+        say "hardware against software: PSNR ${PSNR:-none} dB"
+        [ "${PSNR:-0}" -ge 30 ] || end "FAILED: the pictures differ" ;;
+    camera)
+        T=$(as_gui "pw-dump" | python3 -c '
+import json, sys
+v = [o["info"]["props"] for o in json.load(sys.stdin) if o.get("type", "").endswith(":Node")
+     and o["info"]["props"].get("media.class") == "Video/Source"]
+v.sort(key=lambda p: "Back" not in p.get("node.description", ""))
+print(v[0]["object.serial"] if v else "")')
+        [ -n "$T" ] || end "SKIPPED: PipeWire has no camera"
+        SRC="pipewiresrc target-object=$T do-timestamp=true ! videoconvert ! videoscale ! videorate ! video/x-raw,format=NV12,width=1280,height=720,framerate=30/1"
+        measure "camera alone" 75 "timeout -s INT -k 5 20 gst-launch-1.0 -q -e $SRC ! fakesink || [ \$? = 124 ]" || end "FAILED: the camera"
+        measure "hardware h264" 75 "timeout -s INT -k 5 40 gst-launch-1.0 -q -e $SRC ! $HW264 ! matroskamux ! filesink location=hw.mkv || [ \$? = 124 ]" ||
+            end "FAILED: the recording"
+        check hw.mkv 600
+        # 8 Mbit/s for up to 40 s
+        [ "$(stat -c %s $X/o/hw.mkv)" -le 60000000 ] || end "FAILED: the bit rate is not kept"
+        sleep 20
+        measure "software h264" 72 "{ timeout -s INT -k 5 40 gst-launch-1.0 -q -e $SRC ! $PIPE || [ \$? = 124 ]; } | $FF $SW264 sw.mkv"
+        [ $? != 1 ] || end "FAILED: software"
+        check sw.mkv 60 ;;
+    screen)
+        for n in "hardware" "software"; do
+            e="${HW264//\'/} ! matroskamux" top=75
+            # x264 inside GStreamer is not installed: Cisco's encoder, as browsers use
+            [ $n = hardware ] || { e="videoconvert ! openh264enc bitrate=8000000 gop-size=60 complexity=low multi-thread=4 ! h264parse ! matroskamux" top=72; }
+            say "TAP A PANEL in the chooser on the phone now ($n), within 3 minutes"
+            measure "$n h264, the wait for the tap included" $top "timeout -k 5 240 $X/duo-screencast-test record 30 $n.mkv '$e'"
+            rc=$?
+            if grep -q 'Start: response\|no answer in' $X/log; then end "SKIPPED: nobody chose a panel"; fi
+            [ $rc != 1 ] || end "FAILED: the recording in $n"
+            ! grep -q 'stood still' $X/log || say "$n: $(grep -c 'stood still' $X/log) starts stood still at the first picture (known: the portal, not the encoder)"
+            check $n.mkv 60
+            sleep 10
+        done ;;
+    esac ;;
+EOS
+}
+limit() { # seconds
+    case $1 in screen) echo 900 ;; *) echo 600 ;; esac
+}
+
+# shellcheck source=lib/video-steps.sh
+. "$R/scripts/lib/video-steps.sh"
+
+case ${1:-} in
+usual)
+    # shellcheck disable=SC2086
+    run_steps $USUAL ;;
+run)
+    shift
+    run_steps "$@" ;;
+print-part) # for a test without a phone
+    phone_part ;;
+*)
+    sed -n '2,/^set /{/^set /!p}' "$0"
+    exit 2 ;;
+esac

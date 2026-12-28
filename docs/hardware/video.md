@@ -32,11 +32,64 @@ Gen1 driver.
   through a secure stream the driver did not know. With `0213` a 1080p stream
   says 1080 lines instead of 1088, for a client that selects the picture size
   (GStreamer does, FFmpeg does not). Nothing installed uses the encoder.
-  Its node stays `root:root 0600` (`72-duo2-video.rules`): browsers
-  and players run as the GUI user, which must not open it. Browsers probe
-  every `/dev/video*`, so never run one as root, and do not use
-  `v4l2-ctl --list-devices` (it opens every node): read
-  `/sys/class/video4linux/video*/name` instead.
+  Its node belongs to the `video` group (`72-duo2-video.rules`), like the decoder's: every
+  app can open it ("The encoder for apps" below). Never boot a kernel without `0208`-`0272` with this
+  rule. To find a node, read `/sys/class/video4linux/video*/name`.
+
+## The encoder for apps
+
+Apps can open the encoder. An audit of the driver (2026-12-25) found that an app could make
+the hardware read and write outside its buffers, and random calls on a phone (2026-12-26) stopped the
+firmware for everybody. Kernel patches `0254`-`0272` close what was found, on top of those for the
+decoder ([SERIES.md](../../kernel/patches/SERIES.md), also for which calls these were). With them everything below passed on a phone (2026-12-28).
+
+What to run on a kernel that changes them, and before this rule was released:
+
+1. `scripts/duo2-encoder-test run` (30 to 35 minutes): sizes, the bit rate, cropping, GStreamer, two encoders, a killed client, suspend,
+   resets of the V4L2 API, START after a drain;
+2. `scripts/duo2-encoder-stress run harmless`, `layers`, `careless` and `nasty`, each with seeds 1 and 2: random calls
+   by an unprivileged user, a log synced before each call. The last two may reset the phone;
+3. `scripts/duo2-decoder-test` and `scripts/duo2-decoder-stress`: the decoder is as it was;
+4. `scripts/duo2-record-test usual`, and `run screen` with somebody at the phone: recordings of a test picture, of the camera
+   through PipeWire and of the screen through the portal, against software in load, heat and size.
+
+What a client notices of the patches:
+
+- no B frames (`V4L2_CID_MPEG_VIDEO_B_FRAMES`) and no long-term references (`V4L2_CID_MPEG_VIDEO_LTR_COUNT` and its two
+  others). H.264 layers stay, up to 3 on top of the base;
+- controls that are not made for it (size of the group, rate control mode, profile, layers) are refused while any queue
+  runs, not only the raw one. The bit rate, a key frame and the intra refresh can change at any time;
+- pictures and an end of the stream are for a session with both queues started: pictures wait until then,
+  `V4L2_ENC_CMD_STOP` says -EBUSY;
+- capture buffers that the encoder did not fill stay with it after a drain. They came back empty before;
+- a raw buffer with a `data_offset` is refused, and so are a stream larger than its picture and a raw buffer
+  without data;
+- the bit rate goes by the frame rate of `VIDIOC_S_PARM`, on either queue, not by the timestamps. A client whose pictures
+  come less often than it said gets fewer bits per second, not more per picture.
+
+What it costs, on one phone (2026-12-28), in percent of one core for the whole phone, which takes 37 at rest:
+
+| 30 frames/s, 8 Mbit/s asked for | hardware | software (x264 veryfast, x265 ultrafast) |
+|---|---|---|
+| 1080p test picture, H.264 | 91 %, CPU up to 52 C | 412 %, 67 C |
+| 1080p test picture, HEVC | 89 %, 39 C | 431 %, 63 C |
+| 720p camera, H.264 (camera alone: 105 %) | 110 %, 40 C, 40.5 MB in 40 s | 419 %, 64 C, 40.1 MB |
+
+A panel in full size through the ScreenCast portal (1344x1888, H.264, a moving window) was recorded in hardware and in
+software (openh264), 30 s each, and FFmpeg decoded both without an error. Every second start or so stood still at the first
+picture, in software too: xdg-desktop-portal-wlr 0.7.1 can send a first picture that is marked as corrupted and has the time 0,
+and `pipewiresrc` of PipeWire 1.4.2 then waits for as long as the phone is up. Known upstream
+(xdg-desktop-portal-wlr pull request 407; PipeWire commit 8837678b, later than 1.6), not cured here yet; any app that records the
+screen with GStreamer can meet it. `duo-screencast-test` starts again.
+
+Known limits: pure random noise in HEVC at 720p30 and below comes back as empty buffers, the first picture being too
+large for a buffer (which one is not known); strong noise on a picture is coded. A raw H.264 or HEVC stream does not say its
+colorimetry: a Matroska file does, a receiver of the bare stream has to be told.
+
+What stays, by design: a client that crashes the video firmware ends the sessions of
+all others. All apps run as one user, so opening the node opens it to all of them, and GStreamer
+would pick `v4l2h264enc` by itself (rank `primary + 1`) wherever an app leaves the choice to it; FFmpeg keeps its
+software encoders unless told otherwise. A logind `uaccess` rule would open it to nobody: the GUI session has no logind seat.
 
 ## Seeking
 

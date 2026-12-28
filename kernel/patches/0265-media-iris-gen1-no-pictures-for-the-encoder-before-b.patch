@@ -1,0 +1,58 @@
+From 1d38ac1442164f7d5f3cef76c308514bed9a3e9c Mon Sep 17 00:00:00 2001
+From: Andy1210 <andy1210@gmail.com>
+Date: Sat, 26 Dec 2026 12:10:11 +0100
+Subject: [PATCH 265/269] media: iris: gen1: no pictures for the encoder before
+ both queues run
+
+A client may start the raw queue, queue pictures, and start the capture
+queue only then. The first picture goes to the firmware at once, but the
+frame rate is only sent when the capture queue is started. The firmware
+divides by it and stops, for all clients:
+
+  firmware: failure reason: Exception: TID = Unknown IP = 0x870b3
+  FA = 0x0 cause = 0x6
+
+Keep the pictures until both queues run, as is done already for those
+queued before VIDIOC_STREAMON, and refuse a drain until then.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/media/platform/qcom/iris/iris_venc.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_venc.c b/drivers/media/platform/qcom/iris/iris_venc.c
+index 435cc1331249..153b16cf0d43 100644
+--- a/drivers/media/platform/qcom/iris/iris_venc.c
++++ b/drivers/media/platform/qcom/iris/iris_venc.c
+@@ -525,6 +525,13 @@ static bool iris_venc_is_unloaded(struct iris_inst *inst)
+ 		!(inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES);
+ }
+ 
++/* A gen1 session takes pictures and buffers for them once both queues run */
++static bool iris_venc_is_waiting(struct iris_inst *inst)
++{
++	return inst->core->iris_firmware_data == &iris_hfi_gen1_data &&
++		(inst->state != IRIS_INST_STREAMING || iris_venc_is_unloaded(inst));
++}
++
+ static int iris_venc_prepare_input(struct iris_inst *inst)
+ {
+ 	int ret;
+@@ -633,7 +640,7 @@ int iris_venc_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
+ 		return -EINVAL;
+ 
+ 	q = v4l2_m2m_get_vq(inst->m2m_ctx, vb2->type);
+-	if (!vb2_is_streaming(q) || iris_venc_is_unloaded(inst)) {
++	if (!vb2_is_streaming(q) || iris_venc_is_waiting(inst)) {
+ 		buf->attr |= BUF_ATTR_DEFERRED;
+ 		return 0;
+ 	}
+@@ -691,7 +698,7 @@ int iris_venc_stop_cmd(struct iris_inst *inst)
+ 	int ret;
+ 
+ 	/* Nothing in it that could be drained, and nobody would answer */
+-	if (iris_venc_is_unloaded(inst))
++	if (iris_venc_is_waiting(inst))
+ 		return -EBUSY;
+ 
+ 	ret = hfi_ops->session_drain(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
