@@ -20,9 +20,10 @@
 # of the sensors (under qemu), lpac, 81voltd, duo2-fingerprintd, duo2-touchd (the
 # Android NDK). The camera rebuilds (camera/build-debs.sh, hours under qemu),
 # OpenDuo's ModemManager (telephony/modemmanager/build-debs.sh, under qemu) and
-# OpenDuo's libfprint (fingerprint/libfprint/build-debs.sh, under qemu) are not
+# OpenDuo's libfprint (fingerprint/libfprint/build-debs.sh, under qemu) and its
+# xdg-desktop-portal-wlr (shell/duo-screencast/xdpw/build-debs.sh) are not
 # rebuilt here: the repository keeps the ones published before (run it with
-# build_camera / build_modemmanager / build_libfprint: true after a rebuild is
+# build_camera / build_modemmanager / build_libfprint / build_xdpw: true after a rebuild is
 # due). A suite without the libfprint openduo-fingerprint depends on (its
 # libfprint-2-2-fpc-duo2) fails the publishing: nothing is pushed.
 name: Release
@@ -47,6 +48,10 @@ on:
         default: false
       build_libfprint:
         description: "Rebuild OpenDuo's libfprint packages too (the fingerprint reader's driver)"
+        type: boolean
+        default: false
+      build_xdpw:
+        description: "Rebuild OpenDuo's xdg-desktop-portal-wlr package too (screen recording)"
         type: boolean
         default: false
 
@@ -151,6 +156,10 @@ jobs:
         if: inputs.build_libfprint
         run: fingerprint/libfprint/build-debs.sh
 
+      - name: xdg-desktop-portal-wlr package
+        if: inputs.build_xdpw
+        run: shell/duo-screencast/xdpw/build-debs.sh
+
       - name: Packages
         env:
           OPENDUO_APT_URL: ${{ steps.v.outputs.url }}
@@ -186,6 +195,9 @@ jobs:
           fi
           if [ "${{ inputs.build_libfprint }}" = true ]; then
               debs="$debs $(find out/libfprint-debs -name '*.deb' ! -name '*-dbgsym_*' ! -name '*-dev_*' ! -name '*-tests_*')"
+          fi
+          if [ "${{ inputs.build_xdpw }}" = true ]; then
+              debs="$debs $(find out/xdpw-debs -name '*.deb' ! -name '*-dbgsym_*')"
           fi
           for suite in $SUITES; do
               # shellcheck disable=SC2086 # the list is split on purpose

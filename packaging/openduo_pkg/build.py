@@ -412,6 +412,7 @@ PINNED = [
     "gir1.2-modemmanager-1.0",
     "libfprint-2-2",
     "gir1.2-fprint-2.0",
+    "xdg-desktop-portal-wlr",
 ]
 
 
@@ -430,10 +431,12 @@ def preferences_text():
         "# OpenDuo builds of Debian packages win over Debian's own (docs/UPDATES.md):\n"
         "# libcamera 0.7.2 (trixie's 0.4.0 has no helpers for these sensors),\n"
         "# pipewire rebuilt against it, ModemManager with its data clients\n"
-        "# bound to the primary subscription, and libfprint with the fingerprint\n"
-        "# reader's driver (fpc_duo2). A Debian security fix to them means a rebuild\n"
+        "# bound to the primary subscription, libfprint with the fingerprint\n"
+        "# reader's driver (fpc_duo2), and xdg-desktop-portal-wlr, whose recordings of the\n"
+        "# screen could stand still at the first picture. A Debian security fix to them means a rebuild\n"
         "# (camera/build-debs.sh, telephony/modemmanager/build-debs.sh,\n"
-        "# fingerprint/libfprint/build-debs.sh; duo2-update check says so).\n"
+        "# fingerprint/libfprint/build-debs.sh, shell/duo-screencast/xdpw/build-debs.sh;\n"
+        "# duo2-update check says so).\n"
         "Package: %s\nPin: release o=OpenDuo\nPin-Priority: 990\n" % " ".join(PINNED)
     )
 

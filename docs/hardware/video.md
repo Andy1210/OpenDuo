@@ -77,11 +77,11 @@ What it costs, on one phone (2026-12-28), in percent of one core for the whole p
 | 720p camera, H.264 (camera alone: 105 %) | 110 %, 40 C, 40.5 MB in 40 s | 419 %, 64 C, 40.1 MB |
 
 A panel in full size through the ScreenCast portal (1344x1888, H.264, a moving window) was recorded in hardware and in
-software (openh264), 30 s each, and FFmpeg decoded both without an error. Every second start or so stood still at the first
-picture, in software too: xdg-desktop-portal-wlr 0.7.1 can send a first picture that is marked as corrupted and has the time 0,
-and `pipewiresrc` of PipeWire 1.4.2 then waits for as long as the phone is up. Known upstream
-(xdg-desktop-portal-wlr pull request 407; PipeWire commit 8837678b, later than 1.6), not cured here yet; any app that records the
-screen with GStreamer can meet it. `duo-screencast-test` starts again.
+software (openh264), 30 s each, and FFmpeg decoded both without an error. About every third start
+stood still at the first picture, in software too: when the stream paused for a moment at its start,
+xdg-desktop-portal-wlr 0.7.1 sent a picture it had not captured yet, marked as corrupted and with the time 0, and
+`pipewiresrc` of PipeWire 1.4.2 then waited for as long as the phone was up. OpenDuo's package of it (0.7.1-2+duo2.1,
+`shell/duo-screencast/xdpw/`) keeps that buffer until it has a picture: 3 of 10 recordings stood still before, 0 of 29 after.
 
 Known limits: pure random noise in HEVC at 720p30 and below comes back as empty buffers, the first picture being too
 large for a buffer (which one is not known); strong noise on a picture is coded. A raw H.264 or HEVC stream does not say its

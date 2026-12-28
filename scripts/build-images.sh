@@ -147,6 +147,13 @@ lfp_rev=$(sed -n 's/^LFP_REV=[0-9]*://p' "$R/fingerprint/libfprint/build-debs.sh
 ls "$O/libfprint-debs/libfprint-2-2_${lfp_rev}_arm64.deb" >/dev/null 2>&1 || "$R/fingerprint/libfprint/build-debs.sh"
 mkdir -p "$CTX/libfprint-debs"
 cp -a "$O/libfprint-debs/libfprint-2-2_${lfp_rev}_arm64.deb" "$CTX/libfprint-debs/"
+# OpenDuo's xdg-desktop-portal-wlr (shell/duo-screencast/xdpw/build-debs.sh: recordings of
+# the screen that stood still), over trixie's. Only REV's build, as for ModemManager.
+xdpw_rev=$(sed -n 's/^REV=//p' "$R/shell/duo-screencast/xdpw/build-debs.sh")
+[ -n "$xdpw_rev" ] || { echo "build-images: no REV in shell/duo-screencast/xdpw/build-debs.sh" >&2; exit 1; }
+ls "$O/xdpw-debs/xdg-desktop-portal-wlr_${xdpw_rev}_arm64.deb" >/dev/null 2>&1 || "$R/shell/duo-screencast/xdpw/build-debs.sh"
+mkdir -p "$CTX/xdpw-debs"
+cp -a "$O/xdpw-debs/xdg-desktop-portal-wlr_${xdpw_rev}_arm64.deb" "$CTX/xdpw-debs/"
 # The components as their install-files.sh read them (the same staging as
 # the packages': scripts/lib/stage-components.sh).
 [ "$INSTALL_FROM" = packages ] || "$R/scripts/lib/stage-components.sh" "$CTX/components"

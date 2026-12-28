@@ -42,6 +42,8 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   identity key.
 
 ### Fixed
+- Recordings of the screen no longer stand still at the first picture (about every
+  third one did, in any app that records with GStreamer).
 - A monitor's USB hub behind the USB-C port is no longer lost after a sleep.
   It had to be replugged before.
 - Settings > Bluetooth and Settings > Pen say in plain words why a pairing or a

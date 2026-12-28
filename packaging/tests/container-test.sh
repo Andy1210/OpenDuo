@@ -95,8 +95,13 @@ echo "== the test repository: this version in stable, the next one in testing"
 lfp_rev=$(sed -n 's/^LFP_REV=1://p' "$R/fingerprint/libfprint/build-debs.sh")
 ls "$R/out/libfprint-debs/libfprint-2-2_${lfp_rev}_arm64.deb" >/dev/null ||
     { echo "no out/libfprint-debs at $lfp_rev (fingerprint/libfprint/build-debs.sh)" >&2; exit 1; }
+# OpenDuo's xdg-desktop-portal-wlr (shell/duo-screencast/xdpw/build-debs.sh)
+xdpw_rev=$(sed -n 's/^REV=//p' "$R/shell/duo-screencast/xdpw/build-debs.sh")
+ls "$R/out/xdpw-debs/xdg-desktop-portal-wlr_${xdpw_rev}_arm64.deb" >/dev/null ||
+    { echo "no out/xdpw-debs at $xdpw_rev (shell/duo-screencast/xdpw/build-debs.sh)" >&2; exit 1; }
 "$R/packaging/repo.sh" "$T/repo" add stable "$T"/this/*.deb \
-    "$R/out/libfprint-debs/libfprint-2-2_${lfp_rev}_arm64.deb" >/dev/null
+    "$R/out/libfprint-debs/libfprint-2-2_${lfp_rev}_arm64.deb" \
+    "$R/out/xdpw-debs/xdg-desktop-portal-wlr_${xdpw_rev}_arm64.deb" >/dev/null
 "$R/packaging/repo.sh" "$T/repo" add testing "$T"/next-debs/*.deb >/dev/null
 "$R/packaging/repo.sh" "$T/repo" list stable | wc -l | sed 's/^/stable: packages /'
 "$R/packaging/repo.sh" "$T/repo" list testing | wc -l | sed 's/^/testing: packages /'

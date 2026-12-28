@@ -115,6 +115,11 @@ RUN cd /tmp/modemmanager-debs && want= \
        done \
     && apt-get update && apt-get install -y --no-install-recommends $want \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/modemmanager-debs
+# OpenDuo's xdg-desktop-portal-wlr over trixie's (shell/duo-screencast/xdpw/build-debs.sh):
+# recordings of the screen could stand still at their first picture.
+COPY xdpw-debs/ /tmp/xdpw-debs/
+RUN apt-get update && apt-get install -y --no-install-recommends /tmp/xdpw-debs/xdg-desktop-portal-wlr_*.deb \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/xdpw-debs
 # The fingerprint reader (fingerprint/README.md): trixie's fprintd with
 # OpenDuo's libfprint (its fpc_duo2 driver, fprintd's drop-in). No
 # libpam-fprintd: sudo and login stay PIN or password only; the lock screen

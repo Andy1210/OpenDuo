@@ -97,9 +97,10 @@ def pipewire(p, session):
 
 def start(pipeline, fd, out=None):
     """GStreamer on the stream; None if it stands still (with OUT, which it has to
-    write to at once). xdg-desktop-portal-wlr 0.7.1 at times gives a first picture that is
+    write to at once). Debian's xdg-desktop-portal-wlr 0.7.1 at times gives a first picture that is
     marked as corrupted and has the time 0, and the next one the time since the boot:
-    pipewiresrc (PipeWire 1.4.2) then waits for as long as the phone is up."""
+    pipewiresrc (PipeWire 1.4.2) then waits for as long as the phone is up.
+    OpenDuo's build of it (xdpw/) does not."""
     if out and os.path.exists(out):
         os.unlink(out)
     proc = subprocess.Popen(["gst-launch-1.0", "-e"] + pipeline.split(" "), pass_fds=(fd,))
