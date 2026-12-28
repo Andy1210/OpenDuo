@@ -127,6 +127,9 @@ stage_install() {
     REL=$(dpkg-query -W -f '${Depends}' openduo-kernel-surface-duo2 | sed 's/^openduo-kernel-surface-duo2-\([^ ]*\).*/\1/')
     echo "$REL" >/tmp/rel.first
     kernel_entry "$REL"
+    check "the encoder's node is the video group's (the rule comes with the kernel)" \
+        "dpkg -S /usr/lib/udev/rules.d/72-duo2-video.rules | grep -q '^openduo-kernel-surface-duo2:' && \
+         grep -q '^SUBSYSTEM.*qcom-iris-encoder.*GROUP=\"video\", MODE=\"0660\"' /usr/lib/udev/rules.d/72-duo2-video.rules"
     check "a new kernel is tried 3 times" "[ -e /boot/efi/loader/entries/openduo-$REL+3.conf ]"
 
     echo "== the boot entry's life (duo2-boot, the boot from it simulated)"

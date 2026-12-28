@@ -25,6 +25,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGING = os.path.dirname(HERE)
 TEMPLATES = os.path.join(PACKAGING, "templates")
 MANIFEST = os.path.join(PACKAGING, "packages.toml")
+# Who may open the video core's nodes. It comes with the kernel (the package that always
+# names the newest): the encoder is for apps only with a driver that checks their calls.
+VIDEO_RULES = "usr/lib/udev/rules.d/72-duo2-video.rules"
 DEVICE = "surface-duo2"
 NAME = re.compile(r"^[a-z0-9][a-z0-9+.-]+$")
 DEFAULT_MAINTAINER = "OpenDuo <noreply@example.org>"
@@ -533,14 +536,19 @@ def cmd_meta(args):
     if args.release:
         root = os.path.join(args.work, KERNEL_PKG)
         shutil.rmtree(root, ignore_errors=True)
-        os.makedirs(root)
+        os.makedirs(os.path.join(root, os.path.dirname(VIDEO_RULES)))
+        shutil.copyfile(
+            os.path.join(os.path.dirname(PACKAGING), "rootfs/overlay", VIDEO_RULES),
+            os.path.join(root, VIDEO_RULES),
+        )
         doc(root, KERNEL_PKG, "GPL-2.0-only")
         fields = base_fields(KERNEL_PKG, args.kversion, "arm64", args, section="kernel")
         fields += [("Depends", ["%s-%s (= %s)" % (KERNEL_PKG, args.release, args.kversion)])]
         fields += tail_fields(
             "OpenDuo's kernel for the Surface Duo 2 (always the newest)",
             "Depends on the newest kernel build; older ones stay until\n"
-            "duo2-updates removes them (the previous good one is kept).",
+            "duo2-updates removes them (the previous good one is kept). Holds the rule\n"
+            "for who may use the video decoder and encoder.",
             args,
         )
         print(build_deb(root, fields, args.out, args.epoch))
