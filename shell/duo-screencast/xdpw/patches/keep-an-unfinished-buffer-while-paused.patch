@@ -1,0 +1,40 @@
+Description: screencast: Keep an unfinished buffer while the stream is paused
+ The stream pauses and resumes once while a client links to it. The buffer
+ whose frame was not copied yet went out at that moment: marked as corrupted,
+ and as the first one with a pts of 0. GStreamer's pipewiresrc sets the offset
+ of all later times by the first one and then waits on the clock for about as long
+ as the machine has been up: a recording stood still at its first picture. The
+ compositor was still writing into that buffer, too.
+ .
+ Keep the buffer: wlr_frame_buffer_done() takes one only if there is none.
+ Forget it when PipeWire removes it, as upstream does since 18d4238.
+Origin: other, https://github.com/emersion/xdg-desktop-portal-wlr/pull/407 (the idea)
+Author: duo2-os
+Forwarded: not-needed (upstream has other code there since 0.8)
+Last-Update: 2026-12-28
+---
+--- a/src/screencast/pipewire_screencast.c
++++ b/src/screencast/pipewire_screencast.c
+@@ -185,12 +185,9 @@
+ 			xdpw_wlr_frame_start(cast);
+ 		}
+ 		break;
+-	case PW_STREAM_STATE_PAUSED:
+-		if (old == PW_STREAM_STATE_STREAMING) {
+-			xdpw_pwr_enqueue_buffer(cast);
+-		}
+-		// fall through
+ 	default:
++		// A buffer without a finished frame stays with us: the frame in flight or
++		// the next one goes into it.
+ 		cast->pwr_stream_state = false;
+ 		break;
+ 	}
+@@ -399,6 +396,7 @@
+ 	}
+ 	if (cast->current_frame.pw_buffer == buffer) {
+ 		cast->current_frame.pw_buffer = NULL;
++		cast->current_frame.xdpw_buffer = NULL;
+ 	}
+ 	for (uint32_t plane = 0; plane < buffer->buffer->n_datas; plane++) {
+ 		buffer->buffer->datas[plane].fd = -1;

@@ -62,7 +62,7 @@ below). The state of a typical phone and what is done about each:
 | modules (`/usr/lib/modules`) | the running kernel's | — | sha256 before and after (a packaged kernel may take over its own release's files) |
 | `initramfs-tools` | `update_initramfs=no` | a trigger would build an initramfs | the conffile is kept (`--force-confold`) and checked afterwards |
 | mesa, libqmi, systemd | Debian's | GPU, modem, PID 1 behave differently | allowed; `duo2-update` says what to try afterwards |
-| OpenDuo's rebuilds of Debian packages | libcamera 0.7.2 (`~duo2.N`), pipewire (`+duo2.N`), ModemManager (`1.24.0-1+deb13u1+duo2.N`: its data clients bound to the primary subscription, telephony/README.md "VoLTE") | a Debian security update to the same source would be missed | pinned to OpenDuo's repository (990); `duo2-update check` says when Debian has a newer source (rebuild with `camera/build-debs.sh` or `telephony/modemmanager/build-debs.sh`) and refuses to replace ours with Debian's |
+| OpenDuo's rebuilds of Debian packages | libcamera 0.7.2 (`~duo2.N`), pipewire (`+duo2.N`), ModemManager (`1.24.0-1+deb13u1+duo2.N`: its data clients bound to the primary subscription, telephony/README.md "VoLTE"), libfprint (the fingerprint reader's driver), xdg-desktop-portal-wlr (`0.7.1-2+duo2.N`: recordings of the screen that stood still) | a Debian security update to the same source would be missed | pinned to OpenDuo's repository (990); `duo2-update check` says when Debian has a newer source (rebuild with the `build-debs.sh` in `camera/`, `telephony/modemmanager/`, `fingerprint/libfprint/` or `shell/duo-screencast/xdpw/`) and refuses to replace ours with Debian's |
 | Waydroid | from repo.waydro.id (pinned) | local patches | re-applied after every dpkg run (`80duo2-waydroid`), checked afterwards |
 | recommended packages | `APT::Install-Recommends "1"` (Debian's default) | an upgrade would pull in new recommends | updates run without recommends |
 
@@ -325,8 +325,9 @@ the same patches give the same release string), duo-wc and Nibfair, the
 sensors' free half (under qemu), lpac, 81voltd, duo2-touchd with the Android NDK (its
 archive's sha256 checked), then the unit tests, the packages, and the repository
 on the `gh-pages` branch; a tag's packages are also attached to its GitHub
-release. The camera rebuilds (hours under qemu) and OpenDuo's ModemManager
-are only rebuilt on request (`build_camera`, `build_modemmanager`): the
+release. The camera rebuilds (hours under qemu) and OpenDuo's ModemManager,
+libfprint and xdg-desktop-portal-wlr are only rebuilt on request (`build_camera`,
+`build_modemmanager`, `build_libfprint`, `build_xdpw`): the
 repository keeps the ones published before. A version once published keeps
 its bytes (`repo.sh add` takes the pool's file for a rebuild of the same
 version), so a run with the input adds them to its own suite too; a tag's run

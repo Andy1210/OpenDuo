@@ -261,7 +261,7 @@ class ControlFiles(unittest.TestCase):
         self.assertIn("Pin: release o=OpenDuo\nPin-Priority: 990", p)
         self.assertIn("libcamera0.7", p)
         self.assertIn(" modemmanager libmm-glib0 gir1.2-modemmanager-1.0 libfprint-2-2 ", p)
-        self.assertIn(" gir1.2-fprint-2.0\n", p)
+        self.assertIn(" gir1.2-fprint-2.0 xdg-desktop-portal-wlr\n", p)
 
 
 class Scripts(unittest.TestCase):

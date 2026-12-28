@@ -107,6 +107,7 @@ stage_install() {
     apt-cache policy >/tmp/policy.txt 2>&1
     check "our repository is pinned for the camera rebuilds" "grep -q 'o=OpenDuo' /tmp/policy.txt"
     check "OpenDuo's libfprint is pinned over Debian's" "grep -q 'libfprint-2-2 -> .* with priority 990' /tmp/policy.txt"
+    check "OpenDuo's xdg-desktop-portal-wlr is pinned over Debian's" "grep -q 'xdg-desktop-portal-wlr -> .* with priority 990' /tmp/policy.txt"
     esp_sums >/tmp/esp.sums
     check "the base has the Docker image's policy-rc.d" \
         "[ \"\$(sha256sum </usr/sbin/policy-rc.d | cut -d ' ' -f 1)\" = $DOCKER_POLICY ]"
