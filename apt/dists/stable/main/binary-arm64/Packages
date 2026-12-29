@@ -603,7 +603,7 @@ Description: D-Bus service for managing modems
  setup connections with them.
 
 Package: openduo-android
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 133
@@ -611,70 +611,70 @@ Depends: python3, sudo, lxc, dnsmasq-base, nftables, apparmor
 Recommends: waydroid
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-android/openduo-android_0.1.0~dev+20261229093507.g1769282_all.deb
-Size: 31220
-SHA256: 76bda499bdde4fa7ebd109e2bfae0223f95baf5a75e2cc658bd7763687ecb103
-SHA1: 8128d9b620907ff3e382ca02d480d260bfb4f651
-MD5sum: aa3f74baf7dbb281288147c9da962d9f
+Filename: pool/main/o/openduo-android/openduo-android_0.1.0~dev+20261229211504.gd6eb61f_all.deb
+Size: 31224
+SHA256: a7b96289023abf33c9f05551e92227d5709d836f873743d0d659445e77ff66c1
+SHA1: d6a5d786a40e2fe01ef0f1eba1a4b4afbf020f47
+MD5sum: b1e4f08cf2db871b3d755081837a7668
 Description: OpenDuo's Android apps integration (Waydroid)
  The hardening of Waydroid (patches, LXC include, AppArmor, seccomp, the
  firewall), the on-demand session, the idle stop, the weekly image update and
  the location bridge. No Android image: waydroid init after installation.
 
 Package: openduo-archive-keyring
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 14
 Depends: apt (>= 2.6)
 Priority: important
 Section: admin
-Filename: pool/main/o/openduo-archive-keyring/openduo-archive-keyring_0.1.0~dev+20261229093507.g1769282_all.deb
+Filename: pool/main/o/openduo-archive-keyring/openduo-archive-keyring_0.1.0~dev+20261229211504.gd6eb61f_all.deb
 Size: 2804
-SHA256: d9725c7cf7b7f8a0c92bb379c3ff3d3f84e3dcd1d9c2301074be9f923e07ced5
-SHA1: 2885383eeb89dce2484b7c29bc28b54f18613110
-MD5sum: 4a4a7db92e42f294e74bae8cff5d0750
+SHA256: 802100c01b069d31ac9e17d9546c62bdb2633d4c3d8e69db44e2659fd03b1bb5
+SHA1: c250e96fa41fb291569b8bd7b4a6c9385752a27a
+MD5sum: b88d87149c9b011deb76aeec16f714f7
 Description: OpenDuo's repository key, its sources and pins
  The OpenDuo archive signing key, the deb822 sources file (signed-by) and the
  pins that keep OpenDuo's rebuilds of Debian packages.
 
 Package: openduo-battery-surface-duo2
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 108
 Depends: python3, systemd
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-battery-surface-duo2/openduo-battery-surface-duo2_0.1.0~dev+20261229093507.g1769282_all.deb
-Size: 29368
-SHA256: 87e5b1a32b6ddab0f34abd9f0b07b16049f789cc6b906178a7ff37867473a8f7
-SHA1: b80a9033de35de9c6c6ce26c93fb0dae58d4c5d9
-MD5sum: 9da68840dab57e1abd81011122aa83c2
+Filename: pool/main/o/openduo-battery-surface-duo2/openduo-battery-surface-duo2_0.1.0~dev+20261229211504.gd6eb61f_all.deb
+Size: 29360
+SHA256: cd53503da359db67167dbfbe1d56894307cb937c45e977aa527f7ff24fa7aa86
+SHA1: d0f5b05c15a7079aa7c257713ca0c53263923702
+MD5sum: ab4a04978e60c2baa36db8251fd36c3e
 Description: OpenDuo's battery usage statistics for the Surface Duo 2
  The battery usage collector behind Settings > Battery, its sleep hook and
  the group that may read the history (it stays on the phone).
 
 Package: openduo-devmode
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 111
 Depends: python3, sudo, openssh-server
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-devmode/openduo-devmode_0.1.0~dev+20261229093507.g1769282_all.deb
-Size: 29656
-SHA256: e57acd7e32bade2e32c3eb41c40ca6c9d922d64c378c6a4f91f7cd956d53f4e3
-SHA1: 9b96a8967ddff6ddbc7f4cc5c891be02af01dee8
-MD5sum: 80b96d25783cf27f0df7db22fd4667cb
+Filename: pool/main/o/openduo-devmode/openduo-devmode_0.1.0~dev+20261229211504.gd6eb61f_all.deb
+Size: 29672
+SHA256: 5840f7181d913deea15fec1d23457416bd027814f785bfd2bb76d80e99c8b55a
+SHA1: a9e7bb34f3a5854a437eefbff5133ce27a2afbba
+MD5sum: ebc45caa8a6491d4ed6810c6faaa97f7
 Description: OpenDuo's developer mode (Settings > Developer)
  ssh (key login only), the keys that may log in, the USB network, the
  developer tools (installed only while developer mode is on) and the bug
  report with identifiers masked.
 
 Package: openduo-duo-apps
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 82
@@ -682,88 +682,88 @@ Depends: libglib2.0-bin, polkitd
 Recommends: fonts-cantarell, fonts-noto-color-emoji, appstream, apt-config-icons, apt-config-icons-hidpi, gnome-clocks, gnome-calculator, gnome-calendar, evolution-data-server, gnome-weather, nautilus, portfolio-filemanager, loupe, papers, amberol, celluloid, mpv, ffmpeg, gstreamer1.0-libav, gstreamer1.0-plugins-bad, gstreamer1.0-pipewire, libgtk-4-media-gstreamer, sound-theme-freedesktop, angelfish, qt6-wayland, libqt6sql6-sqlite, qml6-module-org-kde-desktop, plasma-integration, kde-style-breeze, gnome-software, gnome-software-plugin-deb, gnome-software-plugin-flatpak, flatpak, packagekit, packagekit-tools
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-duo-apps/openduo-duo-apps_0.1.0~dev+20261229093507.g1769282_all.deb
+Filename: pool/main/o/openduo-duo-apps/openduo-duo-apps_0.1.0~dev+20261229211504.gd6eb61f_all.deb
 Size: 18132
-SHA256: 9128b2fe8c3cdf989b3fef9bd6630e84c82d32a7124eca01d7e31e98e559f7b1
-SHA1: 91dfcd6cac4833688b2e7403a9e7d15b40f75109
-MD5sum: e9e2a81ef2d42e8c9144f81d7ee010e4
+SHA256: 6bed20d7015afefd8918b8afa48f15e79d3757a144433a288df71840bf2a9176
+SHA1: e7d42616ced428c96ac49cc712ffc9fa6d5a60bc
+MD5sum: 654c0c824887aa021fac0d821fe0e140
 Description: OpenDuo's app integration (Clocks, Calculator, Software, Qt apps)
  How the preinstalled apps fit the phone: the alarm services, Calculator
  without the keyboard over its keypad, GNOME Software through PackageKit with
  the user's confirmation, Flathub for the user, dark Breeze for Qt apps.
 
 Package: openduo-duo-screencast
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 58
 Depends: xdg-desktop-portal-wlr, grim, python3
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-duo-screencast/openduo-duo-screencast_0.1.0~dev+20261229093507.g1769282_all.deb
+Filename: pool/main/o/openduo-duo-screencast/openduo-duo-screencast_0.1.0~dev+20261229211504.gd6eb61f_all.deb
 Size: 15504
-SHA256: 97d0bbb156437e0476080c1a8df79971fc20fa7e4ea38c8d6d3043e08cf813d7
-SHA1: 3d1cb9213f0ee0126d7b2d5fa8548ee6e55bf602
-MD5sum: ac351c2d2c4f16c6645c52b699e1dd01
+SHA256: 3b2e9967a41eea9a473779e0e4f7da4550321c39a9ce5cc866719b47599a6dd1
+SHA1: 650828b850cc01574b468092371025beabd7f4c1
+MD5sum: 5afa5df23bf15e90f4eab0389e0db4bc
 Description: OpenDuo's screen sharing (the portal backend's launcher, chooser and gate)
  Screen casting and screenshots through xdg-desktop-portal-wlr, with the
  compositor's own chooser and the screenshot gate.
 
 Package: openduo-duo-settings
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 648
 Depends: python3, sudo, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, gtk-update-icon-cache, gir1.2-gdkpixbuf-2.0, gir1.2-gstreamer-1.0, gstreamer1.0-plugins-bad, gstreamer1.0-pipewire, gstreamer1.0-gtk4
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-duo-settings/openduo-duo-settings_0.1.0~dev+20261229093507.g1769282_all.deb
-Size: 147884
-SHA256: e94f5971a0667f8e33551a10f9e7c87184c401ef9446e28996e4b65647681e26
-SHA1: 0c23840ea567507ad99e257ea00bd83cff7cd306
-MD5sum: 0dbe440bcb3f0a0839832b84cb360566
+Filename: pool/main/o/openduo-duo-settings/openduo-duo-settings_0.1.0~dev+20261229211504.gd6eb61f_all.deb
+Size: 147904
+SHA256: 2bc30bc9605c044dcd6cc32f7f025e5dba34ebf511d6c2a2f2b9a20c2b467d0d
+SHA1: 3d669c8e85eff1235b9e7c6eb5d73c73123476f6
+MD5sum: f116f3082e1d14027f8a0ec3c93935b4
 Description: Duo Settings, OpenDuo's settings app
  Network, display, appearance, battery, sound, mobile and eSIM, hotspot,
  Android apps, pen, security, updates, developer options, About; its root
  helper (exact subcommands) and the panels' refresh rate at boot.
 
 Package: openduo-duo-shell
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 834
 Depends: python3, sudo, python3-gi, gir1.2-gtk-4.0, gir1.2-gtk4layershell-1.0, libgtk4-layer-shell0, squeekboard, phosh-osk-stub, libpresage-data, hunspell-hu, dconf-gsettings-backend, dconf-cli, adwaita-icon-theme, dbus-daemon, at-spi2-core, libglib2.0-bin, librsvg2-common, libnotify-bin, gir1.2-graphene-1.0, xdg-desktop-portal, xdg-desktop-portal-gtk, python3-pywayland, python3-cffi-backend, wayland-protocols, python3-cairo, python3-gi-cairo, gir1.2-adw-1, gir1.2-gweather-4.0, gir1.2-pango-1.0, fonts-cantarell, gir1.2-modemmanager-1.0, gir1.2-gdkpixbuf-2.0, libjxl-gdk-pixbuf, gnome-backgrounds
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-duo-shell/openduo-duo-shell_0.1.0~dev+20261229093507.g1769282_all.deb
-Size: 175552
-SHA256: 9d514c6652f702ece4306507939874cffb7b6c3e63c1ffa20465740461ce6208
-SHA1: 6fd684ae9ea55de760d2c5bb17abb37b611b74ca
-MD5sum: 73b237e7d5f604b7c0b78adb1dcd480d
+Filename: pool/main/o/openduo-duo-shell/openduo-duo-shell_0.1.0~dev+20261229211504.gd6eb61f_all.deb
+Size: 175532
+SHA256: a7ac3928825cb646235658393b57383dc786b3f8d57477fd188340779c44d947
+SHA1: 3ea6183cad5ef0f421a6b23ac1c0d54d42292c24
+MD5sum: c10e82521e0c1fd535317bb5875eec6a
 Description: OpenDuo's shell: status bars, app grid, quick menu, lock screen
  The touch-first home screen, the app drawer, notifications, the dock, the
  lock screen with its PIN store, and the shell's root helper.
 
 Package: openduo-duo-wc
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: arm64
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 68073
 Depends: foot, seatd, libseat1, libdisplay-info2, xwayland, libinput10, libgbm1, libegl1, libgles2, libwayland-server0, libxkbcommon0, systemd
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-duo-wc/openduo-duo-wc_0.1.0~dev+20261229093507.g1769282_arm64.deb
-Size: 10046896
-SHA256: 8ec979a2cb8001dfc97f73853b31a16726e0201e9f5947aca987493129a1fd46
-SHA1: 0ccd0fa1b73c557cc50c6f21bd9d101fb11514ff
-MD5sum: 0a745eb8df68cdf0a507c521b6ff5847
+Filename: pool/main/o/openduo-duo-wc/openduo-duo-wc_0.1.0~dev+20261229211504.gd6eb61f_arm64.deb
+Size: 10048744
+SHA256: 1b268dd57871644e8534824f8fbf2c7796c918eb7a4ddbeb7261dd2e953bd077
+SHA1: e408525a1afc8100423ade2a5d695503d48eb5c5
+MD5sum: 5c1e36259b18ff9cb312c631724e0c52
 Description: OpenDuo's dual-screen Wayland compositor (duo-wc)
  duo-wc drives both panels: windows span or snap across the hinge, laptop
  and desktop layouts, rotation, screen casting, XWayland. Its session starts
  the shell and the on-screen keyboard.
 
 Package: openduo-fingerprint-surface-duo2
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: arm64
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 732
@@ -771,11 +771,11 @@ Depends: fprintd, libfprint-2-2 (>= 1:1.94.9-1+duo2.7), libfprint-2-2-fpc-duo2 (
 Conflicts: libpam-fprintd
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-fingerprint-surface-duo2/openduo-fingerprint-surface-duo2_0.1.0~dev+20261229093507.g1769282_arm64.deb
-Size: 258692
-SHA256: 1f43c471dede49233fece336cde0a23d9be1d10e39886ec7e2d6726f7d584c60
-SHA1: 6874d5850dc41690b0e2aa887e253d5f8c3c2673
-MD5sum: 9cca9562f9ff20fc18dae58db43a4d65
+Filename: pool/main/o/openduo-fingerprint-surface-duo2/openduo-fingerprint-surface-duo2_0.1.0~dev+20261229211504.gd6eb61f_arm64.deb
+Size: 258700
+SHA256: 28b093d8d24cacf0e5966ab854b594dc35138d547b54c8336f571960777999e4
+SHA1: a717bc955a520fa9693a4e17f39db56cca626a76
+MD5sum: 50859eb74b4175f4d904079a261d3d6d
 Description: OpenDuo's fingerprint reader (the power button's sensor)
  The fingerprint reader in the power button: fprintd with OpenDuo's libfprint
  (its fpc_duo2 driver talks to the sensor's trusted application through
@@ -787,52 +787,52 @@ Description: OpenDuo's fingerprint reader (the power button's sensor)
  screen; sudo and login stay PIN or password only.
 
 Package: openduo-firewall
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 22
 Depends: nftables, systemd-resolved
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-firewall/openduo-firewall_0.1.0~dev+20261229093507.g1769282_all.deb
+Filename: pool/main/o/openduo-firewall/openduo-firewall_0.1.0~dev+20261229211504.gd6eb61f_all.deb
 Size: 6484
-SHA256: ea751a5f88ca4c0bf274355b23be6ebfff6678a45c48b8c73101a6e422c9a658
-SHA1: 2296ebdacf8465b07a901fba2825e1ad9213bd4d
-MD5sum: c1c3d6d806b9f62fd05c286e98a1db3d
+SHA256: 268c6f3102ac2bd16031ac926f0645781e49e76c982327b0cb771f75d10faa13
+SHA1: 785b2671a02a55d5cdbdc7e4854e4b2528ebc428
+MD5sum: 2b1554691660fd2213ea1c32853bd9a0
 Description: OpenDuo's firewall (closed by default)
  A default-deny nftables firewall and resolved without LLMNR or mDNS.
 
 Package: openduo-homecrypt
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 96
 Depends: python3, systemd, e2fsprogs
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-homecrypt/openduo-homecrypt_0.1.0~dev+20261229093507.g1769282_all.deb
-Size: 25204
-SHA256: 82d2fdebf18f16f9683cb46d0c2c59c2356f4cc7f507e82867f1d4fe0df11bfc
-SHA1: b7659347b2c85e06ce9a3e3608ac6c771ad85ad5
-MD5sum: 4b285bc034cdd2f8abc0a8eb90298ec9
+Filename: pool/main/o/openduo-homecrypt/openduo-homecrypt_0.1.0~dev+20261229211504.gd6eb61f_all.deb
+Size: 25196
+SHA256: 35f34ee0f62432986887bc5476ad5d17af2d8fa44f60bba3a8bed704c44996b6
+SHA1: 7e0009710b091591f31ca7c119e137dad2c85159
+MD5sum: b8ad9cf4dcf52b48f9d85a85172a06f0
 Description: OpenDuo's optional encryption of the user's data (fscrypt, tied to the PIN)
  Settings > Lock screen > Encrypt my data: fscrypt for the home, direct boot
  for the alarms and calls, a recovery key. Nothing is encrypted until the
  user asks.
 
 Package: openduo-hotspot
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 183
 Depends: python3, sudo, hostapd
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-hotspot/openduo-hotspot_0.1.0~dev+20261229093507.g1769282_all.deb
-Size: 47612
-SHA256: eed9aabea5e61e5a6c55b60a48f546194cf5fcea90b53bcb61f1230aec121d22
-SHA1: 8b04c481cf068e0519d2e84bf6b083d157629842
-MD5sum: 35d0bbce72565601d3eff2bc403bfc21
+Filename: pool/main/o/openduo-hotspot/openduo-hotspot_0.1.0~dev+20261229211504.gd6eb61f_all.deb
+Size: 47616
+SHA256: 79740dec6e0667ff06851b33e0c23d534db0a22f0b0a5bbdafd69a35bfe8f2f7
+SHA1: d60240d2b6b00e03404fa67444cc38d33ffaa4c9
+MD5sum: 0382432eab60c31071062439ff9fd975
 Description: OpenDuo's mobile hotspot and USB tethering
  Shares mobile data over WiFi (hostapd, run only while sharing) or USB;
  the WiFi country from the mobile network.
@@ -1065,18 +1065,18 @@ Description: OpenDuo's Linux 7.3.4-duo2-gdfaf3860b for the Surface Duo 2
  three times before the previous kernel comes back (duo2-boot).
 
 Package: openduo-maint
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 190
 Depends: python3, sudo, rsync, dpkg-repack, systemd, util-linux
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-maint/openduo-maint_0.1.0~dev+20261229093507.g1769282_all.deb
-Size: 47156
-SHA256: 34cbd38530173f29861504e5029d0e57c683634189310d04b7f6d67d06486d86
-SHA1: c51ddb45529f21e963a26705815b1b29d62a100c
-MD5sum: 60ea387474c2456f71fd8007b88bf4a9
+Filename: pool/main/o/openduo-maint/openduo-maint_0.1.0~dev+20261229211504.gd6eb61f_all.deb
+Size: 47148
+SHA256: 20412d6ce5152ebd334c6e1ff2dac1c42fa639265d057e8336cf451ad8867b0c
+SHA1: 7682d40d6a60dc02432c847d7d0a01ce8ad7f43d
+MD5sum: 3b6ad8e3ae21e4ea3eaa7d9f64792dfc
 Description: OpenDuo's updates, snapshots, backups and kernel boot entries
  duo2-update (Debian updates with a look first and a way back),
  duo2-snapshot, duo2-backup, duo2-boot (the packaged kernels' boot entries,
@@ -1084,51 +1084,51 @@ Description: OpenDuo's updates, snapshots, backups and kernel boot entries
  against Debian kernel and firmware packages.
 
 Package: openduo-nibfair
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: arm64
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 854
 Depends: libsdl3-0
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-nibfair/openduo-nibfair_0.1.0~dev+20261229093507.g1769282_arm64.deb
-Size: 332616
-SHA256: e5a82752663e2f6314137c3987807852371f1bdbe49fc8006f9475b4c14592ab
-SHA1: f1480af900c9ea9e1d758d87e08049927dc0ef02
-MD5sum: a18f3ed0c4e444924631f9fcca28f722
+Filename: pool/main/o/openduo-nibfair/openduo-nibfair_0.1.0~dev+20261229211504.gd6eb61f_arm64.deb
+Size: 332576
+SHA256: b8ef58a6ba8a7ba879a1f7e460e0253c18d063452b22a99ce85fc7febfdd9da1
+SHA1: 5543a10d6b270707fd1f1e8421c6aaf20e62fb9e
+MD5sum: 78ef026ddae7fea4060d534259a0e78e
 Description: Nibfair, a pen-aware game for OpenDuo
  A game played with the Surface Pen: pressure and tilt.
 
 Package: openduo-plymouth-theme-surface-duo2
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 31
 Depends: plymouth, plymouth-label, python3
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-plymouth-theme-surface-duo2/openduo-plymouth-theme-surface-duo2_0.1.0~dev+20261229093507.g1769282_all.deb
-Size: 9460
-SHA256: 7f7ff476d021724ca19dad4e36b4da9add609beaa1456d3d20b11844337efebf
-SHA1: e8dafab554634060d2e3a14ec3dbe24b38200615
-MD5sum: 70a08afee06a5539509c58308ab7413f
+Filename: pool/main/o/openduo-plymouth-theme-surface-duo2/openduo-plymouth-theme-surface-duo2_0.1.0~dev+20261229211504.gd6eb61f_all.deb
+Size: 9464
+SHA256: 5b54e246742173720d42466669f2f83abd1e95dcfeb4db707b3b5a08446295ab
+SHA1: 05591de35c6dde972cad111783e5a0598a141f09
+MD5sum: 5fd846c223b2bfa854b12cbc63c45007
 Description: OpenDuo's boot splash on both panels of the Surface Duo 2
  The Plymouth theme at the panels' own scale, the start once the display
  driver is there, and the hand-over to the compositor without a black frame.
 
 Package: openduo-power-surface-duo2
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 228
 Depends: python3, sudo, systemd, iproute2, iputils-ping
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-power-surface-duo2/openduo-power-surface-duo2_0.1.0~dev+20261229093507.g1769282_all.deb
-Size: 56848
-SHA256: 09cee953058fc3e31b3a6c95964efe2310df049ca57620967ed7ac7519da7437
-SHA1: 7f75b78dc8f75d1d88b247454fd66ed0c15889fe
-MD5sum: 3a64ac28aa8b631515feaad6966845f4
+Filename: pool/main/o/openduo-power-surface-duo2/openduo-power-surface-duo2_0.1.0~dev+20261229211504.gd6eb61f_all.deb
+Size: 56836
+SHA256: 3c7195fef4730866029b369f6510c9257925e161fb447198365f18a398f55cf7
+SHA1: 495f84fd261a6b8f2bf68f4ca59a5d88b7ebdf3e
+MD5sum: 196992a2cefa522e1f93bc686c9684c9
 Description: OpenDuo's power pieces for the Surface Duo 2
  Automatic sleep (held until the owner switches it on), the charge hold,
  the pen charger, the wall clock from the PMIC RTC, the torch off before a
@@ -1137,7 +1137,7 @@ Description: OpenDuo's power pieces for the Surface Duo 2
  heartbeat in pstore (duo2-crashguard).
 
 Package: openduo-release
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 39
@@ -1158,6 +1158,13 @@ OpenDuo-Changes:
    **Other Bluetooth LE devices paired before that (keyboards, mice) stop
    connecting: forget them in Settings > Bluetooth and pair them once more.**
    Classic Bluetooth (headphones) is not affected.
+ - The pen's writing feel (Settings > Pen > Feel, Ink by default) is now the
+   Surface Slim Pen 2's own: it vibrates while it writes, as on a Surface Pro,
+   as ink, pencil, marker, chisel marker or brush. It needs a Slim Pen 2 that was
+   paired by holding it to the unlocked screen.
+ - The USB input current limit can be set from Linux (`input_current_limit` of the
+   USB supply, root only). On a computer's USB port the charger otherwise stays at
+   its lowest limit and a phone in use drains; nothing sets it by itself yet.
  - The pen's top button wakes a dark screen while the phone itself is awake (once
    the phone has gone to sleep, Bluetooth is off for the pen and a press does
    nothing). It opens nothing while locked, and does nothing on a closed phone
@@ -1184,6 +1191,10 @@ OpenDuo-Changes:
  - Recordings of the screen no longer stand still at the first picture (about every
    third one did, in any app that records with GStreamer), and a recorder slower
    than the screen no longer keeps the portal busy and the log full.
+ - Cameras: the ultrawide camera offers its full size, not only 2320x1304, and
+   controls set from GStreamer while the picture runs are no longer lost.
+ - Reading the DisplayPort test files in debugfs (`dp_test_*`) no longer crashes
+   the kernel.
  - A monitor's USB hub behind the USB-C port is no longer lost after a sleep.
    It had to be replugged before.
  - Settings > Bluetooth and Settings > Pen say in plain words why a pairing or a
@@ -1330,9 +1341,6 @@ OpenDuo-Changes:
    battery from boot, also while the phone sleeps; the stock rule (paused below
    20 % battery unless the phone is charging) is applied while the phone is
    awake; Duo Settings > Pen switches it off. Arrives with the next kernel (its pen-charger output).
- - The pen's writing feel comes from timing rather than a fixed beat: an
-   irregular grain that follows speed and pressure, a firmer tick at the touch
-   and on sharp turns.
  - The pen's top button pairs by itself (AutoBond, as on Android): bring the
    pen near the unlocked screen and it is paired in about a second, no
    Settings visit; the key it needs comes from the phone's own stock image
@@ -1546,47 +1554,47 @@ OpenDuo-Changes:
    network) and automatic fallback to the previous kernel ([docs/UPDATES.md](docs/UPDATES.md)).
 Priority: optional
 Section: admin
-Filename: pool/main/o/openduo-release/openduo-release_0.1.0~dev+20261229093507.g1769282_all.deb
-Size: 22756
-SHA256: aeb9035aa0c88dcbf5647f6ed2cfafc03fd8c8584e39e875647988d1446f8c5f
-SHA1: 4cb1171497315b40e590affc4da82382c040c8a8
-MD5sum: ce67fd5f8c22530cc30cac0a8bec97eb
+Filename: pool/main/o/openduo-release/openduo-release_0.1.0~dev+20261229211504.gd6eb61f_all.deb
+Size: 23196
+SHA256: 87fbfbef1f58f5c14b2fcf11b259fbfa8643336ee964c45e6aa7cad41370509b
+SHA1: 935b4f6e669317cbca388be83a9f318716bfad97
+MD5sum: 57540ed83dab464356755ca48ec95483
 Description: OpenDuo's version and build stamp
  /etc/duo2-release (Settings > About, bug reports) and /etc/os-release
  (NAME=OpenDuo, ID_LIKE=debian). Its OpenDuo-Changes field carries the
  newest CHANGELOG.md sections for Settings > Updates.
 
 Package: openduo-sensors-surface-duo2
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: arm64
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 838
 Depends: python3, libprotobuf-c1, polkitd, libglib2.0-0t64, libgudev-1.0-0, systemd
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-sensors-surface-duo2/openduo-sensors-surface-duo2_0.1.0~dev+20261229093507.g1769282_arm64.deb
-Size: 120628
-SHA256: b9921d9cc129839d191b8f02fa57bee5d934a728e30cf2b4f9b4848d4e5a2437
-SHA1: 6a1485cd895066c8f21a846535cad222e20f3d8b
-MD5sum: ffd1156d166f25c449f9cb3ebb4b5efe
+Filename: pool/main/o/openduo-sensors-surface-duo2/openduo-sensors-surface-duo2_0.1.0~dev+20261229211504.gd6eb61f_arm64.deb
+Size: 120404
+SHA256: a0cbf33ede3e8b5055b283e9afe6805e213eda7f7a3db9bf708bb4c567a592c4
+SHA1: e04179285a63e7e2f21c4e2ba01eb0ea4c6ef8f5
+MD5sum: 19dddd4647bd2990a5c5e95c221f0b36
 Description: OpenDuo's sensor stack for the Surface Duo 2 (the free half)
  hexagonrpcd (patched), libssc and iio-sensor-proxy 3.9 for the sensor DSP,
  the posture daemon (duo-posed) and automatic brightness (duo-brightness).
  The DSP's own libraries come from the owner's phone (a post-install step).
 
 Package: openduo-stock-surface-duo2
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: all
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 109
 Depends: python3, e2fsprogs, mtools, systemd, udev
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-stock-surface-duo2/openduo-stock-surface-duo2_0.1.0~dev+20261229093507.g1769282_all.deb
-Size: 28376
-SHA256: 09e9ad49c79c379e99ed0daf26162454cbfd0959eaabd483833906041af61db0
-SHA1: 2dcc31d7b235f610378e119fa9739090d03b560c
-MD5sum: 18ad39a6a6e2b2d888a7c3dd434f0ad2
+Filename: pool/main/o/openduo-stock-surface-duo2/openduo-stock-surface-duo2_0.1.0~dev+20261229211504.gd6eb61f_all.deb
+Size: 28392
+SHA256: 2b834fa7a53a7871414b24c578d6fccf55aca4e14545ea05262b0344b099aa8b
+SHA1: 9ce2406a76167874e9b5c762e8c91c7fcb434d29
+MD5sum: 3c9507e7569bb6199ab328dd603ca382
 Description: OpenDuo's import of the Surface Duo 2's own stock firmware
  duo2-stock-import reads the phone's own stock partitions (modem, Bluetooth,
  DSP, persist, and vendor, system and system_ext inside super) and installs
@@ -1597,53 +1605,53 @@ Description: OpenDuo's import of the Surface Duo 2's own stock firmware
  partitions.
 
 Package: openduo-surface-duo2
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: arm64
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 6
-Depends: openduo-android (>= 0.1.0~dev+20261229093507.g1769282), openduo-battery-surface-duo2 (>= 0.1.0~dev+20261229093507.g1769282), openduo-devmode (>= 0.1.0~dev+20261229093507.g1769282), openduo-duo-apps (>= 0.1.0~dev+20261229093507.g1769282), openduo-duo-screencast (>= 0.1.0~dev+20261229093507.g1769282), openduo-duo-settings (>= 0.1.0~dev+20261229093507.g1769282), openduo-duo-shell (>= 0.1.0~dev+20261229093507.g1769282), openduo-duo-wc (>= 0.1.0~dev+20261229093507.g1769282), openduo-fingerprint-surface-duo2 (>= 0.1.0~dev+20261229093507.g1769282), openduo-firewall (>= 0.1.0~dev+20261229093507.g1769282), openduo-homecrypt (>= 0.1.0~dev+20261229093507.g1769282), openduo-hotspot (>= 0.1.0~dev+20261229093507.g1769282), openduo-maint (>= 0.1.0~dev+20261229093507.g1769282), openduo-nibfair (>= 0.1.0~dev+20261229093507.g1769282), openduo-plymouth-theme-surface-duo2 (>= 0.1.0~dev+20261229093507.g1769282), openduo-power-surface-duo2 (>= 0.1.0~dev+20261229093507.g1769282), openduo-sensors-surface-duo2 (>= 0.1.0~dev+20261229093507.g1769282), openduo-stock-surface-duo2 (>= 0.1.0~dev+20261229093507.g1769282), openduo-telephony-surface-duo2 (>= 0.1.0~dev+20261229093507.g1769282), openduo-touch-surface-duo2 (>= 0.1.0~dev+20261229093507.g1769282), openduo-release (>= 0.1.0~dev+20261229093507.g1769282), openduo-archive-keyring, openduo-kernel-surface-duo2
+Depends: openduo-android (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-battery-surface-duo2 (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-devmode (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-duo-apps (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-duo-screencast (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-duo-settings (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-duo-shell (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-duo-wc (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-fingerprint-surface-duo2 (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-firewall (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-homecrypt (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-hotspot (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-maint (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-nibfair (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-plymouth-theme-surface-duo2 (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-power-surface-duo2 (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-sensors-surface-duo2 (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-stock-surface-duo2 (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-telephony-surface-duo2 (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-touch-surface-duo2 (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-release (>= 0.1.0~dev+20261229211504.gd6eb61f), openduo-archive-keyring, openduo-kernel-surface-duo2
 Priority: optional
 Section: metapackages
-Filename: pool/main/o/openduo-surface-duo2/openduo-surface-duo2_0.1.0~dev+20261229093507.g1769282_arm64.deb
+Filename: pool/main/o/openduo-surface-duo2/openduo-surface-duo2_0.1.0~dev+20261229211504.gd6eb61f_arm64.deb
 Size: 1332
-SHA256: e0aca288f345d3822025a54bee36d60ec61c94ac3bf672167ccc359b8eab03df
-SHA1: a5f497de438d318946a2a0ef25343388e5df5649
-MD5sum: 7b9b534b0ba5485763644528e6cecf98
+SHA256: dac42e4588343e934273defdbfd169ea62e628ed98509e36ca64a369c4c6ee28
+SHA1: 2068834250c9e4765c3580e8ca1b37cad5b12fcd
+MD5sum: 8f10e09a8b561d220580f3e51de0ddf6
 Description: OpenDuo for the Surface Duo 2: the whole system
  Every OpenDuo package for the Surface Duo 2, its kernel and the
  repository's key.
 
 Package: openduo-telephony-surface-duo2
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: arm64
 Maintainer: OpenDuo <noreply@example.org>
 Installed-Size: 661
 Depends: python3, sudo, modemmanager, gir1.2-modemmanager-1.0, gnome-calls, callaudiod, feedbackd, gnome-contacts, chatty, mmsd-tng, mobile-broadband-provider-info, libcurl4t64, libpcsclite1, libqrtr1, libqmi-glib5, libmm-glib0
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-telephony-surface-duo2/openduo-telephony-surface-duo2_0.1.0~dev+20261229093507.g1769282_arm64.deb
-Size: 162452
-SHA256: 6d3e59b94e53cfbc30e8bbe5a95e4765fc46ff8ed904bac9551f07f29b8c1528
-SHA1: 0b9227de93dc7249c391708f0e8347a978fb4756
-MD5sum: 240176570805f664177f4a4d47df7668
+Filename: pool/main/o/openduo-telephony-surface-duo2/openduo-telephony-surface-duo2_0.1.0~dev+20261229211504.gd6eb61f_arm64.deb
+Size: 162420
+SHA256: 49d7374485ec4b8dd8cfd39b7b73859fc4d33630dd9dc0e576c61da8783af7bd
+SHA1: d2e402931a785ff2e971969a684cec9b17833211
+MD5sum: 40668149af8dad5846b12c77763cf561
 Description: OpenDuo's telephony for the Surface Duo 2: modem, mobile data, VoLTE, SMS, eSIM
  The modem's low-power hook, the SIM slots, mobile data, VoLTE (81voltd, the
  IMS Data service), call audio, Calls and Chatty in the background, the eSIM
  (lpac), the GNSS assistance helper.
 
 Package: openduo-touch-surface-duo2
-Version: 0.1.0~dev+20261229093507.g1769282
+Version: 0.1.0~dev+20261229211504.gd6eb61f
 Architecture: arm64
 Maintainer: OpenDuo <noreply@example.org>
-Installed-Size: 795
+Installed-Size: 788
 Depends: python3, systemd, udev, bluez
 Priority: optional
 Section: misc
-Filename: pool/main/o/openduo-touch-surface-duo2/openduo-touch-surface-duo2_0.1.0~dev+20261229093507.g1769282_arm64.deb
-Size: 184340
-SHA256: ceb5fe762877043361e246f94af8155e386a970aed460d8355c732df86d7f1de
-SHA1: dc34a6f19e6aab3347b8d458519b8ef2e0ce9b24
-MD5sum: b34f5d44ccefcc1d1e6273625264b213
+Filename: pool/main/o/openduo-touch-surface-duo2/openduo-touch-surface-duo2_0.1.0~dev+20261229211504.gd6eb61f_arm64.deb
+Size: 183232
+SHA256: a134da31c9a8dd87134b9ca48ca3cb233b9cd53b66b9d4ef32091d1999ead5e1
+SHA1: 06e7d046b719432095176fa80ffe3cda3403723c
+MD5sum: ee9789ac5be0f6884531b1f19af60672
 Description: OpenDuo's touch and pen pieces for the Surface Duo 2 (not the runtime)
  duo2-touchd (built from source with the Android NDK), its unit, the udev
  rule and the sleep hook, the calibration, the pen's Bluetooth daemon and the
