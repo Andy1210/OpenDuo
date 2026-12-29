@@ -24,7 +24,8 @@ hand and the side button do, and opens a test canvas.
 - The pen's haptics are duo2-pend's (rootfs/overlay/usr/local/sbin/duo2-pend):
   `writing_feel`, `feel_strength`, `button_click` in /etc/duo2/pen.conf,
   through `duo-settings-helper pen feel|strength|click`; the daemon reads the
-  file again by itself and sets the pen at every connection.
+  file again by itself. The writing feel is the pen's own waveform; duo2-touchd reads
+  `writing_feel` too (touch/inkfeel.h).
 - The pen's firmware is touch/tools/pen-fw.py's: the versions duo2-pend read at
   the last connection (/var/lib/duo2-pen/firmware.json), the files on the
   phone (`duo-settings-helper pen fw-available`), the update as a system unit
@@ -157,9 +158,9 @@ class PenPage(Page):
         g = self.group(
             _("Feel"),
             _(
-                "The pen ticks softly as its tip moves across the screen, like the tool on paper. The "
-                "phone sends the ticks over Bluetooth, so the first second after the pen comes to the "
-                "screen has none. It uses some of the pen's battery. Needs the pen paired."
+                "The pen vibrates softly while it writes, like the tool on paper. It can take a second "
+                "to start after the pen comes to the screen. It uses some of the pen's battery. Needs "
+                "a Surface Slim Pen 2, paired by holding it to the screen."
             ),
         )
         self.feel = combo_row(
