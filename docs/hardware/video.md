@@ -80,8 +80,14 @@ A panel in full size through the ScreenCast portal (1344x1888, H.264, a moving w
 software (openh264), 30 s each, and FFmpeg decoded both without an error. About every third start
 stood still at the first picture, in software too: when the stream paused for a moment at its start,
 xdg-desktop-portal-wlr 0.7.1 sent a picture it had not captured yet, marked as corrupted and with the time 0, and
-`pipewiresrc` of PipeWire 1.4.2 then waited for as long as the phone was up. OpenDuo's package of it (0.7.1-2+duo2.1,
-`shell/duo-screencast/xdpw/`) keeps that buffer until it has a picture: 3 of 10 recordings stood still before, 0 of 29 after.
+`pipewiresrc` of PipeWire 1.4.2 then waited for as long as the phone was up. OpenDuo's package of it (0.7.1-2+duo2.2,
+`shell/duo-screencast/xdpw/`) keeps that buffer until it has a picture: 3 of 10 recordings stood still before, 0 of 29 after. The
+package also waits a frame's time when the recorder holds every buffer (a slow software encoder); before, the portal asked again at
+once: 2.4 s of CPU time in 9 s and thousands of log lines, now 0.06 s and none.
+
+Kooha (Flathub, 2.3.2, software encoders only): choose MP4 in its preferences. Its default, WebM (VP8), is slower than a
+panel in full size at 30 fps (120 pictures in 5.4 s, MP4 2.9 s): it falls behind, fills the gaps with repeated pictures, falls
+behind further, and Stop does not get through.
 
 Known limits: pure random noise in HEVC at 720p30 and below comes back as empty buffers, the first picture being too
 large for a buffer (which one is not known); strong noise on a picture is coded. A raw H.264 or HEVC stream does not say its

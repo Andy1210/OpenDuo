@@ -1,0 +1,40 @@
+Description: screencast: Wait a frame when the client holds every buffer
+ With a client slower than the screen (a software encoder) no buffer is free, and
+ the next capture was asked for at once, again and again: two warnings in the log
+ each time, more than a thousand times a second, and much of a CPU core each in the
+ portal and the compositor, taken from the very encoder that was behind.
+ .
+ Ask again after a frame's time. "out of buffers" is a debug message now: it is
+ normal with a slow client.
+Author: duo2-os
+Forwarded: no
+Last-Update: 2026-12-29
+---
+--- a/src/screencast/pipewire_screencast.c
++++ b/src/screencast/pipewire_screencast.c
+@@ -417,7 +417,7 @@
+ 
+ 	assert(!cast->current_frame.pw_buffer);
+ 	if ((cast->current_frame.pw_buffer = pw_stream_dequeue_buffer(cast->stream)) == NULL) {
+-		logprint(WARN, "pipewire: out of buffers");
++		logprint(DEBUG, "pipewire: out of buffers");
+ 		return;
+ 	}
+ 
+--- a/src/screencast/wlr_screencast.c
++++ b/src/screencast/wlr_screencast.c
+@@ -155,8 +155,12 @@
+ 	}
+ 
+ 	if (!cast->current_frame.xdpw_buffer) {
+-		logprint(WARN, "wlroots: no current buffer");
+-		xdpw_wlr_frame_finish(cast);
++		// The client holds them all: ask again a frame later, not at once.
++		logprint(DEBUG, "wlroots: no current buffer");
++		wlr_frame_free(cast);
++		xdpw_add_timer(cast->ctx->state,
++			1000000000 / (cast->framerate > 0 ? cast->framerate : 60),
++			(xdpw_event_loop_timer_func_t) xdpw_wlr_frame_start, cast);
+ 		return;
+ 	}
+ 
