@@ -1421,7 +1421,7 @@ void pen_conf_poll(bool force = false) {
     if (!force && now - last < 1000) return;
     last = now;
     pen::PalmMode mode = pen::kPalmBoth;
-    bool feel = false;
+    bool feel = true;   // the default (inkfeel.h)
     struct stat st;
     if (stat(g_pen_conf, &st) == 0) {
         if (seen && st.st_ino == ino && st.st_mtim.tv_sec == mtime.tv_sec &&

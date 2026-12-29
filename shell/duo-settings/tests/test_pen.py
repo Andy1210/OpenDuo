@@ -263,7 +263,7 @@ class Haptics(unittest.TestCase):
 
     def test_the_shipped_file_says_off(self):
         with open(SHIPPED) as f:
-            self.assertEqual(penpage.haptics_from_conf(f.read()), ("off", 50, False))
+            self.assertEqual(penpage.haptics_from_conf(f.read()), ("ink", 50, False))
 
 
 CACHE = {

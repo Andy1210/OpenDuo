@@ -148,18 +148,16 @@ pen. Panel alignment comes from the phone's own `sfpd` partition
   `duo2-pend` arms it again after a new link while the pen is near, after a
   change of the setting, and 250 ms after a click or an app's pulse (they
   take its place in the pen), and sends a STOP when the feel is switched off.
-  Both daemons follow `writing_feel` in `/etc/duo2/pen.conf`; off (the
-  default) puts the library's own mask back and reads no tablet device.
+  Both daemons follow `writing_feel` in `/etc/duo2/pen.conf` (default:
+  ink); off puts the library's own mask back and reads no tablet device.
   The offsets in the library are checked against its instructions at every
   start; another build of it turns the feel off with one log line, touch is
   not affected (`test_inkfeel <library>` runs the same checks on the host).
   If the library sends no feedback for ~2 s of writing, `duo2-touchd` puts
   the stock mask back until the setting is switched off and on.
-  Not tested yet: the test build also had the library's own zero-force
-  inking switched on (ink can start before the tip presses). The product
-  leaves that off, so that ink starts as before; that the feel also works
-  without it has to be confirmed on the phone. The digitizer's and the pen's
-  firmware are not changed.
+  Tried on a phone by its owner: every waveform, the strength, off, after a
+  suspend and after a click of the top button. The library's own zero-force
+  inking stays as it is (off): the feel does not need it.
 - **Pen firmware.** The phone's vendor image carries the pen's firmware
   (CFU offers and payloads). `touch/tools/pen-fw.py` reads and checks them
   against the rules for a safe update; vendor reports (0x2a-0x2f, 0x30,

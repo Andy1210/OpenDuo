@@ -250,6 +250,7 @@ DEFAULT_WAVEFORMS = [
     0x1010,
     0x1011,
 ]
+DEFAULT_FEEL = "ink"
 DEFAULT_STRENGTH = 50
 KEY_F18, KEY_F20 = 188, 190  # the top button: Super + F20 / F19 / F18
 PEN_FW = "/usr/local/lib/duo2-touch-tools/pen-fw.py"
@@ -258,8 +259,8 @@ FW_CACHE = "/var/lib/duo2-pen/firmware.json"  # for Duo Settings > Pen > Firmwar
 
 def haptic_conf(text):
     """(writing feel, strength 1..100, button click) from pen.conf's text: the
-    last valid line of each wins, the defaults (off, 50, off) otherwise. Pure."""
-    feel, strength, click = "off", DEFAULT_STRENGTH, False
+    last valid line of each wins, the defaults (ink, 50, off) otherwise. Pure."""
+    feel, strength, click = DEFAULT_FEEL, DEFAULT_STRENGTH, False
     for line in (text or "").splitlines():
         line = line.split("#", 1)[0]
         if "=" not in line:
