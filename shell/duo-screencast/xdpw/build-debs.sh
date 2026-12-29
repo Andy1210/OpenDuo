@@ -16,7 +16,7 @@ H=$R/shell/duo-screencast/xdpw
 OUT=$R/out/xdpw-debs
 W=$R/out/xdpw-debs-build
 JOBS=${JOBS:-4}
-REV=0.7.1-2+duo2.1
+REV=0.7.1-2+duo2.2
 POOL=http://deb.debian.org/debian/pool/main/x/xdg-desktop-portal-wlr
 
 SOURCES="xdg-desktop-portal-wlr_0.7.1.orig.tar.xz 209a73a6973f749425596bd242e9d4064177562975ef4d535697eb6788fa252c
@@ -41,7 +41,8 @@ cp "$H"/patches/*.patch "$S/debian/patches/"
 {
     printf 'xdg-desktop-portal-wlr (%s) trixie; urgency=medium\n\n' "$REV"
     printf '  * %s\n' "Rebuild for OpenDuo (duo2-os) with shell/duo-screencast/xdpw/patches:" \
-        "  an unfinished buffer is kept while the stream is paused."
+        "  an unfinished buffer is kept while the stream is paused; no busy loop when" \
+        "  the client holds every buffer."
     printf '\n -- duo2-os <duo2-os@localhost>  %s\n\n' "$(date -R)"
     cat "$S/debian/changelog"
 } >"$S/debian/changelog.new"
