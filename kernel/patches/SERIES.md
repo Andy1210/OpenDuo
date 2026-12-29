@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 272 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 275 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -229,6 +229,8 @@ behind a role switch down while nothing is attached). The GPU recovery fixes `00
 | 0138 | Hungyu Lin, "media: iris: cancel sys error work on driver removal", in linux-next as 4524809316482b64ff092afb7e7b0525ce137c75 (Bryan O'Donoghue's tree), cherry-picked as it is |
 | 0086-0103 | The out-of-tree q6voice series as collected in sc7280-mainline/linux PR #35 (postmarketOS): Stephan Gerhold's msm8916-mainline commits (`0086`-`0093`, cherry-pick ids in the messages), Otto Pflüger's VoiceMMode1 (`0094`, msm8953-mainline), Richard Acayan's CVD 2.3 and API updates (`0095`-`0101`), Bhushan Shah's (`0102`) and Val Packett's (`0103`) |
 | 0252 | David Collin, "usb: dwc3: host: fix dangling xhci pointer on init failure", upstream a3fee4e3cebe7094864b0c9d0a6176fc7941ff45, cherry-picked as it is |
+| 0273 | Xilin Wu, "drm/msm/dp: Initialize the debugfs connector pointer", upstream c2f772ec52898a3f6967d17035da7b739465f81c, cherry-picked as it is |
+| 0274 | Joonhoe Kim, "power: supply: qcom_battmgr: Allow setting the USB input current limit", upstream be5e7367bcebc6f51c5ab809e1898eb716ff4409, backported to v7.3.4 (same code, other context) |
 
 Unapplied work in progress lives in `kernel/drafts/` (GPU, video codec, pen
 charger). The video drafts `0006` and `0009` are applied now, as `0138` and
@@ -573,6 +575,9 @@ What is left, and why:
 | 0270 | 1 | media: iris | gen1: take the encoder's bit rate from the frame rate | first | the firmware takes the time between two pictures from their timestamps, in microseconds; it got nanoseconds from the driver, and picture numbers from GStreamer. Noisy 720p asked for 8 Mbit/s came as 129, a recording of the camera as 31. Now 10 (VBR) and 7.6 (CBR), whichever queue starts first. Found by the recording test on the phone; gen1 of mainline has it too |
 | 0271 | 1 | media: iris | encoder: the raw frame interval sets the coded one | first | as dev-encoder.rst says for VIDIOC_S_PARM on OUTPUT; the firmware only got the interval of CAPTURE |
 | 0272 | 1 | media: iris | refuse an empty buffer when it is queued | first | a DMABUF with neither length nor bytes used, then VIDIOC_STREAMON: vb2 warned (videobuf2-core.c, "done list"), from any client. Found by the harmful calls of duo2-encoder-stress on the phone |
+| 0273 | 3 | drm/msm/dp | Initialize the debugfs connector pointer (Xilin Wu) | track | upstream (c2f772ec52898a3f6967d17035da7b739465f81c); drop once the series is based on a kernel that has it. Reading `dp_test_type`, `dp_test_data` or `dp_test_active` was a NULL pointer dereference |
+| 0274 | 3 | power: supply: qcom_battmgr | Allow setting the USB input current limit (Joonhoe Kim) | track | upstream (be5e7367bcebc6f51c5ab809e1898eb716ff4409); drop once the series is based on a kernel that has it. The charger keeps a data port at its unconfigured limit until the host asks |
+| 0275 | 1 | NFC: nxp-nci | Do not hold info_lock while unregistering | first | unloading the driver with the controller up hung for good: nxp_nci_close() takes the same lock. By Bryson Faggart; the driver is not in our configuration yet |
 
 `0216`-`0251` are for the **decoder**, which every app can open: what an audit of the
 driver (2026-12-25), two reviews, random calls on a phone and a last review

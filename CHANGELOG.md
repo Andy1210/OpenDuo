@@ -22,6 +22,9 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   **Other Bluetooth LE devices paired before that (keyboards, mice) stop
   connecting: forget them in Settings > Bluetooth and pair them once more.**
   Classic Bluetooth (headphones) is not affected.
+- The USB input current limit can be set from Linux (`input_current_limit` of the
+  USB supply, root only). On a computer's USB port the charger otherwise stays at
+  its lowest limit and a phone in use drains; nothing sets it by itself yet.
 - The pen's top button wakes a dark screen while the phone itself is awake (once
   the phone has gone to sleep, Bluetooth is off for the pen and a press does
   nothing). It opens nothing while locked, and does nothing on a closed phone
@@ -48,6 +51,8 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - Recordings of the screen no longer stand still at the first picture (about every
   third one did, in any app that records with GStreamer), and a recorder slower
   than the screen no longer keeps the portal busy and the log full.
+- Reading the DisplayPort test files in debugfs (`dp_test_*`) no longer crashes
+  the kernel.
 - A monitor's USB hub behind the USB-C port is no longer lost after a sleep.
   It had to be replugged before.
 - Settings > Bluetooth and Settings > Pen say in plain words why a pairing or a
