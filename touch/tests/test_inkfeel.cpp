@@ -157,7 +157,7 @@ static void conf() {
         CHECK(conf_on((std::string("writing_feel = ") + feel).c_str()));
     CHECK(conf_on("palm_rejection = off\n  writing_feel=ink # comment\n"));
     CHECK(conf_on("# writing_feel = off\n"));
-    CHECK(!conf_on("writing_feel = off\nwriting_feel = loud\nwriting_feel = ink pen\nwriting_feel =\n"));
+    CHECK(!conf_on("writing_feel = off\nwriting_feel = ink pen\nwriting_feel =\n"));
     CHECK(conf_on("writing_feel = loud\n"));
     // the last valid line counts, as in duo2-pend
     CHECK(!conf_on("writing_feel = ink\nwriting_feel = off\n"));
