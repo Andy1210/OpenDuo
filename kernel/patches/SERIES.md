@@ -640,6 +640,15 @@ took the time after it had sent the message, and its thread had lost the CPU in 
 also gives the capture buffers back at SESSION_STOP now, as the phone does in a trace. It answers as the driver and these patches
 describe the firmware, so it cannot show that the real one takes the new sequences: it does not know the limit above.
 
+**State of `0273`-`0275`, 2026-12-29** (`7.3.4-duo2-gd69a343c0`, one start on a phone: no taint,
+no failed unit, modem, WiFi, panels, cameras fine). `0273` could not be exercised: the
+DisplayPort controller is off in our device tree, so the files do not exist. `0274`: the limit
+can be written by root only, a negative value is refused; on a USB PD charger the firmware
+kept its own limit (2550 mA) whatever was written, and a computer's port was not tried here (in
+pull request 30, with nearly the same code and the panels off: the battery lost 0.4 A before and
+gained 0.6 to 0.8 A at 900 mA). `0275` is compiled only, with
+the driver switched on for that build.
+
 **State of `0254`-`0272`, 2026-12-28: passed on a phone.**
 
 - With all of them (`7.3.4-duo2-g5c46101a4`): every step of `duo2-record-test` (for `screen` a script chose the panel, not a
