@@ -2,19 +2,19 @@ Origin: OpenDuo
 Label: OpenDuo
 Suite: testing
 Codename: testing
-Date: Tue, 29 Dec 2026 10:07:11 UTC
+Date: Tue, 29 Dec 2026 22:55:06 UTC
 Architectures: arm64
 Components: main
 Description: OpenDuo for the Surface Duo 2 (testing)
 MD5Sum:
- fd66ffd07a1568adf65bee4f95695461 99087 main/binary-arm64/Packages
- 6603621fa1ec586b47c0d56a52f53449 28106 main/binary-arm64/Packages.gz
+ 17d64d6f6cdb00dcaf5534386695ee8d 99691 main/binary-arm64/Packages
+ 6eb3daebafe5ab4b190f1e19820f96c7 28368 main/binary-arm64/Packages.gz
  c5fbfdcef94db42fee8a87ca03fbc2f4 137 main/binary-arm64/Release
 SHA1:
- 5f46696eea43e5061abda4a79e829b7cc686e039 99087 main/binary-arm64/Packages
- 2da33cc44c9df83fba2bdd77b99f3119b14b0585 28106 main/binary-arm64/Packages.gz
+ d10e3f55c4a02e643b95982c014f5b0f697d1de0 99691 main/binary-arm64/Packages
+ 1552112a1541341b83bedd51c81b5c280d919623 28368 main/binary-arm64/Packages.gz
  58391dc5931d533406c0324b2f62f8bc93244530 137 main/binary-arm64/Release
 SHA256:
- 959a15543bc5057258c7249220537b3ae6e9ae611011d308a1ef11f5a696729a 99087 main/binary-arm64/Packages
- 363f51afc46512e96299681a825e8ce3f8bbe6c1cfedfeceef12b1a4c97c6ef8 28106 main/binary-arm64/Packages.gz
+ 72e01b3e5baff5fe4254d17008664871190fb5be0b669978a271540dbf8d8e44 99691 main/binary-arm64/Packages
+ 462275f1731a79c7bb382e9084b331b0bcad1001a742eec0fedf8549157262bd 28368 main/binary-arm64/Packages.gz
  70dd4ec1bd83ad0463c3e8c632a16ce0fe097aab949181e003f30aaeaa74f7af 137 main/binary-arm64/Release
