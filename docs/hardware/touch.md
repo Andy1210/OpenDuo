@@ -88,10 +88,7 @@ pen. Panel alignment comes from the phone's own `sfpd` partition
   attempt (the diagnosis switch, bluetoothd stopped) did not get through:
   the pen answers with its OOB flag set (NoInputNoOutput, legacy, no MITM,
   responder keys EncKey + IdKey, no initiator keys), and our side's
-  confirmation was refused before the pen answered. The pen's own inking
-  waveforms never play on the Duo 2 (measured), its discrete ones do, so
-  the writing feel is made of short ticks sent from the phone while the tip
-  is down (below).
+  confirmation was refused before the pen answered.
 - **Charging.** Microsoft says the Slim Pen 2 charges on the Duo 2 only with
   the "Surface Duo 2 Pen Cover" from the phone's battery. In the stock
   kernel this is one sysfs switch (`ms_pen_charger`): GPIO 39 as an output,
@@ -113,84 +110,56 @@ pen. Panel alignment comes from the phone's own `sfpd` partition
   standard Simple Haptic Controller over Bluetooth (report 0x41: auto trigger
   on tip switch, manual trigger, a waveform list), so haptics are driven
   from user space (`duo2-pend`, hidraw) and configured in Duo Settings > Pen.
-- **What the pen can play (measured 2026-11-17).** One short, fixed tick per
-  output report. With the pen held in the air, 20 cm from the screen,
+- **What the pen's discrete waveforms can do (measured 2026-11-17).** One
+  short, fixed tick per output report. With the pen held in the air, 20 cm from the screen,
   almost no difference could be felt between the waveform cutoffs (20, 50,
   200 ms), RepeatCount + RetriggerPeriod (5 clicks 40 ms apart, 10 hovers
   25 ms apart), intensity 60 against 200, or HOVER, CLICK and PRESS. With
   the tip on the glass, writing, the waveform and the spacing are a little
   noticeable: perception with the tip down differs from the pen in the air,
   so a haptic test is done writing. Intensity, cutoff and repeats were not
-  tried again on the glass. The continuous inking waveforms never play. The
+  tried again on the glass. The
   link limits the rest: a 45 ms connection interval (about 20 reports a
   second, 45-90 ms from the write to the tick), and the pen drops the link
   each time it comes near the screen (~140 ms gap, ~1 s until reports go out
   again).
-- **The pen's own inking haptics are out of reach (tested 2026-11-17).**
-  Microsoft lists no tactile signals and no zero-force inking for the
-  Surface Duo 2, and neither the stock Android nor the digitizer firmware
-  has any haptics code. What was tried, with the owner writing:
-  - eight ways of starting the inking waveforms over Bluetooth, Windows'
-    order included (the waveform sent while the pen hovers, then the tip
-    down), as manual and as auto trigger, repeated every 200 ms;
-  - the heat-map library's zero-force inking switched on through its own
-    setter (the Duo 2 build lacks the setting, so it is always off). The
-    library then sent "near" and "far" in its feedback to the pen, but never
-    "inking": the Duo 2 tuning has no zero-force thresholds;
-  - the feedback's inking indication set while the tip was down (about 950
-    of 2000 feedback messages in 30 s carried it), also together with the
-    indication's validity bit (0x100 in the payload's validity bitmap). The
-    Surface Pro 8's pen processor always sets that bit; its compiled-in
-    configuration for the Duo 2 does not.
+- **The writing feel: the pen's own inking waveforms (works, 2026-12-29).**
+  The Slim Pen 2 plays INK, PENCIL, MARKER, CHISEL and BRUSH by itself while
+  it writes, as on a Surface Pro, also at a lower intensity. The owner wrote
+  with each of them in a test build. It takes two things:
+  - **The digitizer has to tell the pen that it is inking** (`duo2-touchd`,
+    `touch/inkfeel.h`). The heat library sends the digitizer a pen feedback
+    (feature report 0x09, header 8e a5), and the firmware relays two of its
+    fields to the pen, each in its own uplink window of the 15 ms pen cycle:
+    the ink indication (bit 1 of the attributes) and the zero-force
+    indication (1 = inking; both only with bit 0x100 of the validity
+    bitmap). It clears both after every window. The Duo 2's configuration in
+    the library sends one feedback a cycle (window mask 0x40) and never says
+    "inking"; the Surface Pro 8's sends two (0x500). So `duo2-touchd` puts
+    the Pro 8's mask in place and sets the three fields while the tip is
+    down, around the library call that sends the message. With the stock mask
+    nothing was felt. That is why the attempts of 2026-11-17, with one
+    feedback a cycle, all failed.
+  - **The waveform has to be armed over Bluetooth** (`duo2-pend`), as Windows
+    does it: a Manual Trigger, output report `41 00 <intensity> <ordinal> 00
+    00 00`, sent while the pen hovers. Once per approach is enough, 150 ms
+    after the pen came into range, for every stroke of that approach.
 
-  None of them made the pen buzz while writing, although the host's
-  feedback then matched the Pro 8's. The pen runs the same official firmware
-  as on a Surface Pro, so what is left is the digitizer firmware's relay to
-  the pen. Its images are signed by Microsoft per product (the Duo 2's and
-  the Pro 8's have different signing certificates and component ids), so a
-  modified or foreign image would most likely be refused, and one that was
-  accepted could leave the phone without touch. This project does not
-  change it.
-  The experiments are kept on the branch `pen-zfi` (a test switch in
-  duo2-touchd, off by default and never shipped).
-- **The writing feel is timing.** `duo2-pend` reads duo2-touchd's tablet
-  devices (the tip, the position in mm, `ABS_PRESSURE` 0..65535, each frame's
-  kernel time on `CLOCK_MONOTONIC`) and decides per frame whether the pen
-  ticks (`WritingFeel`, pure, `touch/tests/test_pend.py`):
-  - one tick at the touch, none at the lift; a stroke shorter than 1 mm (a
-    tap, a dot) has only that one;
-  - the grain: one tick per distance of travel, drawn anew for each tick from
-    a seeded generator around the feel's spacing (a floor of
-    `spacing × (1 - irregularity)` and an exponential tail, at most 3 ×
-    the spacing), so density follows the pen's speed and no stroke repeats
-    a pattern; below 8 mm/s the spacing widens (× 8 / speed: a crawl gives
-    sparse, occasional ticks); a harder press narrows it a little (× 0.8 to
-    1.2 around 35 % of the range);
-  - accents: a turn sharper than the feel's angle within 2.5 mm of travel
-    (headings sampled every 0.5 mm) ticks at once, and the grain starts
-    afresh from it. A scribble, all turns, is dense and uneven; a long
-    straight line an even, light grain;
-  - the gaps: after each tick, its waveform's length and a margin (HOVER
-    45 ms, CLICK 55 ms, PRESS 70 ms, never under the connection interval),
-    longer at random by up to 50 %. A tick due inside a gap waits 25 ms at
-    most (an accent 50 ms) and is then dropped; nothing is queued, so a fast
-    stroke saturates the link unevenly instead of late. A frame read more
-    than 30 ms late has its tick dropped too.
-  - The waveform is the secondary lever: the grain keeps each feel's own
-    waveform, the touch and the accents use a firmer one.
-
-  | Feel   | Grain | Touch, accents | Spacing | Irregularity | Accent past |
-  |--------|-------|----------------|---------|--------------|-------------|
-  | ink    | HOVER | CLICK          | 3.0 mm  | 0.25         | 75°         |
-  | pencil | HOVER | CLICK          | 1.5 mm  | 0.70         | 60°         |
-  | marker | CLICK | PRESS          | 5.0 mm  | 0.40         | 50°         |
-  | chisel | CLICK | PRESS          | 3.5 mm  | 0.45         | 45°         |
-  | brush  | PRESS | PRESS          | 7.0 mm  | 0.50         | 110°        |
-
-  `touch/tools/pen-feel-sim.py` runs the same code offline over a straight
-  line, a zigzag, a slow curve and a fast line and prints the tick times.
-  Apps' pulses (the haptics socket) are unchanged; a writing-feel tick never
-  follows another pulse by less than 40 ms.
+  `duo2-pend` arms it again after a new link while the pen is near, after a
+  change of the setting, and 250 ms after a click or an app's pulse (they
+  take its place in the pen), and sends a STOP when the feel is switched off.
+  Both daemons follow `writing_feel` in `/etc/duo2/pen.conf`; off (the
+  default) puts the library's own mask back and reads no tablet device.
+  The offsets in the library are checked against its instructions at every
+  start; another build of it turns the feel off with one log line, touch is
+  not affected (`test_inkfeel <library>` runs the same checks on the host).
+  If the library sends no feedback for ~2 s of writing, `duo2-touchd` puts
+  the stock mask back until the setting is switched off and on.
+  Not tested yet: the test build also had the library's own zero-force
+  inking switched on (ink can start before the tip presses). The product
+  leaves that off, so that ink starts as before; that the feel also works
+  without it has to be confirmed on the phone. The digitizer's and the pen's
+  firmware are not changed.
 - **Pen firmware.** The phone's vendor image carries the pen's firmware
   (CFU offers and payloads). `touch/tools/pen-fw.py` reads and checks them
   against the rules for a safe update; vendor reports (0x2a-0x2f, 0x30,
