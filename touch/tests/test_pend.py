@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """duo2-pend's pure parts (rootfs/overlay/usr/local/sbin/duo2-pend): BlueZ's
 storage, the address-resolution flag, the AutoBond state file, the haptic
-settings and reports, the writing feel's timing.  touch/tests/run.sh"""
+settings and reports, when the writing feel is armed.  touch/tests/run.sh"""
 
 import importlib.machinery
 import importlib.util
-import math
 import os
-import random
 import socket
 import struct
 import tempfile
@@ -123,6 +121,8 @@ class Haptics(unittest.TestCase):
         self.assertEqual(pend.intensity(50), 128)
         self.assertEqual(pend.intensity(1), 3)
         self.assertEqual(pend.intensity(0), 1)
+        levels = [pend.intensity(s) for s in range(1, 101)]
+        self.assertEqual(levels, sorted(set(levels)))  # every step of the slider counts
 
     def test_waveform_list_and_ordinals(self):
         # the Slim Pen 2's feature 0x42 (as read from the pen): tip switch, durations, waveforms
@@ -145,6 +145,7 @@ class Haptics(unittest.TestCase):
             [9, 10, 11, 12, 13],
         )
         self.assertEqual(pend.ordinal(got, pend.WAVE_NONE), 1)
+        self.assertEqual(pend.ordinal(got, pend.WAVE_STOP), 2)
         self.assertIsNone(pend.ordinal(got, 0x1004))  # buzz: the pen has none
         self.assertIsNone(pend.waveform_list(report[:40]))
         self.assertIsNone(pend.waveform_list(b"\x41" + report[1:]))
@@ -160,52 +161,52 @@ class Haptics(unittest.TestCase):
         self.assertEqual(pend.waveform_list(raw), pend.DEFAULT_WAVEFORMS)
         self.assertEqual(pend.ordinal(pend.waveform_list(raw), pend.WAVE_HOVER), 6)
 
-    def test_tablet_frames(self):
-        # duo2-touchd's tablet device as input_event records (here through a pipe)
+    def test_tablet_keys(self):
+        # duo2-touchd's tablet device as input_event records (here through a pipe: no
+        # EVIOCGKEY and no EVIOCSMASK, which must not matter)
         rfd, wfd = os.pipe()
         try:
             os.set_blocking(rfd, False)
+            pend.only_keys(rfd)
+            self.assertEqual(pend.keys_down(rfd), set())
             t = pend.PenTablets()
-            t.fds[rfd] = dict(
-                pend.tablet_device("Surface Duo 2 Pen Right", rfd),  # a pipe: no axes, no clock
-                scale=[0.1, 0.1],
-                pressure_max=65535,
+            self.assertFalse(t.near or t.tip)
+            t.fds[rfd] = {"name": "Surface Duo 2 Pen Right", "down": set()}
+
+            def write(*events):
+                os.write(wfd, b"".join(struct.pack("<qqHHi", 5, 0, *e) for e in events))
+
+            syn = (pend.EV_SYN, 0, 0)
+            write((pend.EV_KEY, pend.BTN_TOOL_PEN, 1), (pend.EV_ABS, 0, 100), syn)
+            self.assertTrue(t.read(rfd))
+            self.assertTrue(t.near and not t.tip)
+            write((pend.EV_KEY, pend.BTN_TOUCH, 1), syn)
+            self.assertFalse(t.read(rfd))  # it was there already
+            self.assertTrue(t.near and t.tip)
+            # away and back within one read: a new approach all the same
+            write(
+                (pend.EV_KEY, pend.BTN_TOUCH, 0),
+                (pend.EV_KEY, pend.BTN_TOOL_PEN, 0),
+                syn,
+                (pend.EV_KEY, pend.BTN_TOOL_RUBBER, 1),
+                syn,
             )
-            self.assertFalse(t.fds[rfd]["clock"])
-            ev = lambda typ, code, val, sec=0, usec=0: struct.pack(  # noqa: E731
-                "<qqHHi", sec, usec, typ, code, val
-            )
-            os.write(
-                wfd,
-                ev(pend.EV_ABS, pend.ABS_X, 100)
-                + ev(pend.EV_ABS, pend.ABS_Y, 50)
-                + ev(pend.EV_ABS, pend.ABS_PRESSURE, 32768)
-                + ev(pend.EV_KEY, pend.BTN_TOUCH, 1)
-                + ev(pend.EV_SYN, 0, 0, 5, 250000)
-                + ev(pend.EV_ABS, pend.ABS_X, 130)
-                + ev(pend.EV_SYN, 0, 0, 5, 254000)
-                + ev(pend.EV_ABS, pend.ABS_PRESSURE, 0)
-                + ev(pend.EV_KEY, pend.BTN_TOUCH, 0)
-                + ev(pend.EV_SYN, 0, 0, 5, 258000),
-            )
-            frames = t.read(rfd, now=9.0)
-            self.assertEqual([f[1] for f in frames], [True, True, False])
-            self.assertEqual([f[0] for f in frames], [9.0] * 3)  # no kernel clock: read time
-            self.assertAlmostEqual(frames[0][2][0], 10.0)
-            self.assertAlmostEqual(frames[1][2][0], 13.0)
-            self.assertAlmostEqual(frames[1][2][1], 5.0)
-            self.assertAlmostEqual(frames[1][3], 0.5, places=4)
-            self.assertEqual(frames[2][3], 0.0)
-            self.assertEqual(t.read(rfd), [])  # nothing more: no block
-            self.assertEqual(t.read(12345), [])  # not ours
-            # the kernel's clock (EVIOCSCLOCKID took): each frame's own time
-            t.fds[rfd]["clock"] = True
-            os.write(wfd, ev(pend.EV_ABS, pend.ABS_X, 140) + ev(pend.EV_SYN, 0, 0, 7, 500000))
-            self.assertEqual(t.read(rfd, now=9.0)[0][0], 7.5)
-            # no pressure axis: None
-            t.fds[rfd]["pressure_max"] = None
-            os.write(wfd, ev(pend.EV_SYN, 0, 0, 7, 504000))
-            self.assertIsNone(t.read(rfd)[0][3])
+            self.assertTrue(t.read(rfd))
+            self.assertTrue(t.near and not t.tip)
+            write((pend.EV_KEY, pend.BTN_TOOL_RUBBER, 0), syn)
+            self.assertFalse(t.read(rfd))
+            self.assertFalse(t.near)
+            self.assertFalse(t.read(rfd))  # nothing more: no block
+            self.assertFalse(t.read(12345))  # not ours
+            # events were lost: the keys are read from the device
+            saved = pend.keys_down
+            pend.keys_down = lambda _fd: {pend.BTN_TOOL_PEN, pend.BTN_TOUCH}
+            try:
+                write((pend.EV_SYN, pend.SYN_DROPPED, 0), syn)
+                self.assertTrue(t.read(rfd))
+            finally:
+                pend.keys_down = saved
+            self.assertTrue(t.near and t.tip)
         finally:
             os.close(wfd)
             os.close(rfd)
@@ -215,6 +216,16 @@ class Haptics(unittest.TestCase):
         self.assertEqual(pend.auto_trigger_report(9, 128), bytes([0x41, 0, 128, 9, 0, 0]))
         # output 0x41: RepeatCount, Intensity, ManualTrigger, WaveformCutoff, RetriggerPeriod (u16)
         self.assertEqual(pend.manual_report(3, 200), bytes([0x41, 0, 200, 3, 20, 0, 0]))
+        # the writing feel: no cutoff, the pen's own ordinal of the waveform
+        for i, feel in enumerate(("ink", "pencil", "marker", "chisel", "brush")):
+            self.assertEqual(
+                pend.feel_report(feel, 100, pend.DEFAULT_WAVEFORMS),
+                bytes([0x41, 0, 255, 9 + i, 0, 0, 0]),
+            )
+        self.assertEqual(pend.feel_report("ink", 40, [0x100B]), bytes([0x41, 0, 102, 3, 0, 0, 0]))
+        self.assertIsNone(pend.feel_report("ink", 100, [0x1003]))  # not in this pen's list
+        self.assertIsNone(pend.feel_report("off", 100, pend.DEFAULT_WAVEFORMS))
+        self.assertEqual(pend.STOP_REPORT, bytes([0x41, 0, 255, 2, 0, 0, 0]))
 
     def test_fw_update_mark(self):
         with tempfile.TemporaryDirectory() as d:
@@ -228,242 +239,24 @@ class Haptics(unittest.TestCase):
             self.assertFalse(pend.fw_update_running(mark))
 
 
-FRAME = 1 / 264.0  # s: duo2-touchd's tablet device with the tip down
+class FakeTablets:
+    """The pen as the tablet devices would say it: in range, the tip."""
 
+    def __init__(self):
+        self.fds = {}
+        self.near = self.tip = False
+        self.open = False
 
-def polyline(points, speed):
-    """Points (mm) along a polyline at `speed` mm/s, one per frame."""
-    out, carry, step = [], 0.0, speed * FRAME
-    for (x0, y0), (x1, y1) in zip(points, points[1:]):
-        seg = math.hypot(x1 - x0, y1 - y0)
-        d = carry
-        while d < seg:
-            out.append((x0 + (x1 - x0) * d / seg, y0 + (y1 - y0) * d / seg))
-            d += step
-        carry = d - seg
-    return out
+    def scan(self, now):
+        self.open = True
 
-
-def straight(length, speed):
-    return polyline([(0.0, 0.0), (length, 0.0)], speed)
-
-
-def zigzag(length, leg, speed, turn=120.0):
-    """Legs of `leg` mm, each turning by `turn` degrees from the last."""
-    half = math.radians(turn / 2.0)  # each leg this far off the line's axis
-    dx, dy = leg * math.cos(half), leg * math.sin(half)
-    pts = [(0.0, 0.0)]
-    for i in range(int(length / leg) + 1):
-        pts.append((pts[-1][0] + dx, dy if i % 2 == 0 else 0.0))
-    return polyline(pts, speed)
-
-
-def stroke(feel, positions, seed=7, pressure=None, t0=50.0, w=None):
-    """-> [(t, kind)]: the ticks of one stroke (touch, the frames, the lift)."""
-    w = w or pend.WritingFeel(seed)
-    ticks = []
-    for i, pos in enumerate(positions):
-        t = t0 + i * FRAME
-        kind = w.step(feel, t, True, pos, pressure)
-        if kind:
-            ticks.append((t, kind))
-    lift = w.step(feel, t0 + len(positions) * FRAME, False, None)
-    assert lift is None
-    return ticks
-
-
-def cv(values):
-    mean = sum(values) / len(values)
-    return math.sqrt(sum((v - mean) ** 2 for v in values) / (len(values) - 1)) / mean
-
-
-class WritingFeelTiming(unittest.TestCase):
-    """The writing feel's ticks: only their timing (and which of two waveforms) can be
-    felt, so that is what these pin down."""
-
-    def test_the_feels(self):
-        self.assertEqual(set(pend.TEXTURES), set(pend.FEELS))
-        for name, f in pend.TEXTURES.items():
-            for wave in (f.grain, f.accent):
-                self.assertIn(wave, pend.WAVE_GAPS, name)
-                self.assertIsNotNone(pend.ordinal(pend.DEFAULT_WAVEFORMS, wave), name)
-            # the touch and the accents firmer than the grain (or as firm: the brush)
-            self.assertGreaterEqual(pend.WAVE_GAPS[f.accent], pend.WAVE_GAPS[f.grain], name)
-            self.assertGreater(f.spacing, 0)
-            self.assertTrue(0 <= f.irregularity <= 1)
-            self.assertTrue(f.turn is None or 0 < f.turn < 180)
-        # each keeps the grain waveform it had: ink and pencil HOVER, marker and chisel
-        # CLICK, brush PRESS
-        self.assertEqual(
-            [pend.TEXTURES[n].grain for n in ("ink", "pencil", "marker", "chisel", "brush")],
-            [pend.WAVE_HOVER] * 2 + [pend.WAVE_CLICK] * 2 + [pend.WAVE_PRESS],
-        )
-        self.assertEqual(pend.TEXTURES["ink"].accent, pend.WAVE_CLICK)
-        # never more than one report per connection event (45 ms)
-        self.assertGreaterEqual(min(pend.WAVE_GAPS.values()), 0.045)
-        self.assertLess(pend.TEXTURES["ink"].irregularity, pend.TEXTURES["pencil"].irregularity)
-
-    def test_the_touch_a_tap_and_the_lift(self):
-        ink = pend.TEXTURES["ink"]
-        w = pend.WritingFeel(3)
-        self.assertIsNone(w.step(ink, 1.0, False, (5.0, 5.0)))  # hovering
-        self.assertEqual(w.step(ink, 1.01, True, (5.0, 5.0)), pend.TOUCH)
-        # a short mark: 0.5 mm one way and 0.4 mm back (a sharp turn), no more ticks
-        t, n = 1.01, 0
-        for pos in polyline([(5.0, 5.0), (5.5, 5.0), (5.1, 5.05)], 5.0):
-            t += FRAME
-            n += w.step(ink, t, True, pos) is not None
-        self.assertEqual(n, 0)
-        self.assertLess(w.travel, pend.FEEL_STROKE_MIN)
-        self.assertIsNone(w.step(ink, t + FRAME, False, (5.0, 5.0)))  # no tick at the lift
-        self.assertFalse(w.down)
-        # a re-touch inside the last tick's gap: none (not put off either)
-        w2 = pend.WritingFeel(3)
-        self.assertEqual(w2.step(ink, 2.0, True, (0.0, 0.0)), pend.TOUCH)
-        w2.step(ink, 2.01, False, None)
-        self.assertIsNone(w2.step(ink, 2.03, True, (0.0, 0.0)))
-        self.assertIsNone(w2.step(ink, 2.2, True, (0.0, 0.0)))
-
-    def test_held_still_is_quiet(self):
-        # the digitizer's own noise (well under FEEL_JITTER) on a pen held still: no grain
-        for name, f in pend.TEXTURES.items():
-            pts = [(10.0 + 0.03 * math.sin(i), 10.0 + 0.03 * math.cos(i * 1.3)) for i in range(800)]
-            self.assertEqual([k for _, k in stroke(f, pts)], [pend.TOUCH], name)
-
-    def test_a_straight_line_is_no_metronome(self):
-        # 200 mm at 15 mm/s: under the link's rate for every feel (no gap in the way)
-        spread = {}
-        for name, f in pend.TEXTURES.items():
-            ticks = stroke(f, straight(200.0, 15.0))
-            grains = [t for t, k in ticks if k == pend.GRAIN]
-            self.assertEqual([k for _, k in ticks].count(pend.ACCENT), 0, name)  # no turn
-            gaps = [b - a for a, b in zip(grains, grains[1:])]
-            self.assertGreater(len(gaps), 20, name)
-            spread[name] = cv(gaps)
-            self.assertGreater(spread[name], 0.15, name)  # a metronome: 0
-            # no interval (in frames) a quarter of them or more
-            frames = [round(g / FRAME) for g in gaps]
-            self.assertLess(max(frames.count(n) for n in frames), 0.25 * len(frames), name)
-            # the mean spacing is the feel's (within the draw's spread)
-            per_mm = len(grains) / 200.0
-            self.assertAlmostEqual(per_mm * f.spacing, 1.0, delta=0.25, msg=name)
-        self.assertGreater(spread["pencil"], spread["ink"])  # the most uneven, the smoothest
-
-    def test_a_zigzag_ticks_denser_than_a_straight_line(self):
-        # 12 mm/s: under the link's rate (the pencil reaches it near 20 mm/s on a zigzag,
-        # then the turns still tick firmer). The pencil's grain is already dense: its
-        # turns mostly make ticks firmer, the others' make them denser too.
-        for name, f in pend.TEXTURES.items():
-            line = stroke(f, straight(80.0, 12.0))
-            zig = stroke(f, zigzag(80.0, 2.0, 12.0))
-            self.assertGreater(len(zig), (1.1 if name == "pencil" else 1.3) * len(line), name)
-            self.assertGreater([k for _, k in zig].count(pend.ACCENT), 25, name)
-        # a gentler zigzag (60-degree turns): the pencil, marker and chisel feel it, the
-        # ink and the brush do not
-        for name in ("pencil", "marker", "chisel", "ink", "brush"):
-            zig = stroke(pend.TEXTURES[name], zigzag(80.0, 2.5, 12.0, turn=70.0))
-            accents = [k for _, k in zig].count(pend.ACCENT)
-            if name in ("ink", "brush"):
-                self.assertEqual(accents, 0, name)
-            else:
-                self.assertGreater(accents, 10, name)
-
-    def test_accents_come_just_after_the_corners(self):
-        # a staircase: ten right angles 6 mm apart at 20 mm/s
-        pts = [(0.0, 0.0)]
-        for i in range(10):
-            pts.append(
-                (pts[-1][0] + 6.0, pts[-1][1]) if i % 2 == 0 else (pts[-1][0], pts[-1][1] + 6.0)
-            )
-        pts.append((pts[-1][0] + 6.0, pts[-1][1]))
-        corners = [50.0 + 6.0 * (i + 1) / 20.0 for i in range(10)]
-        for seed in range(1, 6):  # (most corners for any seed: a grain tick just before one
-            # can hold its accent back past FEEL_ACCENT_HOLD)
-            ticks = stroke(pend.TEXTURES["marker"], polyline(pts, 20.0), seed=seed)
-            accents = [t for t, k in ticks if k == pend.ACCENT]
-            self.assertGreaterEqual(len(accents), 8, seed)
-            for t in accents:  # each within 2 mm past a corner
-                self.assertTrue(any(0 < t - c < 2.0 / 20.0 for c in corners), (seed, t))
-            # the brush: a right angle is no accent ...
-            ticks = stroke(pend.TEXTURES["brush"], polyline(pts, 20.0), seed=seed)
-            self.assertNotIn(pend.ACCENT, [k for _, k in ticks])
-        # ... a hairpin is
-        hairpins = zigzag(60.0, 6.0, 20.0, turn=160.0)
-        for seed in range(1, 6):
-            ticks = stroke(pend.TEXTURES["brush"], hairpins, seed=seed)
-            self.assertGreaterEqual([k for _, k in ticks].count(pend.ACCENT), 7, seed)
-
-    def test_never_closer_than_the_gap(self):
-        # a wild scribble: random headings and speeds from a crawl to 250 mm/s, the pen
-        # lifted now and then
-        rng = random.Random(11)
-        for name, f in pend.TEXTURES.items():
-            w = pend.WritingFeel(5)
-            t, x, y, heading, ticks = 0.0, 50.0, 50.0, 0.0, []
-            for _ in range(20000):
-                t += FRAME * rng.uniform(0.5, 1.5)
-                if rng.random() < 0.002:
-                    w.step(f, t, False, None)
-                    continue
-                heading += rng.gauss(0.0, 0.5)
-                v = rng.choice((2.0, 20.0, 80.0, 250.0))
-                x += v * FRAME * math.cos(heading)
-                y += v * FRAME * math.sin(heading)
-                kind = w.step(f, t, True, (x, y), rng.random())
-                if kind:
-                    ticks.append((t, f.grain if kind == pend.GRAIN else f.accent))
-            self.assertGreater(len(ticks), 50, name)
-            for (ta, wave), (tb, _) in zip(ticks, ticks[1:]):
-                self.assertGreaterEqual(tb - ta, pend.WAVE_GAPS[wave] - 1e-9, name)
-
-    def test_a_fast_stroke_saturates_unevenly(self):
-        # 150 mm/s: the gap is the limit; the ticks still uneven, about the link's rate
-        pencil = pend.TEXTURES["pencil"]
-        ticks = stroke(pencil, straight(150.0, 150.0))
-        times = [t for t, _ in ticks]
-        rate = (len(times) - 1) / (times[-1] - times[0])
-        self.assertLess(rate, 1 / pend.WAVE_GAPS[pend.WAVE_HOVER])
-        self.assertGreater(rate, 14.0)
-        self.assertGreater(cv([b - a for a, b in zip(times, times[1:])]), 0.08)
-
-    def test_slow_is_sparse(self):
-        for name in ("ink", "marker"):
-            f = pend.TEXTURES[name]
-            slow = stroke(f, straight(60.0, 2.5))  # 24 s
-            normal = stroke(f, straight(60.0, 15.0))
-            self.assertLess(len(slow), 0.6 * len(normal), name)
-            self.assertLess((len(slow) - 1) / 24.0, 0.6, name)  # ticks a second
-
-    def test_pressure_mildly_denser(self):
-        ink = pend.TEXTURES["ink"]
-        self.assertEqual(pend.grain_scale(20.0, None), 1.0)
-        self.assertAlmostEqual(pend.grain_scale(20.0, pend.FEEL_PRESSURE_REF), 1.0)
-        self.assertEqual(pend.grain_scale(20.0, 1.0), 0.8)  # clamped
-        self.assertAlmostEqual(pend.grain_scale(20.0, 0.0), 1.14)
-        self.assertAlmostEqual(pend.grain_scale(4.0, None), 2.0)  # slow: wider
-        self.assertAlmostEqual(pend.grain_scale(0.0, None), 16.0)
-        light = stroke(ink, straight(300.0, 15.0), pressure=0.05)
-        hard = stroke(ink, straight(300.0, 15.0), pressure=0.9)
-        self.assertGreater(len(hard), 1.15 * len(light))
-        self.assertLess(len(hard), 1.6 * len(light))
-
-    def test_deterministic_for_a_seed(self):
-        pencil = pend.TEXTURES["pencil"]
-        path = zigzag(40.0, 3.0, 25.0) + straight(40.0, 30.0)
-        a = stroke(pencil, path, seed=42)
-        self.assertEqual(a, stroke(pencil, path, seed=42))
-        self.assertNotEqual(a, stroke(pencil, path, seed=43))
-        # the generator: never 0, all 32 bits, a small seed spread out
-        x = pend.mix32(1)
-        self.assertGreater(x, 1 << 24)
-        for _ in range(1000):
-            x = pend.xorshift32(x)
-            self.assertTrue(0 < x < 1 << 32)
+    def close(self):
+        self.open = self.near = self.tip = False
 
 
 class HapticsLoop(unittest.TestCase):
-    """The writing feel's pulses never wait on the pen, follow its connections and
-    say why they were held back; the reads that may block run as chores."""
+    """The writing feel is armed once per approach, on a settled link, and again when
+    something took its place; the reads that may block run as chores."""
 
     def setUp(self):
         self.d = tempfile.TemporaryDirectory()
@@ -487,11 +280,35 @@ class HapticsLoop(unittest.TestCase):
     def haptics(self):
         h = pend.Haptics(chores=pend.Chores(threaded=False))
         h.hidraw = lambda: self.node if h.hid else None
+        h.tablets = FakeTablets()
         h.read_conf()
         return h
 
+    def conf(self, text):
+        self.stamp = getattr(self, "stamp", 0) + 1
+        with open(pend.PEN_CONF, "w") as f:
+            f.write(text)
+        os.utime(pend.PEN_CONF, ns=(self.stamp, self.stamp))
+
+    def sent(self):
+        """The reports written to the pen since the last call."""
+        with open(self.node, "rb") as f:
+            data = f.read()[getattr(self, "seen", 0) :]
+        self.seen = getattr(self, "seen", 0) + len(data)
+        return [data[i : i + 7] for i in range(0, len(data), 7)]
+
+    def approach(self, h, now):
+        h.tablets.near = True
+        h.feel_near(now, True)
+
+    def leave(self, h, now):
+        h.tablets.near = h.tablets.tip = False
+        h.feel_near(now)
+
     def connect(self, seq):
         os.mkdir(os.path.join(self.hids, "0005:045E:0C0F.%04X" % seq))
+        open(self.node, "w").close()  # a new node, opened anew
+        self.seen = 0
 
     def test_newest_hid(self):
         self.assertEqual(
@@ -502,96 +319,189 @@ class HapticsLoop(unittest.TestCase):
         )
         self.assertIsNone(pend.newest_hid([]))
 
-    def test_pulses_follow_the_connections_and_say_why_not(self):
+    INK = bytes([0x41, 0, 255, 9, 0, 0, 0])
+
+    def test_armed_once_per_approach(self):
         h = self.haptics()
-        wave = pend.WAVE_HOVER
-        h.pulse(wave, 10.0)  # no pen yet
-        self.assertEqual(h.stats.no_link, 1)
         self.connect(0x64)
-        self.assertTrue(h.follow_hid(20.0))
-        h.pulse(wave, 20.5)  # the link settling
-        self.assertEqual(h.stats.settling, 1)
-        h.pulse(wave, 21.2)
-        h.pulse(wave, 21.3)
-        self.assertEqual(h.stats.sent, 2)
-        with open(self.node, "rb") as f:
-            self.assertEqual(f.read(), pend.manual_report(6, 255) * 2)
-        self.assertIn("haptics: writing feel pulses (ink) to the pen", self.lines)
-        # the pen comes near the screen: the link drops and is back with a new device
+        h.follow_hid(10.0)
+        h.feel_send(15.0)  # no pen near
+        self.assertIsNone(h.feel_wait(15.0))
+        self.approach(h, 20.0)
+        self.assertAlmostEqual(h.feel_wait(20.0), pend.ARM_HOVER)
+        h.feel_send(20.1)
+        self.assertEqual(self.sent(), [])
+        h.feel_send(20.2)
+        self.assertEqual(self.sent(), [self.INK])
+        self.assertIsNone(h.feel_wait(20.2))  # nothing more to wait for
+        h.tablets.tip = True
+        for t in (20.3, 21.0, 25.0):  # strokes: the pen plays by itself
+            h.feel_near(t)
+            h.feel_send(t)
+        self.assertEqual(self.sent(), [])
+        self.leave(h, 26.0)
+        h.feel_send(27.0)
+        self.assertEqual(self.sent(), [])
+        self.approach(h, 28.0)
+        h.feel_send(28.2)
+        self.assertEqual(self.sent(), [self.INK])
+        self.assertEqual(h.stats.armed, 2)
+        self.assertEqual(self.lines.count("haptics: the pen's ink waveform armed"), 1)
+
+    def test_armed_again_on_a_new_link(self):
+        h = self.haptics()
+        self.approach(h, 19.0)
+        h.feel_send(20.0)  # no link yet
+        self.connect(0x64)
+        h.follow_hid(20.0)
+        self.assertAlmostEqual(h.feel_wait(20.5), pend.ARM_SETTLE - 0.5)
+        h.feel_send(21.0)
+        self.assertEqual(self.sent(), [])
+        h.feel_send(21.3)
+        self.assertEqual(self.sent(), [self.INK])
+        # the link drops while the pen is near and is back with a new device
         h.link_changed(False)
-        h.pulse(wave, 21.4)
-        self.assertEqual(h.stats.no_link, 1)
+        self.assertIsNone(h.feel_wait(22.0))
         h.link_changed(True)
         os.rmdir(os.path.join(self.hids, "0005:045E:0C0F.0064"))
         self.connect(0x65)
-        self.assertTrue(h.follow_hid(21.6))
-        self.assertTrue(
-            any(
-                l.startswith(
-                    "haptics: pen link 1.6 s, writing-feel pulses: 2 sent, "
-                    "1 held back while the link settled, 1 with no link"
-                )
-                for l in self.lines
-            ),
-            self.lines,
-        )
-        self.assertFalse(h.follow_hid(21.7))  # the same device: nothing new
-        h.pulse(wave, 22.7)
-        self.assertEqual(h.stats.sent, 1)
-        # a write that fails: counted with its error, and the next device looked for
-        os.remove(self.node)
-        h.raw and h.close_raw()
-        h.hidraw = lambda: os.path.join(self.d.name, "gone", "hidraw1")
-        h.pulse(wave, 22.8)
-        self.assertEqual(h.stats.failed, 1)
-        self.assertTrue(h.stats.error)
-        h.close_raw()
+        self.assertTrue(h.follow_hid(22.0))
+        self.assertIn("haptics: pen link 2.0 s, writing feel: armed once", self.lines)
+        h.feel_send(23.0)
+        self.assertEqual(self.sent(), [])
+        h.feel_send(23.3)
+        self.assertEqual(self.sent(), [self.INK])
 
-    def test_frames_to_pulses(self):
-        # marker: the touch and the turns PRESS (ordinal 4), the grain CLICK (ordinal 3)
-        with open(pend.PEN_CONF, "w") as f:
-            f.write("writing_feel = marker\nfeel_strength = 100\n")
+    def test_a_failed_write_is_tried_again_not_at_once(self):
         h = self.haptics()
-        h.writing = pend.WritingFeel(9)
         self.connect(0x64)
         h.follow_hid(0.0)
-        frames = [(5.0 + i * FRAME, True, p, 0.4) for i, p in enumerate(straight(40.0, 20.0))]
-        for fr in frames:  # each frame read as it comes
-            h.feel_frames([fr], fr[0] + 0.002)
-        with open(self.node, "rb") as f:
-            sent = f.read()
-        reports = [sent[i : i + 7] for i in range(0, len(sent), 7)]
-        self.assertEqual(reports[0], pend.manual_report(4, 255))  # the touch
-        self.assertGreater(len(reports), 6)
-        self.assertEqual(set(reports[1:]), {pend.manual_report(3, 255)})  # the grain, no turn
-        self.assertEqual((h.stats.sent, h.stats.accents), (len(reports), 1))
-        # a frame read too late: its tick dropped, not sent late
-        h.writing.step(pend.TEXTURES["marker"], 9.0, False, None)
-        h.feel_frames([(10.0, True, (0.0, 0.0), 0.4)], 10.0 + pend.FEEL_STALE + 0.01)
-        self.assertEqual(h.stats.late, 1)
-        # an app's pulse just now: the writing feel's waits its turn (dropped)
-        h.writing.step(pend.TEXTURES["marker"], 10.5, False, None)
-        h.last_pulse = 11.0
-        h.feel_frames([(11.01, True, (0.0, 0.0), 0.4)], 11.01)
-        self.assertEqual(h.stats.close, 1)
-        # the feel switched off: the stroke ends, nothing sent
-        with open(pend.PEN_CONF, "w") as f:
-            f.write("writing_feel = off\n")
-        os.utime(pend.PEN_CONF, ns=(1, 1))
-        h.read_conf()
-        n = h.stats.sent
-        h.feel_frames([(12.0 + i * FRAME, True, (i * 0.1, 0.0), 0.4) for i in range(400)], 13.6)
-        self.assertEqual(h.stats.sent, n)
-        self.assertFalse(h.writing.down)
+        self.approach(h, 10.0)
+        node, h.hidraw = h.hidraw, lambda: os.path.join(self.d.name, "gone", "hidraw1")
+        h.feel_send(10.2)
+        self.assertEqual((h.stats.failed, h.stats.armed), (1, 0))
+        self.assertTrue(h.stats.error)
+        self.assertAlmostEqual(h.feel_wait(10.2), pend.ARM_RETRY)
+        h.hidraw = node
+        h.feel_send(10.3)
+        self.assertEqual(self.sent(), [])
+        h.feel_send(11.3)
+        self.assertEqual(self.sent(), [self.INK])
 
-    def test_no_pulse_during_a_firmware_update(self):
+    def test_the_setting_changes(self):
         h = self.haptics()
+        self.connect(0x64)
+        h.follow_hid(0.0)
+        self.approach(h, 10.0)
+        h.feel_send(10.2)
+        self.sent()
+        self.conf("writing_feel = brush\nfeel_strength = 100\n")
+        h.read_conf()
+        h.feel_send(11.0)
+        self.assertEqual(self.sent(), [bytes([0x41, 0, 255, 13, 0, 0, 0])])
+        self.conf("writing_feel = brush\nfeel_strength = 20\n")
+        h.read_conf()
+        h.feel_send(12.0)
+        self.assertEqual(self.sent(), [bytes([0x41, 0, 51, 13, 0, 0, 0])])
+        # off: stopped once, also when the pen has left meanwhile
+        self.leave(h, 12.5)
+        self.conf("writing_feel = off\n")
+        h.read_conf()
+        h.feel_send(13.0)
+        h.feel_send(13.1)
+        self.assertEqual(self.sent(), [pend.STOP_REPORT])
+        self.assertIsNone(h.feel_wait(13.1))
+        self.approach(h, 14.0)
+        h.feel_send(15.0)
+        self.assertEqual(self.sent(), [])
+
+    def test_off_reads_nothing_and_sends_nothing(self):
+        self.conf("writing_feel = off\n")
+        h = self.haptics()
+        h.apps.look = lambda *a: None
+        self.connect(0x64)
+        h.tablets.scan(0.0)
+        h.tick()
+        self.assertFalse(h.tablets.open)
+        self.assertIsNone(h.feel_wait(1e9))
+        self.assertEqual(self.sent(), [])
+        self.conf("writing_feel = ink\n")
+        h.tick()
+        self.assertTrue(h.tablets.open)
+
+    def test_switched_on_while_the_pen_is_near(self):
+        self.conf("writing_feel = off\n")
+        h = self.haptics()
+        self.connect(0x64)
+        h.follow_hid(0.0)
+        self.conf("writing_feel = ink\nfeel_strength = 100\n")
+        h.read_conf()
+        h.tablets.near = True  # as keys_down() finds it when the device is opened
+        h.feel_near(10.0)
+        h.feel_send(10.2)
+        self.assertEqual(self.sent(), [self.INK])
+
+    def test_armed_again_after_a_click_or_an_app_pulse(self):
+        h = self.haptics()
+        self.connect(0x64)
+        h.follow_hid(0.0)
+        self.approach(h, 10.0)
+        h.feel_send(10.2)
+        self.sent()
+        click = pend.APP_WAVES["click"]
+        h.app_pulse(click, 200, 11.0)
+        h.feel_send(11.1)  # it still plays
+        h.app_pulse(click, 200, 11.2)
+        h.feel_send(11.4)
+        self.assertEqual(self.sent(), [pend.manual_report(3, 200)] * 2)
+        h.feel_send(11.5)
+        self.assertEqual(self.sent(), [self.INK])
+        now = pend.time.monotonic()
+        h.click()
+        self.assertGreaterEqual(h.last_pulse, now)
+        self.assertEqual(self.sent(), [pend.manual_report(3, 255)])
+        h.feel_send(h.last_pulse + 0.3)
+        self.assertEqual(self.sent(), [self.INK])
+        # the pen gone meanwhile: nothing, and nothing of ours left in it to stop
+        h.app_pulse(click, 200, h.last_pulse + 10.0)
+        self.sent()
+        self.leave(h, h.last_pulse + 0.1)
+        h.feel_send(h.last_pulse + 5.0)
+        self.conf("writing_feel = off\n")
+        h.read_conf()
+        h.feel_send(h.last_pulse + 6.0)
+        self.assertEqual(self.sent(), [])
+
+    def test_a_pen_without_the_waveform(self):
+        h = self.haptics()
+        h.waves = pend.DEFAULT_WAVEFORMS[:3]
+        self.connect(0x64)
+        h.follow_hid(0.0)
+        for t in (10.0, 20.0):
+            self.approach(h, t)
+            h.feel_send(t + 1.0)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(sum("no ink waveform" in l for l in self.lines), 1)
+
+    def test_nothing_during_a_firmware_update(self):
+        h = self.haptics()
+        h.apps.look = lambda *a: None
         self.connect(0x64)
         h.follow_hid(0.0)
         with open(pend.FW_MARK, "w") as f:
             f.write("%d\n" % os.getpid())
-        h.pulse(pend.WAVE_HOVER, 5.0)
-        self.assertEqual((h.stats.updating, h.stats.sent), (1, 0))
+        self.approach(h, 5.0)
+        h.feel_send(6.0)
+        self.assertEqual(self.sent(), [])
+        self.assertIsNone(h.feel_wait(6.0))  # no busy loop meanwhile
+        h.tick()
+        self.assertIsNone(h.feel_wait(1e9))
+        os.remove(pend.FW_MARK)
+        h.fw_wanted = False
+        h.chores_asked = True
+        h.tick()
+        h.feel_send(1e9)
+        self.assertEqual(self.sent(), [self.INK])
 
     def test_chores_wait_for_a_settled_quiet_link_and_back_off(self):
         h = self.haptics()
@@ -619,10 +529,10 @@ class HapticsLoop(unittest.TestCase):
             h.follow_hid(100.0)
             h.ask_chores(101.0)  # not yet settled
             self.assertEqual(calls, [])
-            h.writing.down = True
+            h.tablets.tip = True
             h.ask_chores(104.0)  # the tip is down: never while writing
             self.assertEqual(calls, [])
-            h.writing.down = False
+            h.tablets.tip = False
             h.last_pulse = 103.5
             h.ask_chores(104.0)  # a pulse half a second ago
             self.assertEqual(calls, [])
@@ -682,7 +592,7 @@ class HapticsLoop(unittest.TestCase):
             ),
             self.lines,
         )
-        # a writing-feel pulse just now holds the app's back too (one pulse at a time)
+        # a click just now holds the app's back too (one pulse at a time)
         h.last_pulse = 30.0
         h.app_pulse(click, 100, 30.01)
         self.assertEqual(h.stats.app, {"too close together": 1})
@@ -710,19 +620,19 @@ class HapticsLoop(unittest.TestCase):
         st.failed, st.error = 2, "No such device"
         self.assertEqual(
             st.summary(3.5),
-            "haptics: pen link 2.5 s, writing-feel pulses: 2 failed (last error: No such device)",
+            "haptics: pen link 2.5 s, writing feel: 2 failed (last error: No such device)",
         )
         st = pend.LinkStats(1.0)
-        st.sent, st.accents, st.late, st.close = 20, 4, 2, 1
+        st.armed = 3
+        st.count_app("sent")
         self.assertEqual(
             st.summary(2.0),
-            "haptics: pen link 1.0 s, writing-feel pulses: 20 sent (4 of them accents), "
-            "2 dropped as late, 1 too close to another",
+            "haptics: pen link 1.0 s, writing feel: armed 3 times, app pulses: 1 sent",
         )
         gap = pend.LinkStats(1.0, linked=False)
-        gap.no_link = 3
+        gap.count_app("with no link")
         self.assertEqual(
-            gap.summary(1.5), "haptics: no pen link for 0.5 s, writing-feel pulses: 3 with no link"
+            gap.summary(1.5), "haptics: no pen link for 0.5 s, app pulses: 1 with no link"
         )
 
 
