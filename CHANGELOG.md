@@ -42,6 +42,9 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   identity key.
 
 ### Fixed
+- Sound from apps that ask for a short latency (512 samples or fewer) plays now: the
+  speaker stood still, and a screen recorder that records the sound froze at Stop.
+  Restart the phone after this update.
 - Recordings of the screen no longer stand still at the first picture (about every
   third one did, in any app that records with GStreamer), and a recorder slower
   than the screen no longer keeps the portal busy and the log full.

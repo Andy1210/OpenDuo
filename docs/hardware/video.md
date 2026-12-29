@@ -87,7 +87,8 @@ once: 2.4 s of CPU time in 9 s and thousands of log lines, now 0.06 s and none.
 
 Kooha (Flathub, 2.3.2, software encoders only): choose MP4 in its preferences. Its default, WebM (VP8), is slower than a
 panel in full size at 30 fps (120 pictures in 5.4 s, MP4 2.9 s): it falls behind, fills the gaps with repeated pictures, falls
-behind further, and Stop does not get through.
+behind further, and Stop has to wait for that. Its freeze at Stop
+was the sound: see "Short latency" in [audio.md](audio.md).
 
 Known limits: pure random noise in HEVC at 720p30 and below comes back as empty buffers, the first picture being too
 large for a buffer (which one is not known); strong noise on a picture is coded. A raw H.264 or HEVC stream does not say its
