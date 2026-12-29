@@ -16,6 +16,8 @@
 #     version); the phone gets the ones it has.
 #
 #   camera/build-debs.sh            # ~15 min on the build machine
+#   camera/build-debs.sh libcamera  # only libcamera (a change that keeps its ABI);
+#                                   # the pipewire packages in out/ stay
 #   JOBS=n camera/build-debs.sh     # default 12
 #
 # Cross-built in a trixie container (camera/Dockerfile). The sources come from
@@ -28,7 +30,9 @@ R=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$R/out/camera-debs
 W=$R/out/camera-debs-build
 JOBS=${JOBS:-12}
-LC_REV=0.7.2-1~duo2.3
+WHAT=${1:-all}
+case $WHAT in all | libcamera) ;; *) echo "usage: camera/build-debs.sh [libcamera]" >&2; exit 2 ;; esac
+LC_REV=0.7.2-1~duo2.4
 PW_REV=1.4.2-1+duo2.1
 POOL=http://deb.debian.org/debian/pool/main
 # the pool drops a version when Debian moves on; the archive of that day keeps it
@@ -88,7 +92,8 @@ rm -f "$LS/debian/python3-libcamera.install"
     "Build-depend on EGL and GLES (the software ISP's GPU path; qt6-base-dev brought them)." \
     "Patches from camera/libcamera/patches: AWB statistics without saturated pixels (from 0.8)," \
     "  IMX481 and IMX563 sensor helpers, properties and tuning files, a faster soft AGC," \
-    "  the soft IPA takes the configured mode's sensor information."
+    "  the soft IPA takes the configured mode's sensor information," \
+    "  the largest size of merged ranges, GStreamer controls that were lost."
   cat "$LS/debian/changelog"; } >"$LS/debian/changelog.new"
 mv "$LS/debian/changelog.new" "$LS/debian/changelog"
 
@@ -114,7 +119,7 @@ cp "$PS/debian/control" "$PS/debian/changelog" "$CTX/pipewire/debian/"
 docker build -q -t duo2-camera-debs "$CTX" >/dev/null
 
 echo "== cross-build (log: $W/build.log)"
-docker run --rm -v "$W":/w -e JOBS="$JOBS" -e HU="$(id -u):$(id -g)" duo2-camera-debs bash -c '
+docker run --rm -v "$W":/w -e JOBS="$JOBS" -e WHAT="$WHAT" -e HU="$(id -u):$(id -g)" duo2-camera-debs bash -c '
 set -euo pipefail
 # the build runs as root (it installs the new libcamera for pipewire): give
 # the tree back to the caller however it ends
@@ -122,6 +127,7 @@ trap "chown -R \"\$HU\" /w/libcamera /w/pipewire" EXIT
 export DEB_BUILD_OPTIONS="nocheck nodoc parallel=$JOBS"
 cd /w/libcamera/libcamera-*
 dpkg-buildpackage -a arm64 -b -uc -us -Pcross,nocheck,nodoc,pkg.libcamera.noqt,pkg.libcamera.nopython
+[ "$WHAT" = all ] || exit 0
 cd /w/libcamera
 # pipewire builds against these
 apt-get install -y -qq --allow-downgrades ./libcamera0.7_*_arm64.deb ./libcamera-dev_*_arm64.deb >/dev/null
@@ -129,6 +135,12 @@ cd /w/pipewire/pipewire-*
 dpkg-buildpackage -a arm64 -b -uc -us -Pcross,nocheck,nodoc
 ' >"$W/build.log" 2>&1 || { tail -40 "$W/build.log" >&2; echo "build failed, log: $W/build.log" >&2; exit 1; }
 
-rm -rf "$OUT" && mkdir -p "$OUT"
-cp "$W"/libcamera/*.deb "$W"/pipewire/*.deb "$OUT/"
+mkdir -p "$OUT"
+if [ "$WHAT" = all ]; then
+    rm -f "$OUT"/*.deb
+    cp "$W"/pipewire/*.deb "$OUT/"
+else
+    rm -f "$OUT"/*libcamera*_"${LC_REV%%-*}"-*.deb
+fi
+cp "$W"/libcamera/*.deb "$OUT/"
 ls -1 "$OUT"

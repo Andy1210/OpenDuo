@@ -51,6 +51,8 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - Recordings of the screen no longer stand still at the first picture (about every
   third one did, in any app that records with GStreamer), and a recorder slower
   than the screen no longer keeps the portal busy and the log full.
+- Cameras: the ultrawide camera offers its full size, not only 2320x1304, and
+  controls set from GStreamer while the picture runs are no longer lost.
 - Reading the DisplayPort test files in debugfs (`dp_test_*`) no longer crashes
   the kernel.
 - A monitor's USB hub behind the USB-C port is no longer lost after a sleep.
