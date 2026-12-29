@@ -193,8 +193,8 @@ What a real port needs, after this:
 Not kernel, but read for the owner on the way (docs/hardware/touch.md): the Duo 2's
 digitizer has no HID Haptics collection, but the Slim Pen 2's own Bluetooth HID descriptor (in the
 pen firmware the stock image carries) has a standard Simple Haptic Controller whose auto trigger is
-tied to the pen's tip switch: the inking feel may be reachable over Bluetooth, with the pairing
-the top button needs anyway.
+tied to the pen's tip switch. The writing feel uses that controller, with the pairing the top
+button needs anyway, and the digitizer's word that the pen is inking (docs/hardware/touch.md).
 
 ## Top 5 by value for the effort
 

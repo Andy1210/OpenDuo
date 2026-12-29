@@ -6,7 +6,7 @@ digitizer's heat frames into contacts, and `duo2-touchd` feeds them to two
 uinput touchscreens, one per panel. From luma-duo2 (none24smu, Apache-2.0),
 modified for duo2-os; how it works and the history: docs/hardware/touch.md.
 
-- `duo2-touchd.cpp`, `digitizer_power.h`, `pen_rules.h`, `liblog-stderr.c`: built with the
+- `duo2-touchd.cpp`, `digitizer_power.h`, `pen_rules.h`, `inkfeel.h`, `liblog-stderr.c`: built with the
   Android NDK by `scripts/build-touch-runtime.sh`, installed by
   `scripts/install-touch-runtime.sh` (the stock runtime they run with is
   assembled from the phone's own images and never committed;
@@ -58,6 +58,17 @@ modified for duo2-os; how it works and the history: docs/hardware/touch.md.
   only a pen makes that the library is not given (the firmware's own pen
   report 0x01, the pen id 0x22, the pen tail 0x58, AutoBond's "pen in range"
   0x6e, without its id and address).
+- The writing feel (`inkfeel.h`, host-tested): while `writing_feel` in
+  `/etc/duo2/pen.conf` is not off, the pen feedback the library sends to the
+  digitizer goes out twice a pen cycle (the Surface Pro 8's window mask 0x500
+  in place of 0x40) and says "inking" while the tip is down; the pen then
+  plays the waveform duo2-pend armed in it (docs/hardware/touch.md). Stitched
+  mode only. The library's offsets are checked against its instructions at
+  the start: another build logs one line and leaves the feel off. `status` on
+  the FIFO says whether it is on, and every 30 s of writing the journal how
+  many feedbacks said "inking". To check a library file on the host:
+  `g++ -std=gnu++17 -o /tmp/test_inkfeel touch/tests/test_inkfeel.cpp &&
+  /tmp/test_inkfeel <libsurfacetouch_c1.so>`.
 - AutoBond's host state (`autobond.h`, host-tested): as the stock touch-pen
   HAL, the digitizer is told feature 0x70 = 01 (AutoBond on), feature 0x56 =
   the host's LE address (LSB first) and type, output 0x38 = bit 0 the pen's

@@ -22,6 +22,10 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   **Other Bluetooth LE devices paired before that (keyboards, mice) stop
   connecting: forget them in Settings > Bluetooth and pair them once more.**
   Classic Bluetooth (headphones) is not affected.
+- The pen's writing feel (Settings > Pen > Feel, off by default) is now the
+  Surface Slim Pen 2's own: it vibrates while it writes, as on a Surface Pro,
+  as ink, pencil, marker, chisel marker or brush. It needs a Slim Pen 2 that was
+  paired by holding it to the unlocked screen.
 - The USB input current limit can be set from Linux (`input_current_limit` of the
   USB supply, root only). On a computer's USB port the charger otherwise stays at
   its lowest limit and a phone in use drains; nothing sets it by itself yet.
@@ -201,9 +205,6 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   battery from boot, also while the phone sleeps; the stock rule (paused below
   20 % battery unless the phone is charging) is applied while the phone is
   awake; Duo Settings > Pen switches it off. Arrives with the next kernel (its pen-charger output).
-- The pen's writing feel comes from timing rather than a fixed beat: an
-  irregular grain that follows speed and pressure, a firmer tick at the touch
-  and on sharp turns.
 - The pen's top button pairs by itself (AutoBond, as on Android): bring the
   pen near the unlocked screen and it is paired in about a second, no
   Settings visit; the key it needs comes from the phone's own stock image
