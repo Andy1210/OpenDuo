@@ -21,6 +21,10 @@ not define). The SoC side is the Titan 580 (CAMSS SM8350).
   lists them (`cam -l`, also as the GUI user) and produces RGB frames; the
   GStreamer `libcamerasrc` and PipeWire (three "Built-in Back Camera" and one
   "Front" source) work.
+- A program that asks for no size gets a camera's largest: 4024x3024, and since
+  libcamera `0.7.2-1~duo2.4` 4648x3492 on the ultrawide (before: 2320x1304).
+  All four keep 30 fps there (150 frames, none late, about 0.6 of one CPU core;
+  the ultrawide at 2320x1304 takes 0.3).
 - Orientation is `rotation = <270>` on all four sensors (the stock
   configuration's 90-degree roll). Colours look right after auto white
   balance (checked on real scenes by the owner).
