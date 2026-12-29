@@ -22,7 +22,7 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   **Other Bluetooth LE devices paired before that (keyboards, mice) stop
   connecting: forget them in Settings > Bluetooth and pair them once more.**
   Classic Bluetooth (headphones) is not affected.
-- The pen's writing feel (Settings > Pen > Feel, off by default) is now the
+- The pen's writing feel (Settings > Pen > Feel, Ink by default) is now the
   Surface Slim Pen 2's own: it vibrates while it writes, as on a Surface Pro,
   as ink, pencil, marker, chisel marker or brush. It needs a Slim Pen 2 that was
   paired by holding it to the unlocked screen.

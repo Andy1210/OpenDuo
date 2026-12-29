@@ -250,10 +250,10 @@ struct Silence {
 };
 
 // The pen settings file (/etc/duo2/pen.conf): whether "writing_feel" is one
-// of duo2-pend's feels. The last valid line counts, as there; none: off.
+// of duo2-pend's feels. The last valid line counts, as there; none: the default, ink.
 inline bool conf_on(const char *text) {
     static const char *const kFeels[] = { "ink", "pencil", "marker", "chisel", "brush" };
-    bool on = false;
+    bool on = true;
     while (*text) {
         const char *end = strchr(text, '\n');
         size_t len = end ? (size_t)(end - text) : strlen(text);

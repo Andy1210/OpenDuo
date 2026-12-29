@@ -94,14 +94,15 @@ FEEL_TITLES = {
     "chisel": _("Chisel marker"),
     "brush": _("Brush"),
 }
+FEEL_DEFAULT = "ink"
 STRENGTH_DEFAULT = 50
 
 
 def haptics_from_conf(text):
     """(writing feel, strength 1..100, top button click) in pen.conf's text,
-    as duo2-pend reads it: the last valid line of each, else off / 50 / off.
+    as duo2-pend reads it: the last valid line of each, else ink / 50 / off.
     Pure (tests/test_pen.py checks it against the daemon's own reader)."""
-    feel, strength, click = "off", STRENGTH_DEFAULT, False
+    feel, strength, click = FEEL_DEFAULT, STRENGTH_DEFAULT, False
     for line in (text or "").splitlines():
         line = line.split("#", 1)[0]
         if "=" not in line:
@@ -121,7 +122,7 @@ def read_haptics(path=PEN_CONF):
         with open(path) as f:
             return haptics_from_conf(f.read())
     except OSError:
-        return "off", STRENGTH_DEFAULT, False
+        return FEEL_DEFAULT, STRENGTH_DEFAULT, False
 
 
 def read_palm(path=PEN_CONF):

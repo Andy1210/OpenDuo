@@ -106,7 +106,7 @@ class AutobondState(unittest.TestCase):
 
 class Haptics(unittest.TestCase):
     def test_conf(self):
-        self.assertEqual(pend.haptic_conf(""), ("off", 50, False))
+        self.assertEqual(pend.haptic_conf(""), ("ink", 50, False))
         text = (
             "palm_rejection = both\nwriting_feel = pencil\nfeel_strength = 80\nbutton_click = on\n"
         )

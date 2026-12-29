@@ -150,14 +150,15 @@ static void silence() {
 
 static void conf() {
     using inkfeel::conf_on;
-    CHECK(!conf_on(""));
-    CHECK(!conf_on("palm_rejection = both\n"));
+    CHECK(conf_on(""));
+    CHECK(conf_on("palm_rejection = both\n"));
     CHECK(!conf_on("writing_feel = off\nfeel_strength = 50\n"));
     for (const char *feel : { "ink", "pencil", "marker", "chisel", "brush" })
         CHECK(conf_on((std::string("writing_feel = ") + feel).c_str()));
     CHECK(conf_on("palm_rejection = off\n  writing_feel=ink # comment\n"));
-    CHECK(!conf_on("# writing_feel = ink\n"));
-    CHECK(!conf_on("writing_feel = loud\nwriting_feel = ink pen\nwriting_feel =\n"));
+    CHECK(conf_on("# writing_feel = off\n"));
+    CHECK(!conf_on("writing_feel = off\nwriting_feel = loud\nwriting_feel = ink pen\nwriting_feel =\n"));
+    CHECK(conf_on("writing_feel = loud\n"));
     // the last valid line counts, as in duo2-pend
     CHECK(!conf_on("writing_feel = ink\nwriting_feel = off\n"));
     CHECK(conf_on("writing_feel = off\nwriting_feel = brush\nwriting_feel = loud\n"));
