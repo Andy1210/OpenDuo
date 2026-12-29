@@ -11,6 +11,9 @@ and git short hash, for example `20261116.71fc19a`.
 Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 
 ### Added
+- Autofocus for cameras whose lens has a driver (contrast autofocus in
+  libcamera's software ISP, continuous by default). The main and telephoto
+  lenses need the kernel's LC898129 driver, which is a separate change.
 - Settings > Battery: "Limit charging to 90 %" (the firmware's charge hold) and
   "Charge the connected device" (USB-C reverse charging, shown while a USB PD
   partner is connected; it ends when the cable is pulled).

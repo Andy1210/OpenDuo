@@ -1,0 +1,213 @@
+From 7bf546eda1563789c076fe95cff6c361a1d8b6a5 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:37:20 -0500
+Subject: [PATCH 8/8] ipa: simple: af: report a failed scan; local refocus (off
+ until verified)
+
+A scan whose best value does not stand out from its worst (a dark or
+featureless scene) reports AfStateFailed and puts the lens back on the last
+focused position, or near the far end. A refocus can look around the current
+position first; that path is switched off until it has been seen on a lit scene.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ src/ipa/simple/algorithms/af.cpp | 83 ++++++++++++++++++++++++++++++--
+ src/ipa/simple/algorithms/af.h   |  6 +++
+ 2 files changed, 85 insertions(+), 4 deletions(-)
+
+diff --git a/src/ipa/simple/algorithms/af.cpp b/src/ipa/simple/algorithms/af.cpp
+index bfb2f67..2f2cc15 100644
+--- a/src/ipa/simple/algorithms/af.cpp
++++ b/src/ipa/simple/algorithms/af.cpp
+@@ -29,6 +29,9 @@ namespace {
+ /* Scan steps as fractions of the lens range */
+ constexpr int kCoarseSteps = 8;
+ constexpr int kFineSteps = 3; /* each side of the coarse best, a quarter coarse step apart */
++constexpr int kLocalSteps = 3; /* a refocus first looks this many fine steps each side of where the lens is */
++/* NOT YET VERIFIED on a lit scene (2026-12-20, dark room): a refocus runs the full scan until it is */
++constexpr bool kLocalRefocus = false;
+ 
+ /*
+  * Measured on the Surface Duo 2 (statistics every fourth frame): a statistic
+@@ -46,6 +49,16 @@ constexpr unsigned int kSettleStats = 1;
+ /* The settled sharpness must reach this share of the best one of the scan */
+ constexpr double kScanHolds = 0.8;
+ 
++/*
++ * A scan found a focus only if its best value stands out from its worst by
++ * this share. On a dark or featureless scene the figure is noise, the same at
++ * every position (2 % apart where a real scene gave 38 %): the scan fails and
++ * the lens goes back to the last position that was in focus, or near the far
++ * end if there was none.
++ */
++constexpr double kMinContrast = 0.08;
++constexpr int kFallbackDivisor = 5;
++
+ /* Continuous mode: this many statistics in a row outside the band rescan */
+ constexpr unsigned int kDriftStats = 8;
+ constexpr double kDriftLow = 0.8;
+@@ -114,9 +127,34 @@ void Af::startScan(IPAContext &context)
+ 		std::reverse(positions_.begin(), positions_.end());
+ 
+ 	bestValue_ = -1;
++	worstValue_ = -1;
+ 	startPhase(context, State::Coarse);
+ }
+ 
++/*
++ * A refocus of a scene that was in focus a moment ago rarely needs the whole
++ * range: look around the current position first. If the best of that is at
++ * an end of the window, the focus is somewhere else and the full scan runs.
++ */
++void Af::startLocalScan(IPAContext &context)
++{
++	const int32_t step = (context.lens.max - context.lens.min) /
++			     (kCoarseSteps * 4);
++	const int32_t centre = context.activeState.af.position;
++
++	positions_.clear();
++	for (int i = -kLocalSteps; i <= kLocalSteps; i++) {
++		int32_t p = centre + i * step;
++
++		if (p >= context.lens.min && p <= context.lens.max)
++			positions_.push_back(p);
++	}
++
++	bestValue_ = -1;
++	worstValue_ = -1;
++	startPhase(context, State::Local);
++}
++
+ void Af::scanStep(IPAContext &context, double value)
+ {
+ 	if (++held_ < hold_)
+@@ -128,12 +166,21 @@ void Af::scanStep(IPAContext &context, double value)
+ 		bestValue_ = value;
+ 		bestPosition_ = positions_[index_ - 1];
+ 	}
++	if (worstValue_ < 0 || value < worstValue_)
++		worstValue_ = value;
+ 
+ 	if (index_ < positions_.size()) {
+ 		moveTo(context, positions_[index_++]);
+ 		return;
+ 	}
+ 
++	if (state_ == State::Local &&
++	    (bestPosition_ == positions_.front() || bestPosition_ == positions_.back())) {
++		LOG(IPASoftAf, Debug) << "Not near " << bestPosition_ << ", scanning the range";
++		startScan(context);
++		return;
++	}
++
+ 	if (state_ == State::Coarse) {
+ 		const int32_t step = (context.lens.max - context.lens.min) /
+ 				     (kCoarseSteps * 4);
+@@ -155,8 +202,18 @@ void Af::scanStep(IPAContext &context, double value)
+ 		}
+ 	}
+ 
+-	LOG(IPASoftAf, Debug)
+-		<< "Focused at " << bestPosition_ << " (" << bestValue_ << ")";
++	failed_ = bestValue_ - worstValue_ < bestValue_ * kMinContrast;
++	if (failed_) {
++		bestPosition_ = lastGood_ >= 0
++			      ? lastGood_
++			      : context.lens.min + (context.lens.max - context.lens.min) / kFallbackDivisor;
++		LOG(IPASoftAf, Debug)
++			<< "Nothing to focus on (" << worstValue_ << " to " << bestValue_
++			<< "), lens to " << bestPosition_;
++	} else {
++		LOG(IPASoftAf, Debug)
++			<< "Focused at " << bestPosition_ << " (" << bestValue_ << ")";
++	}
+ 
+ 	state_ = State::Settle;
+ 	skip_ = kSettleStats;
+@@ -206,6 +263,8 @@ void Af::report(const IPAContext &context, double value,
+ 
+ 	if (state_ == State::Focused)
+ 		state = controls::AfStateFocused;
++	else if (state_ == State::Failed)
++		state = controls::AfStateFailed;
+ 	else if (state_ != State::Idle)
+ 		state = controls::AfStateScanning;
+ 
+@@ -250,10 +309,19 @@ void Af::process(IPAContext &context,
+ 	switch (state_) {
+ 	case State::Coarse:
+ 	case State::Fine:
++	case State::Local:
+ 		scanStep(context, value);
+ 		break;
+ 
+ 	case State::Settle:
++		if (failed_) {
++			focusedValue_ = value;
++			drift_ = 0;
++			hold_ = kFastHold;
++			state_ = State::Failed;
++			break;
++		}
++
+ 		if (value < bestValue_ * kScanHolds && hold_ == kFastHold) {
+ 			LOG(IPASoftAf, Debug)
+ 				<< "Fast scan did not hold (" << value << " of "
+@@ -266,10 +334,12 @@ void Af::process(IPAContext &context,
+ 		focusedValue_ = value;
+ 		drift_ = 0;
+ 		hold_ = kFastHold;
++		lastGood_ = context.activeState.af.position;
+ 		state_ = State::Focused;
+ 		break;
+ 
+ 	case State::Focused:
++	case State::Failed:
+ 		if (context.activeState.af.mode != controls::AfModeContinuous)
+ 			break;
+ 
+@@ -279,8 +349,13 @@ void Af::process(IPAContext &context,
+ 		else
+ 			drift_ = 0;
+ 
+-		if (drift_ >= kDriftStats)
+-			startScan(context);
++		if (drift_ >= kDriftStats) {
++			/* After a failed scan there is no focus to look around */
++			if (state_ == State::Failed || !kLocalRefocus)
++				startScan(context);
++			else
++				startLocalScan(context);
++		}
+ 		break;
+ 
+ 	case State::Idle:
+diff --git a/src/ipa/simple/algorithms/af.h b/src/ipa/simple/algorithms/af.h
+index 66f6cf2..c8dcf49 100644
+--- a/src/ipa/simple/algorithms/af.h
++++ b/src/ipa/simple/algorithms/af.h
+@@ -36,11 +36,14 @@ private:
+ 		Idle,
+ 		Coarse,
+ 		Fine,
++		Local,
+ 		Settle,
+ 		Focused,
++		Failed,
+ 	};
+ 
+ 	void startScan(IPAContext &context);
++	void startLocalScan(IPAContext &context);
+ 	void moveTo(IPAContext &context, int32_t position);
+ 	void startPhase(IPAContext &context, State state);
+ 	void scanStep(IPAContext &context, double value);
+@@ -52,6 +55,9 @@ private:
+ 	unsigned int index_ = 0;
+ 	int32_t bestPosition_ = 0;
+ 	double bestValue_ = 0;
++	double worstValue_ = -1;
++	int32_t lastGood_ = -1;
++	bool failed_ = false;
+ 	double focusedValue_ = 0;
+ 	unsigned int skip_ = 0;
+ 	unsigned int hold_ = 1;
