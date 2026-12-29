@@ -1,0 +1,46 @@
+From d69a343c0dc214f01e5a6bbcdb67d53d82ba7070 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:18:39 -0500
+Subject: [PATCH 275/275] NFC: nxp-nci: Do not hold info_lock while
+ unregistering
+
+nxp_nci_remove() held info_lock around nci_unregister_device(), which
+closes a device that is up through nxp_nci_close(), and that takes
+info_lock too: unloading the driver with the controller powered on hung
+for good.
+
+Unregister first, then take the lock to power the chip off.
+
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+---
+ drivers/nfc/nxp-nci/core.c | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/nfc/nxp-nci/core.c b/drivers/nfc/nxp-nci/core.c
+index 448e5a4e7338..102d5fafe6f4 100644
+--- a/drivers/nfc/nxp-nci/core.c
++++ b/drivers/nfc/nxp-nci/core.c
+@@ -186,15 +186,18 @@ void nxp_nci_remove(struct nci_dev *ndev)
+ 		nxp_nci_fw_work_complete(info, -ESHUTDOWN);
+ 	cancel_work_sync(&info->fw_info.work);
+ 
+-	mutex_lock(&info->info_lock);
++	/*
++	 * Not under info_lock: unregistering closes a device that is up, and
++	 * nxp_nci_close() takes that lock itself (it also powers the chip off).
++	 */
++	nci_unregister_device(ndev);
+ 
++	mutex_lock(&info->info_lock);
+ 	if (info->phy_ops->set_mode)
+ 		info->phy_ops->set_mode(info->phy_id, NXP_NCI_MODE_COLD);
++	mutex_unlock(&info->info_lock);
+ 
+-	nci_unregister_device(ndev);
+ 	nci_free_device(ndev);
+-
+-	mutex_unlock(&info->info_lock);
+ }
+ EXPORT_SYMBOL(nxp_nci_remove);
+ 
