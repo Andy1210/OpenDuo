@@ -75,6 +75,7 @@
 #include "autobond.h"
 #include "devgate.h"
 #include "digitizer_power.h"
+#include "inkfeel.h"
 #include "pen_rules.h"
 #include "penlink.h"
 
@@ -694,6 +695,32 @@ struct PenState {
 };
 PenState g_pen;
 unsigned long g_pen_reports = 0, g_pen_strokes = 0;
+
+// The writing feel, the digitizer's half (inkfeel.h): on while pen.conf's
+// writing_feel is. The library's two singletons, found and checked by
+// feel_init; without them it stays off.
+struct Feel {
+    uint8_t *pen_manager = nullptr;   // PenProcessingManager's instance
+    const uint8_t *pen_manager_guard = nullptr;
+    uint8_t *feedback = nullptr;   // FeedbackManager's
+    const uint8_t *feedback_guard = nullptr;
+    bool found = false;      // the library is the build the offsets are from
+    bool wanted = false;     // pen.conf
+    bool on = false;         // the window mask is in place, the tip is marked
+    bool ours = false;       // this daemon wrote the mask
+    bool given_up = false;   // it did not work: off until the setting is off once
+    unsigned long sent = 0, inking = 0;   // pen feedbacks with the tip down; saying so
+    inkfeel::TipState tip;
+    inkfeel::Marks marks;
+    inkfeel::Silence silence;
+    bool ready() const { return found && (*pen_manager_guard & 1) && (*feedback_guard & 1); }
+    uint32_t mask() const {
+        uint32_t m;
+        memcpy(&m, pen_manager + inkfeel::kMaskOffset, sizeof m);
+        return m;
+    }
+} g_feel;
+
 const uint64_t kPenTimeoutMs = 300;   // no report for this long while in range: out of range
 // The library's pen output timing (pen_rules.h), said every 30 s with the
 // other statistics while there is any.
@@ -802,6 +829,8 @@ void pen_report(const PenReport &r) {
              r.flags, r.region, r.x, r.y, r.pressure, r.tilt_x, r.tilt_y, r.unknown0, r.unknown17,
              r.unknown21);
     pen::Tool tool = pen::decode(r.flags);
+    g_feel.tip.report(inkfeel::tip_down(tool.in_range, tool.rubber, tool.tip, r.pressure),
+                      now_ms());
     if (!tool.in_range) {
         pen_out("the heat processor");
         return;
@@ -1020,6 +1049,13 @@ bool svc_send_message_to_touch_fw(void *, uint32_t length, const uint8_t *data,
             snprintf(g_fw_captured + o, sizeof g_fw_captured - o, " %02x", data[0]);
     }
     g_fw_messages++;
+    if (inkfeel::is_feedback(data, length)) {
+        g_feel.silence.sent();
+        if (g_feel.marks.active) {
+            g_feel.sent++;
+            g_feel.inking += inkfeel::says_inking(data, length);
+        }
+    }
     if (g_fw_feature) {
         int n = ioctl(g_hidraw, HIDIOCSFEATURE(length), const_cast<uint8_t *>(data));
         if (n != (int)length) {
@@ -1308,9 +1344,72 @@ void pose_file_poll() {
     g_want = p;
 }
 
+// The writing feel (inkfeel.h): the library's singletons, and every offset
+// checked against the library's own instructions before anything is used.
+void feel_init(void *h) {
+    auto lookup = [h](const char *symbol) { return dlsym(h, symbol); };
+    const char *bad = inkfeel::layout_check(lookup);
+    g_feel.pen_manager = static_cast<uint8_t *>(dlsym(h, inkfeel::kPenManager));
+    g_feel.pen_manager_guard = static_cast<const uint8_t *>(dlsym(h, inkfeel::kPenManagerGuard));
+    g_feel.feedback = static_cast<uint8_t *>(dlsym(h, inkfeel::kFeedback));
+    g_feel.feedback_guard = static_cast<const uint8_t *>(dlsym(h, inkfeel::kFeedbackGuard));
+    if (!bad && (!g_feel.pen_manager || !g_feel.pen_manager_guard || !g_feel.feedback ||
+                 !g_feel.feedback_guard))
+        bad = "a singleton's symbol is missing";
+    g_feel.found = !bad;
+    if (bad)
+        logf("writing feel unavailable: this heat library is not the build it was made for (%s)",
+             bad);
+}
+
+// The window mask as the setting wants it, looked at in every turn of the
+// loop (a memory read): again after the library has re-initialised itself.
+// Stitched mode only: the split mode sends the library's messages as output
+// reports, which do not reach the firmware as feedback.
+void feel_apply() {
+    if (!g_feel.wanted) g_feel.given_up = false;
+    if (!g_feel.ready()) return;
+    bool want = g_feel.wanted && !g_feel.given_up && g_mode == kModeStitched;
+    uint32_t current = g_feel.mask();
+    if (want && current != inkfeel::kMaskDuo2 && current != inkfeel::kMaskPro8) {
+        logf("writing feel off: the library's pen feedback window mask is %#x, not one known here",
+             current);
+        g_feel.given_up = true;
+        want = false;
+    }
+    if (uint32_t mask = inkfeel::mask_to_write(want, g_feel.ours, current)) {
+        memcpy(g_feel.pen_manager + inkfeel::kMaskOffset, &mask, sizeof mask);
+        g_feel.ours = want;
+    }
+    if (want != g_feel.on)
+        logf("writing feel %s: pen feedback window mask %#x", want ? "on" : "off", g_feel.mask());
+    if (!want) g_feel.ours = false;
+    g_feel.on = want;
+}
+
+// Around PostDispatchProcessing, which sends the pen feedback when the
+// library has refreshed it.
+void feel_before_send() {
+    if (g_feel.on && g_feel.tip.is_down(now_ms())) g_feel.marks.set(g_feel.feedback);
+}
+
+void feel_after_send() {
+    bool tip = g_feel.marks.active;
+    g_feel.marks.restore(g_feel.feedback);
+    if (g_feel.silence.too_long(g_feel.on, tip)) {
+        logf("writing feel given up: the library sends no pen feedback with the window mask %#x "
+             "(until the setting is switched off and on)",
+             g_feel.mask());
+        g_feel.given_up = true;
+        feel_apply();
+        g_feel.silence.sent();
+    }
+}
+
 // The pen settings file (Duo Settings > Pen, through duo-settings-helper):
-// "palm_rejection = both|panel|off". Read at the start and again when it
-// changes (replaced as a whole: a new inode or mtime); none, or no valid
+// "palm_rejection = both|panel|off", and whether a "writing_feel" is chosen
+// (inkfeel.h; which one is duo2-pend's business). Read at the start and again
+// when it changes (replaced as a whole: a new inode or mtime); none, or no valid
 // line: both panels. --no-palm-rejection wins over it.
 const char *g_pen_conf = "/etc/duo2/pen.conf";
 void pen_conf_poll(bool force = false) {
@@ -1322,6 +1421,7 @@ void pen_conf_poll(bool force = false) {
     if (!force && now - last < 1000) return;
     last = now;
     pen::PalmMode mode = pen::kPalmBoth;
+    bool feel = false;
     struct stat st;
     if (stat(g_pen_conf, &st) == 0) {
         if (seen && st.st_ino == ino && st.st_mtim.tv_sec == mtime.tv_sec &&
@@ -1337,6 +1437,7 @@ void pen_conf_poll(bool force = false) {
         }
         if (!pen::conf_palm(text, &mode))
             logf("%s: no palm_rejection line (both|panel|off): both", g_pen_conf);
+        feel = inkfeel::conf_on(text);
     } else {
         if (seen && ino == 0) return;   // still none
         ino = 0;
@@ -1349,6 +1450,7 @@ void pen_conf_poll(bool force = false) {
              : ino             ? g_pen_conf
                                : "default");
     g_palm_mode = mode;
+    g_feel.wanted = feel;   // feel_apply does the rest
 }
 
 // AutoBond (autobond.h): the host state the stock touch-pen HAL keeps on the
@@ -1788,6 +1890,12 @@ void control_read() {
                  : g_pen.panel   ? "over the right panel"
                                  : "over the left panel",
                  g_pen_reports, g_pen_strokes, pen::palm_name(g_palm_mode), g_palm_contacts);
+            logf("status: writing feel %s, pen feedback window mask %#x",
+                 !g_feel.found     ? "unavailable"
+                 : g_feel.on       ? "on"
+                 : g_feel.given_up ? "given up"
+                                   : "off",
+                 g_feel.ready() ? g_feel.mask() : 0);
             logf("status: digitizer %s; off for system sleep %lu times, on again %lu times (last: "
                  "off %.1f s, "
                  "ready %llu ms after the open); %lu messages dropped while off",
@@ -2074,6 +2182,7 @@ int main(int argc, char **argv) {
     EosHeatDevice &dev_a = g_dev_a, &dev_b = g_dev_b;
     g_proc = proc;
     lib_posture_init(h);
+    feel_init(h);
 
     g_fw_capture = true; // what the start sends the firmware, logged below
     // HeatService::init: InitPenTouchMw with the first panel, OnDeviceAttached
@@ -2306,6 +2415,11 @@ int main(int argc, char **argv) {
                     logf("last 30 s, the pen in range: %s", line);
                 }
                 g_pen_timing.reset_window();
+                if (g_feel.sent)
+                    logf("last 30 s, the writing feel: %lu pen feedbacks with the tip down, %lu "
+                         "of them inking",
+                         g_feel.sent, g_feel.inking);
+                g_feel.sent = g_feel.inking = 0;
                 // Heat frames are the health sign: a working digitizer sends
                 // one per panel every 2 minutes even untouched; one that came
                 // up half reset sends none, only heartbeats and 0x40 reports.
@@ -2347,6 +2461,7 @@ int main(int argc, char **argv) {
             pose_apply();
         }
         pen_conf_poll();
+        feel_apply();
         touch_log_poll();
         autobond_poll();
         autobond_apply();
@@ -2489,8 +2604,10 @@ int main(int argc, char **argv) {
             proc, kProcessIncomingReport)(proc, dev, (uint32_t)n, buf);
         // As the stock service: after every report but heartbeats.
         if (buf[0] != 0xfe) {
+            feel_before_send();
             slot<void (*)(Processor *, const EosHeatDevice *)>(proc, kPostDispatchProcessing)(proc,
                                                                                               dev);
+            feel_after_send();
             ++heat_frames;
             ++side_heat[dev == &dev_a ? 0 : 1];
             g_pen_timing.heat_frame(g_pen.panel < 0 ? -1 : g_pen.tip ? 1 : 0);

@@ -5,6 +5,8 @@
 # AutoBond (autobond.h: duo2-pend's state file, the digitizer's reports;
 # penlink.h: the pairing's messages between duo2-touchd and duo2-pend),
 # the contact log's gate (devgate.h: Developer mode and its own switch),
+# the writing feel's half in the heat library (inkfeel.h: the layout checks,
+# the pen feedback's fields set and put back, its setting),
 # the sleep hook and pen-fw (the pen's firmware tool: parsers, packets, the
 # CFU transaction against a fake pen, a test-signed catalog).
 #   touch/tests/run.sh
@@ -22,4 +24,6 @@ ${CXX:-c++} -std=gnu++17 -O2 -Wall -Wextra -Werror -o "$out/test_devgate" "$here
 "$out/test_devgate"
 ${CXX:-c++} -std=gnu++17 -O2 -Wall -Wextra -Werror -o "$out/test_penlink" "$here/test_penlink.cpp"
 "$out/test_penlink"
+${CXX:-c++} -std=gnu++17 -O2 -Wall -Wextra -Werror -o "$out/test_inkfeel" "$here/test_inkfeel.cpp"
+"$out/test_inkfeel"
 python3 -I -B -m unittest discover -s "$here" -p 'test_*.py'
