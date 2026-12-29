@@ -99,6 +99,10 @@ systemctl --global enable duo-telephony-session.path >/dev/null 2>&1 ||
     { install -d /etc/systemd/user/default.target.wants &&
       ln -sf /etc/systemd/user/duo-telephony-session.path /etc/systemd/user/default.target.wants/; }
 
+# The speakers and the earpiece start with an app's short latency too (from
+# WirePlumber's next start, at the latest the next boot).
+install -D -m 0644 51-duo2-speaker.conf /etc/wireplumber/wireplumber.conf.d/51-duo2-speaker.conf
+
 # The eSIM (duo2-esim over lpac, built from source by lpac/build.sh into
 # out/lpac; install.sh and the image bring it as lpac-bin/). The helper asks
 # the user in the shell before any change; any app may read the profiles.

@@ -168,7 +168,8 @@ depends = ["python3", "sudo", "modemmanager", "gir1.2-modemmanager-1.0", "gnome-
 restart = ["duo2-wwan.service"]
 check = ["/usr/local/sbin/duo2-wwan", "/usr/local/bin/lpac", "/etc/duo2/wwan.conf",
          "/usr/local/sbin/81voltd", "enabled:duo2-wwan.service", "enabled:ModemManager.service",
-         "enabled:81voltd.service"]
+         "enabled:81voltd.service",
+         "/etc/wireplumber/wireplumber.conf.d/51-duo2-speaker.conf"]
 
 [package.openduo-hotspot]
 component = "hotspot"

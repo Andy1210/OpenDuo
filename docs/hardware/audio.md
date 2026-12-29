@@ -41,6 +41,10 @@
   PipeWire sink stays silent until `systemctl --user restart wireplumber`
   re-runs the UCM.
 - `pw-play --raw` exits early here; use a WAV, `pw-cat` or `paplay`.
+- Short latency: the DSP starts a playback stream only with about five periods of
+  480 samples queued. With PipeWire's default headroom a quantum of 512 or less
+  queued four, and the PCM stood at `hw_ptr` 480 for ever. `51-duo2-speaker.conf`
+  (telephony/) gives the sink a headroom of 2048: 128 to 2048 samples all play.
 - The speaker bring-up scripts (`scripts/duo2-spk-silence`,
   `scripts/duo2-mic-levels`) play digital silence or only record, and do not
   read SoundWire debugfs dumps.
