@@ -554,9 +554,7 @@ unsigned long g_palm_contacts = 0;
 void palm_lift(int id);
 
 // The slots contacts left behind when they went over the hinge, still down.
-struct LeftSlot {
-    int panel, slot, contact;
-};
+struct LeftSlot { int panel, slot, contact; };
 std::vector<LeftSlot> g_left;
 void left_slots_lift() {
     for (const LeftSlot &l : g_left) {
