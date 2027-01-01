@@ -21,6 +21,10 @@
 //! side `back` (`to`: `app`, the focused window got KEY_BACK; `shell`, a
 //! shell surface on that panel is to close; `overview`, it closed).
 //!
+//! The power key and volume down together ([`crate::power::ShotKeys`]):
+//! `{"event":"screenshot_keys","output":"DSI-1","volume_stepped":false}`; the
+//! shell takes the picture.
+//!
 //! A volume key (`up`, `down`, `mute`; `pressed` and `released`) is never
 //! delivered to a client: `{"event":"volume_key","key":"up","state":"pressed",
 //! "output":"DSI-2"}` goes to the shell, which changes the volume and shows it
@@ -37,6 +41,15 @@
 //! "window":11,"app_id":"org.gnome.TextEditor","outputs":["DSI-2"],
 //! "why":"opened"}` (`activated`); the shell closes its app grid and quick
 //! menu on those panels, which would otherwise cover it.
+//!
+//! (`why` is also `moved`: dropped there, sent there; `switched`: by a swipe
+//! along the handle).
+//!
+//! A finger carrying a window or an overview card has come over another place
+//! to let go (crate::snap): `{"event":"drop_target","window":11,
+//! "kind":"half","output":"DSI-2","target":"DSI-2 left"}` (`panel`, `half`,
+//! `span`: `output` is null). Once per target entered, not for the panel the
+//! window is on anyway, and nothing on leaving. For a short vibration.
 //!
 //! `ring` is how an incoming call rings as the shell last said (`set_ring`:
 //! `loud`, `silent`, or null, [`crate::power::RingHold`]). The power key
@@ -136,6 +149,8 @@ pub struct WindowSummary {
     pub placement: Placement,
     /// Set aside (home): not shown, still running.
     pub minimized: bool,
+    /// A small window over the others (crate::smallwin).
+    pub small: bool,
 }
 
 /// What subscribers may act on.
@@ -307,6 +322,7 @@ mod tests {
                 title: Some("foot".into()),
                 placement: Placement::Output("DSI-1".into()),
                 minimized: false,
+                small: false,
             }],
             splits: Vec::new(),
             fullscreen: Vec::new(),
@@ -346,6 +362,10 @@ mod tests {
             used_as: crate::mirror::DisplayUse::Mirror,
             asking: true,
             mirrors: vec!["DSI-1".into()],
+            scale: 1.0,
+            mode: "1920x1080@60".into(),
+            modes: Vec::new(),
+            margin: (0, 0),
         });
         assert_eq!(changes(&base(), &new), vec!["displays"]);
         let json = serde_json::to_value(&new).unwrap();

@@ -5,6 +5,10 @@
     sudo tools/touch.py right swipe 0.5 0.99 0.5 0.6 [ms]
     sudo tools/touch.py right swipehold 0.5 0.995 0.5 0.75 [ms] [hold-ms]
                                    (a swipe that stops and stays down: the overview)
+    sudo tools/touch.py left path 0.5,0.995 0.5,0.7,250 0.5,0.7,150 0.9,0.65,60
+                                   (down at the first point, then to each next one
+                                    in its ms (100), lift: a swipe up, a short stop,
+                                    a sideways flick)
     sudo tools/touch.py left hold 0.5 0.5 [ms]
     sudo tools/touch.py left liftdrag 0.25 0.5 0.5 0.1 [ms] [hold-ms] [end-hold-ms]
                                    (hold still first, then drag: picking up an overview card)
@@ -141,6 +145,18 @@ def plan(rec, action, args):
             rec.move(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, 12)
         # Still down, not moving: no events at all for a while.
         rec.t += hold / 1000.0
+        rec.up(150)
+    elif action == "path":
+        points = [[float(v) for v in a.split(",")] for a in args]
+        x0, y0 = points[0][:2]
+        rec.down(x0, y0, 8)
+        for point in points[1:]:
+            x1, y1 = point[:2]
+            steps = max(1, int((point[2] if len(point) > 2 else 100) / 8))
+            for i in range(1, steps + 1):
+                k = i / steps
+                rec.move(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, 8)
+            x0, y0 = x1, y1
         rec.up(150)
     elif action == "liftdrag":
         x0, y0, x1, y1 = f[:4]

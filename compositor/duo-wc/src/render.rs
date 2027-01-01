@@ -11,6 +11,10 @@
 //! grid, and the shell's dock; the other overlay surfaces (the quick menu, banners) stay above
 //! everything.
 //!
+//! What a finger carries, where it would go and the span pad are in front of
+//! all of these ([`ORDER`]); the lock screen and an ambient screen show nothing
+//! else at all.
+//!
 //! While the task overview is open on an output ([`crate::taskview`]), its
 //! cards and background come right after the overlay layer and the windows
 //! are not drawn there (their pictures are in the cards); the top layer (the
@@ -37,6 +41,7 @@ use smithay::utils::{Logical, Physical, Point, Scale};
 use smithay::wayland::seat::WaylandFocus as _;
 use smithay::wayland::shell::wlr_layer::Layer;
 
+use crate::handle::CARRY_RADIUS;
 use crate::state::{
     window_data, DuoWc, Placement, AMBIENT_NAMESPACES, FULLSCREEN_HIDES_OVERLAYS, FULLSCREEN_KEEPS_TOP,
     OSK_NAMESPACES,
@@ -49,6 +54,8 @@ smithay::backend::renderer::element::render_elements! {
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
     /// A window's surface scaled into its overview card.
     Thumb=CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
+    /// The same inside a picture's rounded corners (crate::roundclip).
+    Rounded=crate::roundclip::RoundedSurface,
     /// A window's surface cut to its half of a split panel.
     Clipped=CropRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
     /// A plain rectangle (the overview's background, frames).
@@ -62,6 +69,45 @@ smithay::backend::renderer::element::render_elements! {
     /// A panel's picture on a display that mirrors it (crate::mirrorlive).
     Mirror=smithay::backend::renderer::element::texture::TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>,
 }
+
+/// What an unlocked panel's picture is made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// The arrow of a swipe from a side edge.
+    BackArrow,
+    /// What a finger carries: a window, or a card of the overview, with where
+    /// it would go and the span pad.
+    Carried,
+    /// Where a carried window would go, and the span pad.
+    Target,
+    /// A window let go over an open app grid, on its way to its place.
+    Landing,
+    /// The shell's surfaces of one layer.
+    Shell(Layer),
+    Handle,
+    Overview,
+    /// X11's menus and tooltips.
+    X11Popups,
+    Windows,
+}
+
+/// Front to back. What is carried and where it may go are in front of every
+/// surface of the shell: the app grid or the quick menu open on a panel does
+/// not hide them there.
+const ORDER: [Part; 12] = [
+    Part::BackArrow,
+    Part::Carried,
+    Part::Target,
+    Part::Landing,
+    Part::Shell(Layer::Overlay),
+    Part::Handle,
+    Part::Overview,
+    Part::X11Popups,
+    Part::Shell(Layer::Top),
+    Part::Windows,
+    Part::Shell(Layer::Bottom),
+    Part::Shell(Layer::Background),
+];
 
 /// What an output shows of an ambient screen ([`crate::ambient`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,7 +200,7 @@ pub fn elements(
     let hide_osk = overview.is_some() || carry.as_ref().map(|(_, p)| p.hide_osk).unwrap_or(false);
     let layers = layer_map_for_output(output);
     let push_layers = |elements: &mut Vec<Element>, renderer: &mut GlesRenderer, wanted: Layer| {
-        for layer in layers.layers_on(wanted).rev() {
+        for layer in crate::state::layers_front(&layers, wanted) {
             if AMBIENT_NAMESPACES.contains(&layer.namespace()) {
                 // The shell keeps its peek / glance surfaces mapped, ready:
                 // shown only during an ambient screen (above).
@@ -187,38 +233,123 @@ pub fn elements(
         Some((gfx, plan)) => (Some(gfx), Some(plan)),
         None => (None, None),
     };
-    // In front of everything: the back arrow, then a carried window (with
-    // its shadow).
-    if let (Some(gfx), Some(plan)) = (fx_gfx.as_deref_mut(), carry_plan) {
-        if let Some(arrow) = &plan.back {
-            elements.extend(crate::fx::back_arrow_elements(renderer, gfx, arrow, plan.panel_w, scale_f));
-        }
-        if let Some((window, rect)) = &plan.ghost {
-            elements.extend(crate::fx::window_in(renderer, window, *rect, scale_f, 0.96));
-            elements.push(gfx.rounded(
-                renderer,
-                &format!("drag/{name}/shadow"),
-                crate::fx::RoundedBox::shadow(*rect, 10.0, 18.0, 0.55),
-                scale_f,
-            ));
-        }
-    }
-
-    push_layers(&mut elements, renderer, Layer::Overlay);
     let showing_overview = overview.is_some();
-    if let Some((gfx, plan)) = overview {
-        elements.extend(crate::taskview::elements(renderer, gfx, plan, output));
-    }
-    // X11's menus and tooltips (override-redirect, crate::xwayland), where
-    // the app put them: in front of the windows and the status bar.
-    if !showing_overview {
-        for popup in x11_popups.iter().rev() {
-            if !popup.rect.overlaps(output_geometry) {
-                continue;
+    let (mut card, mut overview_rest) = match overview {
+        Some((gfx, plan)) => crate::taskview::elements(renderer, gfx, plan, output),
+        None => (Vec::new(), Vec::new()),
+    };
+    let tiles = split.as_ref().map(|(_, plan)| (*plan).clone());
+    let mut split = split;
+
+    for part in ORDER {
+        match part {
+            Part::BackArrow => {
+                // The back arrow.
+                if let (Some(gfx), Some(plan)) = (fx_gfx.as_deref_mut(), carry_plan) {
+                    if let Some(hint) = &plan.up {
+                        elements.extend(crate::fx::up_hint_elements(renderer, gfx, hint, &name, scale_f));
+                    }
+                    if let Some(arrow) = &plan.back {
+                        elements.extend(crate::fx::back_arrow_elements(
+                            renderer,
+                            gfx,
+                            arrow,
+                            plan.panel_w,
+                            scale_f,
+                        ));
+                    }
+                }
             }
-            let location: Point<i32, Physical> =
-                (popup.rect.loc - output_geometry.loc).to_physical_precise_round(scale);
-            elements.extend(
+            Part::Carried => {
+                if let (Some(gfx), Some(plan)) = (fx_gfx.as_deref_mut(), carry_plan) {
+                    if let Some((pad, hot, strength)) = plan.small_pad {
+                        // In front of the picture: it hangs from the finger that
+                        // looks for the pad.
+                        let panel = (output_geometry.size.w as f64, output_geometry.size.h as f64);
+                        let key = format!("drag/{name}");
+                        elements.extend(crate::fx::small_pad_elements(
+                            renderer,
+                            gfx,
+                            &key,
+                            pad,
+                            (hot, strength),
+                            panel,
+                            scale_f,
+                        ));
+                    }
+                    for (window, picture) in &plan.ghosts {
+                        elements.extend(crate::fx::window_in(renderer, gfx, window, picture, scale_f));
+                    }
+                    if let Some((rect, radius)) = plan.shadow {
+                        let shadow = crate::fx::carry_shadow(rect, radius, radius / CARRY_RADIUS);
+                        elements.push(gfx.rounded(renderer, &format!("drag/{name}/shadow"), shadow, scale_f));
+                    }
+                }
+
+                elements.append(&mut card);
+            }
+            Part::Target => {
+                // Where what is carried would go, behind its picture.
+                if let (Some(gfx), Some(Some(preview))) =
+                    (fx_gfx.as_deref_mut(), carry_plan.map(|p| p.preview))
+                {
+                    elements.push(crate::fx::target_field(
+                        renderer,
+                        gfx,
+                        &format!("drag/{name}/preview"),
+                        preview,
+                        scale_f,
+                    ));
+                }
+                // The span pad while a window is carried: let go there, both panels.
+                if let (Some(gfx), Some(Some((pad, hot, strength)))) =
+                    (fx_gfx.as_deref_mut(), carry_plan.map(|p| p.pad))
+                {
+                    let panel = (output_geometry.size.w as f64, output_geometry.size.h as f64);
+                    elements.extend(crate::fx::span_pad_elements(
+                        renderer,
+                        gfx,
+                        &format!("drag/{name}"),
+                        pad,
+                        (hot, strength),
+                        panel,
+                        scale_f,
+                    ));
+                }
+            }
+            Part::Landing => {
+                // Let go over an open app grid, on its way to its place.
+                if let (Some(gfx), Some(plan), false) = (fx_gfx.as_deref_mut(), carry_plan, showing_overview)
+                {
+                    for window in space.elements().rev() {
+                        let id = window_data(window).id;
+                        if let Some(m) = plan.moved.get(&id).filter(|m| m.over && !plan.hidden.contains(&id))
+                        {
+                            elements.extend(flying(renderer, gfx, window, id, &m.picture, &name, scale_f));
+                        }
+                    }
+                }
+            }
+            Part::Shell(layer) => push_layers(&mut elements, renderer, layer),
+            Part::Handle => {
+                // The handle at the bottom (crate::handle), over the apps, the on-screen
+                // keyboard and the overview, under the dock and the quick menu.
+                if let (Some(gfx), Some(Some(rect))) = (fx_gfx.as_deref_mut(), carry_plan.map(|p| p.handle)) {
+                    elements.push(crate::fx::handle_element(renderer, gfx, &name, rect, scale_f));
+                }
+            }
+            Part::Overview => elements.append(&mut overview_rest),
+            Part::X11Popups => {
+                // X11's menus and tooltips (override-redirect, crate::xwayland), where
+                // the app put them: in front of the windows and the status bar.
+                if !showing_overview {
+                    for popup in x11_popups.iter().rev() {
+                        if !popup.rect.overlaps(output_geometry) {
+                            continue;
+                        }
+                        let location: Point<i32, Physical> =
+                            (popup.rect.loc - output_geometry.loc).to_physical_precise_round(scale);
+                        elements.extend(
                 smithay::backend::renderer::element::surface::render_elements_from_surface_tree::<
                     GlesRenderer,
                     WaylandSurfaceRenderElement<GlesRenderer>,
@@ -233,136 +364,177 @@ pub fn elements(
                 .into_iter()
                 .map(Element::from),
             );
-        }
-    }
-    push_layers(&mut elements, renderer, Layer::Top);
-
-    // Where a carried window would go: over the windows, under the bar.
-    if let (Some(gfx), Some(Some(preview))) = (fx_gfx.as_deref_mut(), carry_plan.map(|p| p.preview)) {
-        let accent = crate::fx::ACCENT;
-        elements.push(gfx.rounded(
-            renderer,
-            &format!("drag/{name}/preview"),
-            crate::fx::RoundedBox {
-                rect: preview.inset(6.0),
-                radius: 18.0,
-                fill: crate::fx::premul(accent, 0.22),
-                edge: crate::fx::premul(accent, 0.85),
-                border: 2.5,
-                soft: 0.0,
-                invert: false,
-            },
-            scale_f,
-        ));
-    }
-
-    // The span pad while a window is carried: let go there, both panels.
-    if let (Some(gfx), Some(Some((pad, hot)))) = (fx_gfx, carry_plan.map(|p| p.pad)) {
-        let panel = (output_geometry.size.w as f64, output_geometry.size.h as f64);
-        elements.extend(crate::fx::span_pad_elements(
-            renderer,
-            gfx,
-            &format!("drag/{name}"),
-            pad,
-            hot,
-            panel,
-            scale_f,
-        ));
-    }
-
-    let tiles = split.as_ref().map(|(_, plan)| (*plan).clone());
-    if let (Some((gfx, plan)), false) = (split, showing_overview) {
-        elements.extend(crate::tiling::elements(renderer, gfx, plan, output));
-    }
-
-    for window in space.elements().rev() {
-        if showing_overview {
-            break;
-        }
-        let id = window_data(window).id;
-        // An external display shows its own windows only, a panel none of
-        // a display's (a window may hang over its display's edge, which in
-        // the global space is a panel: crate::desk).
-        let display_window = match &*window_data(window).placement.borrow() {
-            crate::state::Placement::Output(on) if crate::extout::is_external(on) => Some(*on == name),
-            _ => None,
-        };
-        if crate::extout::is_external(&name) {
-            if display_window != Some(true) {
-                continue;
-            }
-        } else if display_window.is_some() {
-            continue;
-        }
-        if let Some(plan) = carry_plan {
-            if plan.hidden.contains(&id) {
-                continue;
-            }
-            if let Some((rect, alpha)) = plan.moved.get(&id) {
-                // Flying (dropped, opening, going home): drawn where the
-                // spring is, from its own buffer.
-                elements.extend(crate::fx::window_in(renderer, window, *rect, scale_f, *alpha));
-                continue;
-            }
-        } else if *window_data(window).minimized.borrow() {
-            continue;
-        }
-        let Some(bbox) = space.element_bbox(window) else {
-            continue;
-        };
-        if !bbox.overlaps(output_geometry) || !shown_on(space, window, output) {
-            continue;
-        }
-        let Some(location) = space.element_location(window) else {
-            continue;
-        };
-        if let Some(fit) = window_data(window).fit.borrow().filter(|f| f.factor < 1.0) {
-            // Bigger than its panel: drawn scaled down into it, popups and
-            // all (crate::dialog), around its window geometry's corner.
-            elements.extend(scaled_window(
-                renderer,
-                window,
-                location - output_geometry.loc,
-                fit.factor,
-                scale,
-                output_geometry.size,
-            ));
-            continue;
-        }
-        let render_location: Point<i32, Logical> = location - window.geometry().loc - output_geometry.loc;
-        let mut tile = tiles.as_ref().and_then(|plan| plan.tile_of(window_data(window).id));
-        if *window_data(window).android_full.borrow() {
-            // An Android window in full screen: its caption bar reaches
-            // above its panel, cut there (crate::waydroid).
-            if let crate::state::Placement::Output(name) = &*window_data(window).placement.borrow() {
-                if *name != output.name() {
-                    continue;
+                    }
                 }
-                tile = Some(smithay::utils::Rectangle::from_size(output_geometry.size));
+            }
+            Part::Windows => {
+                if let (Some((gfx, plan)), false) = (split.take(), showing_overview) {
+                    elements.extend(crate::tiling::elements(renderer, gfx, plan, output));
+                }
+
+                if let (Some(gfx), Some(plan), false) = (fx_gfx.as_deref_mut(), carry_plan, showing_overview)
+                {
+                    for tab in &plan.tabs {
+                        elements.extend(crate::smallwin::tab_elements(renderer, gfx, *tab, &name, scale_f));
+                    }
+                }
+
+                for window in space.elements().rev() {
+                    if showing_overview {
+                        break;
+                    }
+                    let id = window_data(window).id;
+                    // An external display shows its own windows only, a panel none of
+                    // a display's (a window may hang over its display's edge, which in
+                    // the global space is a panel: crate::desk).
+                    let display_window = match &*window_data(window).placement.borrow() {
+                        crate::state::Placement::Output(on) if crate::extout::is_external(on) => {
+                            Some(*on == name)
+                        }
+                        _ => None,
+                    };
+                    if crate::extout::is_external(&name) {
+                        if display_window != Some(true) {
+                            continue;
+                        }
+                    } else if display_window.is_some() {
+                        continue;
+                    }
+                    if let Some(plan) = carry_plan {
+                        let moved = plan.moved.get(&id);
+                        if crate::smallwin::floats(window)
+                            && (plan.small.contains_key(&id) || moved.is_some())
+                        {
+                            // A small window: its frame goes along wherever
+                            // it is (crate::smallwin).
+                            let picture = moved.map(|m| (m.picture.rect, m.picture.alpha));
+                            let (rect, alpha) = match picture.or(plan.small.get(&id).map(|r| (*r, 1.0))) {
+                                Some(p) => p,
+                                None => continue,
+                            };
+                            let size = output_geometry.size.to_f64();
+                            let whole = crate::small::around(rect);
+                            if whole.overlaps(crate::overview::Rect::new(
+                                -24.0,
+                                -24.0,
+                                size.w + 48.0,
+                                size.h + 48.0,
+                            )) {
+                                if let Some(gfx) = fx_gfx.as_deref_mut() {
+                                    elements.extend(crate::smallwin::elements(
+                                        renderer, gfx, window, rect, alpha, &name, scale_f,
+                                    ));
+                                }
+                            }
+                            continue;
+                        }
+                        if plan.hidden.contains(&id) {
+                            continue;
+                        }
+                        if let Some(moved) = plan.moved.get(&id) {
+                            if moved.over {
+                                // Drawn already (Part::Landing).
+                                continue;
+                            }
+                            // Flying (dropped, opening, going home): drawn where the
+                            // spring is, from its own buffer.
+                            if let Some(gfx) = fx_gfx.as_deref_mut() {
+                                elements.extend(flying(
+                                    renderer,
+                                    gfx,
+                                    window,
+                                    id,
+                                    &moved.picture,
+                                    &name,
+                                    scale_f,
+                                ));
+                            }
+                            continue;
+                        }
+                    } else if *window_data(window).minimized.borrow() {
+                        continue;
+                    }
+                    let Some(bbox) = space.element_bbox(window) else {
+                        continue;
+                    };
+                    if !bbox.overlaps(output_geometry) || !shown_on(space, window, output) {
+                        continue;
+                    }
+                    let Some(location) = space.element_location(window) else {
+                        continue;
+                    };
+                    if let Some(fit) = window_data(window).fit.borrow().filter(|f| f.factor < 1.0) {
+                        // Bigger than its panel: drawn scaled down into it, popups and
+                        // all (crate::dialog), around its window geometry's corner.
+                        elements.extend(scaled_window(
+                            renderer,
+                            window,
+                            location - output_geometry.loc,
+                            fit.factor,
+                            scale,
+                            output_geometry.size,
+                        ));
+                        continue;
+                    }
+                    let render_location: Point<i32, Logical> =
+                        location - window.geometry().loc - output_geometry.loc;
+                    let mut tile = tiles.as_ref().and_then(|plan| plan.tile_of(window_data(window).id));
+                    if *window_data(window).android_full.borrow() {
+                        // An Android window in full screen: its caption bar reaches
+                        // above its panel, cut there (crate::waydroid).
+                        if let crate::state::Placement::Output(name) =
+                            &*window_data(window).placement.borrow()
+                        {
+                            if *name != output.name() {
+                                continue;
+                            }
+                            tile = Some(smithay::utils::Rectangle::from_size(output_geometry.size));
+                        }
+                    }
+                    match tile {
+                        Some(tile) => elements.extend(clipped_window(
+                            renderer,
+                            window,
+                            render_location.to_physical_precise_round(scale),
+                            scale,
+                            tile.to_physical_precise_round(scale),
+                        )),
+                        None => {
+                            elements.extend(AsRenderElements::<GlesRenderer>::render_elements::<Element>(
+                                window,
+                                renderer,
+                                render_location.to_physical_precise_round(scale),
+                                scale,
+                                1.0,
+                            ))
+                        }
+                    }
+                }
             }
         }
-        match tile {
-            Some(tile) => elements.extend(clipped_window(
-                renderer,
-                window,
-                render_location.to_physical_precise_round(scale),
-                scale,
-                tile.to_physical_precise_round(scale),
-            )),
-            None => elements.extend(AsRenderElements::<GlesRenderer>::render_elements::<Element>(
-                window,
-                renderer,
-                render_location.to_physical_precise_round(scale),
-                scale,
-                1.0,
-            )),
-        }
     }
-
-    push_layers(&mut elements, renderer, Layer::Bottom);
-    push_layers(&mut elements, renderer, Layer::Background);
 
     elements
+}
+
+/// A window on its way to its place, with what is left of its shadow from the
+/// hand.
+fn flying(
+    renderer: &mut GlesRenderer,
+    gfx: &mut crate::fx::Gfx,
+    window: &Window,
+    id: u64,
+    picture: &crate::fx::Picture,
+    output: &str,
+    scale: f64,
+) -> Vec<Element> {
+    let mut out = crate::fx::window_in(renderer, gfx, window, picture, scale);
+    if picture.radius >= 0.5 {
+        let share = picture.alpha as f64 * picture.radius / CARRY_RADIUS;
+        let shadow = crate::fx::carry_shadow(picture.rect, picture.radius, share);
+        out.push(gfx.rounded(renderer, &format!("flight/{output}/{id}"), shadow, scale));
+    }
+    out
 }
 
 /// A window cut to `tile` (physical, in the output's frame): its popups whole
@@ -451,6 +623,7 @@ fn scaled_window(
 /// fell back to); a spanning one wherever it is.
 pub(crate) fn shown_on(space: &Space<Window>, window: &Window, output: &Output) -> bool {
     match &*window_data(window).placement.borrow() {
+        _ if crate::smallwin::floats(window) => true,
         Placement::Output(name) => *name == output.name() || !space.outputs().any(|o| o.name() == *name),
         Placement::Span => true,
     }
@@ -465,7 +638,7 @@ pub fn fullscreen_in_front(space: &Space<Window>, output: &Output) -> bool {
     space
         .elements()
         .rev()
-        .filter(|w| !*window_data(w).minimized.borrow())
+        .filter(|w| !*window_data(w).minimized.borrow() && !crate::smallwin::floats(w))
         .find(|w| {
             shown_on(space, w, output)
                 && space.element_bbox(w).map(|bbox| bbox.overlaps(output_geometry)).unwrap_or(false)
@@ -606,4 +779,40 @@ pub fn take_feedback(
         );
     }
     feedback
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn depth(part: Part) -> usize {
+        ORDER.iter().position(|p| *p == part).unwrap()
+    }
+
+    #[test]
+    fn what_is_carried_is_in_front_of_every_surface_of_the_shell() {
+        for layer in [Layer::Overlay, Layer::Top, Layer::Bottom, Layer::Background] {
+            for part in [Part::Carried, Part::Target, Part::Landing] {
+                assert!(depth(part) < depth(Part::Shell(layer)), "{part:?} {layer:?}");
+            }
+        }
+        // The picture over where it would go.
+        assert!(depth(Part::Carried) < depth(Part::Target));
+        assert!(depth(Part::Target) < depth(Part::Windows));
+    }
+
+    #[test]
+    fn the_shell_stays_around_the_windows_as_it_was() {
+        assert!(depth(Part::Shell(Layer::Overlay)) < depth(Part::Handle));
+        assert!(depth(Part::Handle) < depth(Part::Overview));
+        assert!(depth(Part::Overview) < depth(Part::Shell(Layer::Top)));
+        assert!(depth(Part::X11Popups) < depth(Part::Shell(Layer::Top)));
+        assert!(depth(Part::Shell(Layer::Top)) < depth(Part::Windows));
+        assert!(depth(Part::Windows) < depth(Part::Shell(Layer::Bottom)));
+        assert_eq!(depth(Part::Shell(Layer::Background)), ORDER.len() - 1);
+        // Everything once.
+        for (i, part) in ORDER.iter().enumerate() {
+            assert_eq!(depth(*part), i);
+        }
+    }
 }

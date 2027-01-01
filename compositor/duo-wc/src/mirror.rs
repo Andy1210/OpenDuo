@@ -24,6 +24,9 @@
 
 use serde::Serialize;
 
+use crate::extout::ModeWish;
+use crate::layout::Side;
+
 /// What a connected display is used as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -135,30 +138,100 @@ impl MirrorSource {
 /// changed live by `set_external` and kept in duo-wc's state file
 /// `$XDG_STATE_HOME/duo-wc/external`, as laptop mode's are: an older duo-wc
 /// put back never meets a key it does not know in duo-wc.conf).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     /// What a display plugged in is used as.
     pub on_connect: OnConnect,
     /// What a mirror shows.
     pub mirror: MirrorSource,
+    /// The scale chosen live (Some(None): automatic); None: duo-wc.conf's
+    /// `external_scale`.
+    pub scale: Option<Option<f64>>,
+    /// The mode chosen live; None: duo-wc.conf's `external_mode`.
+    pub mode: Option<ModeWish>,
+    /// `external_margin`: how much of the picture's width and height stays
+    /// free along each edge, percent (0 to [`MAX_MARGIN`]): for a TV that
+    /// cuts the edges off.
+    pub margin: u8,
+    /// `external_side`: where the display stands, seen from the phone.
+    pub side: Side,
+    /// `external_input`: a desk without a mouse gets the phone as its
+    /// keyboard and touchpad (laptop mode).
+    pub input: bool,
+}
+
+/// The widest margin, percent.
+pub const MAX_MARGIN: u8 = 10;
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            on_connect: OnConnect::default(),
+            mirror: MirrorSource::default(),
+            scale: None,
+            mode: None,
+            margin: 0,
+            side: Side::default(),
+            input: true,
+        }
+    }
 }
 
 impl Settings {
     /// The config keys this takes.
-    pub const KEYS: &'static [&'static str] = &["external_on_connect", "external_mirror"];
+    pub const KEYS: &'static [&'static str] =
+        &["external_on_connect", "external_mirror", "external_margin", "external_side", "external_input"];
 
     /// One `key = value` line of duo-wc.conf.
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
+        match key.strip_prefix("external_").filter(|_| Self::KEYS.contains(&key)) {
+            Some(short) => self.change(short, value).map_err(|err| format!("external_{err}")),
+            None => Err(format!("not a display key: {key}")),
+        }
+    }
+
+    /// One setting as `set_external` and the state file name it.
+    pub fn change(&mut self, key: &str, value: &str) -> Result<(), String> {
+        let v = value.trim();
         match key {
-            "external_on_connect" => {
-                self.on_connect = OnConnect::parse(value)
-                    .ok_or_else(|| format!("external_on_connect is ask, desk or mirror, not {value}"))?;
+            "on_connect" => {
+                self.on_connect = OnConnect::parse(v)
+                    .ok_or_else(|| format!("on_connect is ask, desk or mirror, not {value}"))?;
             }
-            "external_mirror" => {
-                self.mirror = MirrorSource::parse(value)
-                    .ok_or_else(|| format!("external_mirror is active, both, DSI-1 or DSI-2, not {value}"))?;
+            "mirror" => {
+                self.mirror = MirrorSource::parse(v)
+                    .ok_or_else(|| format!("mirror is active, both, DSI-1 or DSI-2, not {value}"))?;
             }
-            other => return Err(format!("not a display key: {other}")),
+            "scale" => {
+                let mut config = crate::extout::Config::default();
+                config.set("external_scale", v)?;
+                self.scale = Some(config.scale);
+            }
+            "mode" => {
+                self.mode = Some(
+                    ModeWish::parse(v)
+                        .ok_or_else(|| format!("mode is auto, preferred or WxH[@Hz], not {value}"))?,
+                );
+            }
+            "margin" => {
+                self.margin = v
+                    .parse()
+                    .ok()
+                    .filter(|m| *m <= MAX_MARGIN)
+                    .ok_or_else(|| format!("margin is 0 to {MAX_MARGIN} percent, not {value}"))?;
+            }
+            "side" => {
+                self.side = Side::parse(v)
+                    .ok_or_else(|| format!("side is right, left, above or below, not {value}"))?;
+            }
+            "input" => {
+                self.input = match v {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("input is on or off, not {value}")),
+                };
+            }
+            other => return Err(format!("not a display setting: {other}")),
         }
         Ok(())
     }
@@ -167,18 +240,8 @@ impl Settings {
     pub fn with_state(mut self, text: &str) -> Self {
         for line in text.lines() {
             let mut words = line.split_whitespace();
-            match (words.next(), words.next()) {
-                (Some("on_connect"), Some(v)) => {
-                    if let Some(o) = OnConnect::parse(v) {
-                        self.on_connect = o;
-                    }
-                }
-                (Some("mirror"), Some(v)) => {
-                    if let Some(m) = MirrorSource::parse(v) {
-                        self.mirror = m;
-                    }
-                }
-                _ => {}
+            if let (Some(key), Some(value)) = (words.next(), words.next()) {
+                let _ = self.change(key, value);
             }
         }
         self
@@ -186,7 +249,28 @@ impl Settings {
 
     /// The state file's text.
     pub fn state_text(&self) -> String {
-        format!("on_connect {}\nmirror {}\n", self.on_connect.name(), self.mirror.name())
+        let mut text = format!(
+            "on_connect {}\nmirror {}\nmargin {}\nside {}\ninput {}\n",
+            self.on_connect.name(),
+            self.mirror.name(),
+            self.margin,
+            self.side.name(),
+            if self.input { "on" } else { "off" },
+        );
+        if let Some(scale) = self.scale {
+            text += &format!("scale {}\n", scale.map_or("auto".into(), |s| s.to_string()));
+        }
+        if let Some(mode) = &self.mode {
+            text += &format!("mode {mode}\n");
+        }
+        text
+    }
+
+    /// The free edge of a display `size` large: (left and right, top and
+    /// bottom).
+    pub fn margins(&self, size: (f64, f64)) -> (f64, f64) {
+        let share = self.margin as f64 / 100.0;
+        (size.0 * share, size.1 * share)
     }
 }
 
@@ -253,6 +337,15 @@ pub struct DisplaySummary {
     pub asking: bool,
     /// The panels it shows now, while it mirrors.
     pub mirrors: Vec<String>,
+    /// Its scale now.
+    pub scale: f64,
+    /// Its mode now (`1920x1080@60`).
+    pub mode: String,
+    /// The modes it can be given, the largest first.
+    pub modes: Vec<String>,
+    /// What the shell leaves free at its sides and at its top and bottom,
+    /// logical px ([`Settings::margin`]).
+    pub margin: (i32, i32),
 }
 
 /// The displays and their settings, as the state tells them (`displays`,
@@ -263,6 +356,16 @@ pub struct Summary {
     pub on_connect: OnConnect,
     /// `external_mirror` now.
     pub mirror: String,
+    /// The scale wanted (null: automatic).
+    pub scale: Option<f64>,
+    /// The mode wanted (`auto`, `1920x1080@60`).
+    pub mode: String,
+    /// `external_margin` now, percent.
+    pub margin: u8,
+    /// `external_side` now.
+    pub side: Side,
+    /// `external_input` now.
+    pub input: bool,
     /// The displays connected.
     pub connected: Vec<DisplaySummary>,
 }
@@ -288,7 +391,28 @@ mod tests {
         let mut s = Settings::default();
         s.set("external_on_connect", "desk").unwrap();
         s.set("external_mirror", "both").unwrap();
-        assert_eq!(s, Settings { on_connect: OnConnect::Desk, mirror: MirrorSource::Both });
+        s.set("external_margin", "5").unwrap();
+        s.set("external_side", "above").unwrap();
+        s.change("scale", "1.5").unwrap();
+        s.change("mode", "1920x1080@60").unwrap();
+        s.change("input", "off").unwrap();
+        assert_eq!(
+            s,
+            Settings {
+                on_connect: OnConnect::Desk,
+                mirror: MirrorSource::Both,
+                scale: Some(Some(1.5)),
+                mode: Some(ModeWish::Size { w: 1920, h: 1080, refresh: Some(60) }),
+                margin: 5,
+                side: Side::Above,
+                input: false,
+            }
+        );
+        assert_eq!(s.margins((1280.0, 720.0)), (64.0, 36.0));
+        assert!(s.change("margin", "40").is_err() && s.change("side", "up").is_err());
+        assert!(s.change("scale", "9").is_err() && s.change("mode", "big").is_err());
+        // The scale and the mode have keys of their own in duo-wc.conf.
+        assert!(s.set("external_scale", "2").is_err());
         assert!(s.set("external_on_connect", "maybe").is_err());
         assert!(s.set("external_mirror", "DP-1").is_err());
         let back = Settings::default().with_state(&s.state_text());
@@ -296,7 +420,11 @@ mod tests {
         let fixed = Settings::default().with_state("on_connect mirror\nmirror DSI-2\nnonsense here\n");
         assert_eq!(
             fixed,
-            Settings { on_connect: OnConnect::Mirror, mirror: MirrorSource::Panel("DSI-2".into()) }
+            Settings {
+                on_connect: OnConnect::Mirror,
+                mirror: MirrorSource::Panel("DSI-2".into()),
+                ..Settings::default()
+            }
         );
         // A bad line keeps what was there.
         assert_eq!(Settings::default().with_state("on_connect sometimes\n"), Settings::default());
@@ -375,18 +503,28 @@ mod tests {
         let s = Summary {
             on_connect: OnConnect::Ask,
             mirror: "active".into(),
+            scale: None,
+            mode: "auto".into(),
+            margin: 0,
+            side: Side::Right,
+            input: true,
             connected: vec![DisplaySummary {
                 output: "DP-1".into(),
                 name: Some("TV".into()),
                 used_as: DisplayUse::Mirror,
                 asking: true,
                 mirrors: vec!["DSI-1".into()],
+                scale: 1.5,
+                mode: "1920x1080@60".into(),
+                modes: vec!["1920x1080@60".into()],
+                margin: (0, 0),
             }],
         };
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["on_connect"], "ask");
         assert_eq!(v["connected"][0]["use"], "mirror");
         assert_eq!(v["connected"][0]["asking"], true);
+        assert_eq!((v["side"].as_str(), v["scale"].is_null()), (Some("right"), true));
         assert_eq!(v["connected"][0]["mirrors"][0], "DSI-1");
     }
 }

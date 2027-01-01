@@ -474,6 +474,11 @@ impl PowerKey {
         self.pressed_at = Some(time_ms);
     }
 
+    /// The press was part of something else: its release does nothing.
+    pub fn forget(&mut self) {
+        self.pressed_at = None;
+    }
+
     /// The key came up at `time_ms`. The clock is libinput's millisecond clock,
     /// which wraps; the difference is taken modulo 2^32.
     pub fn release(&mut self, time_ms: u32) -> PowerPress {
@@ -481,6 +486,50 @@ impl PowerKey {
             None => PowerPress::Stray,
             Some(down) if time_ms.wrapping_sub(down) < LONG_PRESS_MS => PowerPress::Short,
             Some(_) => PowerPress::Long,
+        }
+    }
+}
+
+/// The screenshot keys, as on other phones: the power key and volume down
+/// together, either one first, the second within [`CHORD_MS`] of the first.
+/// The one that came first has done nothing yet (the power key acts when it
+/// is let go) or is taken back by the shell (a step of the volume).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ShotKeys {
+    power: Option<u32>,
+    volume: Option<u32>,
+}
+
+/// How long after the first of the screenshot keys the second still counts.
+pub const CHORD_MS: u32 = 500;
+
+impl ShotKeys {
+    /// The power key went down; whether that makes the pair.
+    pub fn power(&mut self, time_ms: u32) -> bool {
+        self.power = Some(time_ms);
+        self.pair(self.volume, time_ms)
+    }
+
+    /// Volume down went down; whether that makes the pair.
+    pub fn volume(&mut self, time_ms: u32) -> bool {
+        self.volume = Some(time_ms);
+        self.pair(self.power, time_ms)
+    }
+
+    fn pair(&mut self, first: Option<u32>, now: u32) -> bool {
+        let together = first.is_some_and(|at| now.wrapping_sub(at) <= CHORD_MS);
+        if together {
+            *self = ShotKeys::default(); // one picture, until both are pressed anew
+        }
+        together
+    }
+
+    /// One of them came up.
+    pub fn released(&mut self, power: bool) {
+        if power {
+            self.power = None;
+        } else {
+            self.volume = None;
         }
     }
 }
@@ -626,6 +675,34 @@ mod tests {
         assert_eq!(key.release(100), PowerPress::Short);
         // A release is matched to one press only.
         assert_eq!(key.release(200), PowerPress::Stray);
+    }
+
+    #[test]
+    fn the_screenshot_keys() {
+        for volume_first in [true, false] {
+            let press = |keys: &mut ShotKeys, volume: bool, at: u32| match volume {
+                true => keys.volume(at),
+                false => keys.power(at),
+            };
+            let mut keys = ShotKeys::default();
+            assert!(!press(&mut keys, volume_first, 1000));
+            assert!(press(&mut keys, !volume_first, 1000 + CHORD_MS));
+            // Held on, a second press of one of them makes no second picture.
+            assert!(!press(&mut keys, volume_first, 1700));
+            // Too late: the first was meant for itself.
+            let mut keys = ShotKeys::default();
+            assert!(!press(&mut keys, volume_first, 1000));
+            assert!(!press(&mut keys, !volume_first, 1001 + CHORD_MS));
+            // Let go before the other one came: no pair.
+            let mut keys = ShotKeys::default();
+            assert!(!press(&mut keys, volume_first, 1000));
+            keys.released(!volume_first);
+            assert!(!press(&mut keys, !volume_first, 1100));
+        }
+        let mut key = PowerKey::default();
+        key.press(1000);
+        key.forget();
+        assert_eq!(key.release(1100), PowerPress::Stray);
     }
 
     #[test]

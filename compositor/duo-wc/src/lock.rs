@@ -380,6 +380,7 @@ impl DuoWc {
         self.overview_close("locked");
         self.cancel_all_touches();
         self.held_touches.clear();
+        self.gestures_drop("locked");
         self.lock.locked = true;
         self.lock.restored = true;
         self.lock.surfaces.clear();
@@ -437,6 +438,7 @@ impl SessionLockHandler for DuoWc {
         self.overview_close("locked");
         self.cancel_all_touches();
         self.held_touches.clear();
+        self.gestures_drop("locked");
         self.lock.locked = true;
         self.lock.surfaces.clear();
         self.events_dirty = true;

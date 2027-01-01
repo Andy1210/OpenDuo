@@ -18,6 +18,9 @@
 //! - it travels [`swipe_min`] inwards, mostly straight: a **swipe**. The
 //!   compositor announces it (`edge_swipe` on the control socket's event
 //!   stream) and the touch point is never delivered;
+//! - it went down on the handle ([`crate::handle`]) and goes along the edge
+//!   ([`HANDLE_MIN`]): to the window used before or after
+//!   ([`Verdict::Along`]), never delivered either;
 //! - it goes sideways, outwards, or lifts before that: **not a swipe**. The
 //!   held down is delivered where it happened (and the finger's current place
 //!   after it), so a tap or a drag that started at the edge still works, only
@@ -29,8 +32,9 @@
 //!
 //! Which edges are armed is the caller's ([`Arms`]: the side edges follow
 //! the `back_swipe` setting, both / outer / off). Once a bottom touch is a
-//! swipe, the compositor keeps following it ([`Swipe`]) until it is clear
-//! which of three it is:
+//! swipe, the compositor keeps following it ([`Swipe`]), the panel's window
+//! under the finger ([`crate::swipeup`]), until it is clear which of these
+//! it is (the whole table: [`crate::handle::release`]):
 //!
 //! - the finger **stops and holds** ([`HOLD_MS`] without moving more than
 //!   [`HOLD_SLOP`]) while still down: the task overview opens (the
@@ -48,8 +52,16 @@
 /// ~3 mm on the ~400 ppi panels).
 pub const EDGE_ZONE: f64 = 20.0;
 
-/// How far inwards a swipe must travel, in logical px.
+/// How far inwards a swipe from the top must travel, in logical px.
 pub const SWIPE_MIN: f64 = 48.0;
+
+/// ... and one from the bottom. Sooner than its shortest meaning
+/// ([`crate::handle::SMALL`]), so the window is under the finger early.
+pub const BOTTOM_SWIPE_MIN: f64 = 28.0;
+
+/// ... and one that went down on the handle, up or along it: that finger
+/// means it.
+pub const HANDLE_MIN: f64 = 16.0;
 
 /// How far sideways (across the swipe) a held touch may wander before it is
 /// not a swipe, in logical px.
@@ -110,10 +122,10 @@ impl Arms {
 /// (logical px): the side edges decide sooner, so the back arrow shows up
 /// under the finger.
 pub fn swipe_min(edge: Edge) -> f64 {
-    if edge.is_side() {
-        SIDE_SWIPE_MIN
-    } else {
-        SWIPE_MIN
+    match edge {
+        Edge::Left | Edge::Right => SIDE_SWIPE_MIN,
+        Edge::Bottom => BOTTOM_SWIPE_MIN,
+        Edge::Top => SWIPE_MIN,
     }
 }
 
@@ -200,9 +212,13 @@ pub const HOLD_SLOP: f64 = 10.0;
 /// lifted is `short` (the dock); more is `long` (the app grid).
 pub const LONG_SWIPE_SHARE: f64 = 0.22;
 
-/// What a finished edge swipe was.
+/// What an edge swipe is or, finished, was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwipeKind {
+    /// Not finished: a slow swipe up, the dock comes with it.
+    Peek,
+    /// It came to nothing: that dock goes again.
+    Cancel,
     /// Lifted after a short travel: the dock.
     Short,
     /// Lifted after a long one: the app grid.
@@ -221,6 +237,8 @@ impl SwipeKind {
     /// The name on the event stream.
     pub fn name(self) -> &'static str {
         match self {
+            SwipeKind::Peek => "peek",
+            SwipeKind::Cancel => "cancel",
             SwipeKind::Short => "short",
             SwipeKind::Long => "long",
             SwipeKind::Hold => "hold",
@@ -267,6 +285,11 @@ impl Swipe {
         travel_from(self.edge, self.start, self.at).0
     }
 
+    /// How far it has come across.
+    pub fn sideways(&self) -> f64 {
+        travel_from(self.edge, self.start, self.at).1
+    }
+
     /// A side swipe lifted now: a back if it came far enough and is not
     /// on its way back to the edge (`furthest` is the most it travelled).
     pub fn is_back(&self, furthest: f64) -> bool {
@@ -291,6 +314,8 @@ pub enum Verdict {
     Holding,
     /// A swipe from the edge.
     Swipe,
+    /// A swipe along the handle.
+    Along,
     /// Not a swipe: deliver it after all.
     Release,
 }
@@ -302,22 +327,33 @@ pub struct Held {
     pub edge: Edge,
     /// Where it went down.
     pub start: (f64, f64),
+    /// It went down on the handle ([`crate::handle::on_bar`]).
+    pub handle: bool,
 }
 
 impl Held {
     /// A touch down at `start` on `edge`.
     pub fn new(edge: Edge, start: (f64, f64)) -> Self {
-        Held { edge, start }
+        Held { edge, start, handle: false }
+    }
+
+    /// The same, on the handle.
+    pub fn on_handle(self) -> Self {
+        Held { handle: true, ..self }
     }
 
     /// The finger moved to `(x, y)`.
     pub fn moved(&self, x: f64, y: f64) -> Verdict {
         let (inwards, sideways) = travel_from(self.edge, self.start, (x, y));
         let sideways_max = if self.edge.is_side() { SIDE_SIDEWAYS_MAX } else { SIDEWAYS_MAX };
+        if self.handle && sideways >= HANDLE_MIN && sideways >= inwards.abs() * 1.5 {
+            return Verdict::Along;
+        }
         if sideways > sideways_max || inwards < -BACKWARDS_MAX {
             return Verdict::Release;
         }
-        if inwards >= swipe_min(self.edge) && inwards >= sideways * 1.5 {
+        let min = if self.handle { HANDLE_MIN } else { swipe_min(self.edge) };
+        if inwards >= min && inwards >= sideways * 1.5 {
             return Verdict::Swipe;
         }
         Verdict::Holding
@@ -415,8 +451,25 @@ mod tests {
     fn straight_up_is_a_swipe() {
         let held = Held::new(Edge::Bottom, (800.0, 750.0));
         assert_eq!(held.moved(801.0, 740.0), Verdict::Holding);
-        assert_eq!(held.moved(805.0, 750.0 - SWIPE_MIN), Verdict::Swipe);
+        assert_eq!(held.moved(800.0, 750.0 - BOTTOM_SWIPE_MIN + 1.0), Verdict::Holding);
+        assert_eq!(held.moved(805.0, 750.0 - BOTTOM_SWIPE_MIN), Verdict::Swipe);
         assert_eq!(held.moved(790.0, 600.0), Verdict::Swipe);
+    }
+
+    #[test]
+    fn the_handle_is_swiped_up_sooner_and_along() {
+        let held = Held::new(Edge::Bottom, (833.0, 750.0)).on_handle();
+        assert_eq!(held.moved(840.0, 745.0), Verdict::Holding);
+        assert_eq!(held.moved(835.0, 750.0 - HANDLE_MIN), Verdict::Swipe);
+        assert_eq!(held.moved(833.0 + HANDLE_MIN, 748.0), Verdict::Along);
+        assert_eq!(held.moved(833.0 - HANDLE_MIN, 755.0), Verdict::Along);
+        // Neither one nor the other yet.
+        assert_eq!(held.moved(833.0 + 20.0, 750.0 - 15.0), Verdict::Holding);
+        // Down and out: not a swipe; and beside the handle nothing goes along.
+        assert_eq!(held.moved(833.0, 750.0 + BACKWARDS_MAX + 1.0), Verdict::Release);
+        let beside = Held::new(Edge::Bottom, (600.0, 750.0));
+        assert_eq!(beside.moved(600.0 + HANDLE_MIN, 748.0), Verdict::Holding);
+        assert_eq!(beside.moved(600.0 + SIDEWAYS_MAX + 1.0, 748.0), Verdict::Release);
     }
 
     #[test]

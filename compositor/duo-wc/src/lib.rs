@@ -19,6 +19,7 @@ pub mod extout;
 pub mod front;
 pub mod gesture;
 pub mod grants;
+pub mod handle;
 pub mod icons;
 pub mod idle;
 pub mod kbdlayout;
@@ -33,6 +34,7 @@ pub mod pacing;
 pub mod pose;
 pub mod power;
 pub mod rotation;
+pub mod small;
 pub mod snap;
 pub mod split;
 pub mod spring;
@@ -50,15 +52,19 @@ mod ipc;
 mod keymapsync;
 mod laptopmode;
 mod lock;
+mod look;
 mod mirrorlive;
 mod penbutton;
 mod pointer;
 mod render;
 mod rotanim;
+mod roundclip;
 mod screencopy;
 mod screenshot;
 mod session;
+mod smallwin;
 mod state;
+mod swipeup;
 mod tablet;
 mod taskview;
 mod teardown;
@@ -136,6 +142,7 @@ pub fn run(options: cli::Options) -> Result<()> {
         touch_wake = config.touch_wake,
         power_key_suspend = config.power_key_suspend,
         edge_swipe = config.edge_swipe,
+        gesture_handle = config.gesture_handle,
         atomic_wake = config.atomic_wake,
         atomic_off = config.atomic_off,
         session_lock = config.session_lock,
@@ -178,6 +185,8 @@ pub fn run(options: cli::Options) -> Result<()> {
     seat.add_keyboard(keymapsync::seat_xkb_config(), REPEAT_DELAY_MS, REPEAT_RATE_HZ)
         .context("failed to add a keyboard")?;
     seat.add_touch();
+
+    look::start(&event_loop.handle());
 
     let lock = lock::Lock::new(config.session_lock, stored_lock);
     let mut state = DuoWc {
@@ -227,6 +236,7 @@ pub fn run(options: cli::Options) -> Result<()> {
         atomic_wake: config.atomic_wake,
         atomic_off: config.atomic_off,
         power_key: Default::default(),
+        shot_keys: Default::default(),
         suppressed_keys: Default::default(),
         touch_slots: Default::default(),
         touch_frame_delivered: false,
@@ -293,6 +303,7 @@ pub fn run(options: cli::Options) -> Result<()> {
         swipes: Default::default(),
         swipe_gen: 0,
         taskview: Default::default(),
+        small: Default::default(),
         splits: Vec::new(),
         divider: None,
         split_gfx: Default::default(),
@@ -309,7 +320,7 @@ pub fn run(options: cli::Options) -> Result<()> {
         subscribers: Vec::new(),
         last_snapshot: None,
         events_dirty: true,
-        carry: windrag::Carry::new(config.snap, config.stitch, config.animations),
+        carry: windrag::Carry::new(config.snap, config.stitch, config.animations, config.gesture_handle),
         android: waydroid::Android::new(config.android.clone()),
         textspy: Default::default(),
         osk_away: textspy::OskAway::new(config.osk_leave),

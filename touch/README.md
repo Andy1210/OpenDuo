@@ -23,6 +23,9 @@ modified for duo2-os; how it works and the history: docs/hardware/touch.md.
   write `/run/duo2-touchd.fallback`, and restarted it runs split. (Heuristics
   on heat frames without contacts were dropped on 2026-11-07: a hand near the
   glass tripped them half an hour into a working stitched run.)
+  A finger that slides over the hinge stays one contact of the library's; the
+  daemon moves it to the other touchscreen once it is 1 mm onto its glass
+  (`pen::crosses`): a new touch there, then the lift on the one it left.
 - The pen (`pen_rules.h`, host-tested): the library's pen reports
   (`SendPenReports`, the stock service's `InputEvdev::PenReports` layout)
   become one tablet device per panel, "Surface Duo 2 Pen Left/Right"

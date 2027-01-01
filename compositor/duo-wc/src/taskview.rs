@@ -17,17 +17,16 @@ use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement};
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
-use smithay::backend::renderer::element::utils::{CropRenderElement, RescaleRenderElement};
 use smithay::backend::renderer::element::{AsRenderElements, Id, Kind};
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::backend::renderer::utils::CommitCounter;
 use smithay::desktop::{layer_map_for_output, Window};
 use smithay::output::Output;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 use smithay::wayland::shell::wlr_layer::{Anchor, ExclusiveZone};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::icons::Icon;
+use crate::look::{ground, raised, veil};
 use crate::overview::{self, Card, Dir, Drag, Hit, Rect, Release};
 use crate::render::Element;
 use crate::state::{window_data, DuoWc, Placement, OSK_NAMESPACES};
@@ -53,15 +52,19 @@ pub struct Closing {
     pub answered: bool,
 }
 
-/// The overview's background: the compositor's own slate, so it reads as
-/// "not an app".
-const BACKGROUND: [f32; 4] = crate::backend::BACKGROUND;
-/// Behind a window's picture until it has drawn.
-const PLACEHOLDER: [f32; 4] = [0.09, 0.098, 0.12, 1.0];
-/// The frame around each panel's front window (the one accent colour).
-const ACCENT: [f32; 4] = crate::fx::ACCENT;
-/// The half a carried card would go to (the accent, see-through;
-/// premultiplied).
+/// A card thrown up and away to close its window: it flies on off its panel
+/// and the window is asked to close when it is out of sight ([`THROW_MS`]; a
+/// window gone sooner would take the picture with it, in mid-flight). It
+/// comes back only if the window stays.
+#[derive(Debug, Clone, Copy)]
+struct Thrown {
+    /// Where (its top edge, global) and how see-through the finger left it.
+    from: (f64, f32),
+    /// The window has been asked to close.
+    asked: bool,
+}
+
+/// The width of the frame around a card picked up (in the accent).
 const FRAME: f64 = 3.0;
 /// The cards' corner radius (the buttons are placed by it).
 const CARD_RADIUS: f64 = overview::CARD_RADIUS;
@@ -94,11 +97,36 @@ pub struct CardTouch {
     /// The carried card's picture (global), on springs: under the finger,
     /// or across the hinge ahead of it when the other panel is the target.
     pub ghost: Option<crate::spring::RectSpring>,
+    /// Whether that is across the hinge ahead of the finger (None: not under
+    /// this finger yet), as [`crate::windrag::WindowDrag::led`].
+    led: Option<bool>,
+    /// The target it was over last.
+    target: Option<crate::snap::Target>,
 }
 
 impl CardTouch {
     fn delta(&self) -> (f64, f64) {
         (self.at.0 - self.start.0, self.at.1 - self.start.1)
+    }
+}
+
+/// The spring of a card under a finger swiping it up (`at`, drawn there): it
+/// takes the finger's speed along. `slot`: its place in the grid, where a
+/// card not swiped yet is going.
+fn swiped(
+    place: Option<&crate::spring::RectSpring>,
+    at: Rect,
+    slot: (f64, f64, f64, f64),
+    now: Instant,
+) -> crate::spring::RectSpring {
+    let at = (at.x, at.y, at.w, at.h);
+    match place {
+        Some(p) if p.target() != slot => {
+            let mut p = *p;
+            p.follow(at, now);
+            p
+        }
+        _ => crate::spring::RectSpring::new(at, at, now, crate::spring::Params::SNAPPY),
     }
 }
 
@@ -116,9 +144,16 @@ pub struct CardLanding {
     gen: u64,
 }
 
+/// How far below its place a window not in use starts as the overview opens.
+const RISE: f64 = 260.0;
+
 /// How long a landed card's flight is drawn (it must be at rest by then;
 /// at least the stitch window, while it may be picked up again).
 const LANDING_MS: u64 = 650;
+
+/// From letting go of a card thrown away to asking its window to close: the
+/// flight, as far as it can be seen.
+const THROW_MS: u64 = 240;
 
 /// The overview's state.
 #[derive(Default)]
@@ -133,12 +168,27 @@ pub struct TaskView {
     landing_gen: u64,
     /// Windows asked to close, by id.
     pub closing: HashMap<u64, Closing>,
+    /// Cards thrown away, by window id.
+    thrown: HashMap<u64, Thrown>,
     /// The hold timers' generation counter.
     lift_gen: u64,
     /// When it opened, for the cards' flight to their places.
     opened_at: Option<Instant>,
+    /// Where a finger held windows as it opened (global): their cards fly
+    /// from there, not from the windows' places.
+    pub opened_from: HashMap<u64, Rect>,
+    /// Where the cards are (global), on springs, by window id.
+    places: HashMap<u64, crate::spring::RectSpring>,
     /// What it draws with.
     pub gfx: Gfx,
+}
+
+impl TaskView {
+    /// A window is gone: nothing waits for it.
+    pub fn window_gone(&mut self, id: u64) {
+        self.closing.remove(&id);
+        self.thrown.remove(&id);
+    }
 }
 
 /// Ids for the solid rectangles (so damage tracking sees the same element
@@ -157,7 +207,7 @@ impl Gfx {
         Element::Solid(SolidColorRenderElement::new(
             id,
             rect,
-            CommitCounter::default(),
+            crate::look::commit(),
             color,
             Kind::Unspecified,
         ))
@@ -192,8 +242,9 @@ pub struct PlannedCard {
     offset: (f64, f64),
     alpha: f32,
     move_dir: Option<Dir>,
-    front: bool,
     dragged: bool,
+    /// Its corners are cut from the picture itself (it is over others).
+    clipped: bool,
     lifted: bool,
     /// In its place (the opening flight is over): its buttons and frame show.
     settled: bool,
@@ -213,6 +264,8 @@ pub struct Plan {
     /// The span pad while a card is carried (panel frame), and whether it
     /// is the target.
     pad: Option<(Rect, bool)>,
+    /// The same for the small window's pad.
+    small_pad: Option<(Rect, bool)>,
 }
 
 fn phys(r: Rect, scale: f64) -> Rectangle<i32, Physical> {
@@ -223,11 +276,25 @@ fn phys(r: Rect, scale: f64) -> Rectangle<i32, Physical> {
     Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into())
 }
 
-/// The elements of a panel's overview, front to back.
-pub fn elements(renderer: &mut GlesRenderer, gfx: &mut Gfx, plan: &Plan, output: &Output) -> Vec<Element> {
+/// The elements of a panel's overview, front to back: what is carried (the
+/// card in the hand, where it would go, the span pad), then the rest. The
+/// shell's surfaces go between the two (crate::render).
+pub fn elements(
+    renderer: &mut GlesRenderer,
+    gfx: &mut Gfx,
+    plan: &Plan,
+    output: &Output,
+) -> (Vec<Element>, Vec<Element>) {
     let scale = output.current_scale().fractional_scale();
     let name = output.name();
     let mut out = Vec::new();
+
+    if let Some((pad, hot)) = plan.small_pad {
+        // In front of the card: it hangs from the finger that looks for it.
+        let key = format!("{name}/ov");
+        let at = (hot, 1.0);
+        out.extend(crate::fx::small_pad_elements(renderer, &mut gfx.fx, &key, pad, at, plan.panel, scale));
+    }
 
     // The dragged card in front of everything.
     let mut order: Vec<&PlannedCard> = plan.cards.iter().collect();
@@ -242,16 +309,23 @@ pub fn elements(renderer: &mut GlesRenderer, gfx: &mut Gfx, plan: &Plan, output:
         let id = window_data(&planned.window).id;
         let (dx, dy) = planned.offset;
         let thumb = planned.card.thumb.offset(dx, dy);
-        if planned.stuck && planned.settled {
+        if planned.stuck && planned.settled && !planned.dragged {
             if let Some(e) =
                 gfx.icon(renderer, Icon::Force, planned.card.force_button().offset(dx, dy), scale)
             {
                 out.push(e);
             }
         }
-        if planned.alpha >= 0.99 && planned.settled && !planned.closing {
+        // Not on a card in the hand or on its way: they come once it lies.
+        if planned.alpha >= 0.99 && planned.settled && !planned.closing && !planned.dragged {
             if let Some(e) = gfx.icon(renderer, Icon::Close, planned.card.close.offset(dx, dy), scale) {
                 out.push(e);
+            }
+            if let Some(button) = planned.card.small {
+                let icon = if crate::smallwin::floats(&planned.window) { Icon::Full } else { Icon::Small };
+                if let Some(e) = gfx.icon(renderer, icon, button.offset(dx, dy), scale) {
+                    out.push(e);
+                }
             }
             if let (Some(button), Some(dir)) = (planned.card.move_to, planned.move_dir) {
                 if let Some(e) = gfx.icon(renderer, Icon::Arrow(dir), button.offset(dx, dy), scale) {
@@ -260,9 +334,8 @@ pub fn elements(renderer: &mut GlesRenderer, gfx: &mut Gfx, plan: &Plan, output:
             }
         }
 
-        // The frame of the panel's front window (and of a card picked up):
-        // a rounded accent ring around the picture.
-        if planned.settled && ((planned.front && !planned.dragged) || planned.lifted) {
+        // The frame of a card picked up: a rounded accent ring.
+        if planned.settled && planned.lifted {
             let f = FRAME;
             let ring = Rect::new(
                 thumb.x - f - 1.0,
@@ -277,7 +350,7 @@ pub fn elements(renderer: &mut GlesRenderer, gfx: &mut Gfx, plan: &Plan, output:
                     rect: ring,
                     radius: CARD_RADIUS + f + 1.0,
                     fill: [0.0; 4],
-                    edge: ACCENT,
+                    edge: crate::look::accent(),
                     border: f,
                     soft: 0.0,
                     invert: false,
@@ -285,17 +358,32 @@ pub fn elements(renderer: &mut GlesRenderer, gfx: &mut Gfx, plan: &Plan, output:
                 scale,
             ));
         }
+        // A thin line around it: an app's ground may be the overview's.
+        out.push(gfx.fx.rounded(
+            renderer,
+            &format!("{name}/line/{id}"),
+            crate::fx::RoundedBox {
+                rect: thumb,
+                radius: CARD_RADIUS,
+                fill: [0.0; 4],
+                edge: veil(0.16),
+                border: 1.0,
+                soft: 0.0,
+                invert: false,
+            },
+            scale,
+        ));
         // Rounded corners: the overview's background over the picture's
-        // corners (cheaper than a clipping shader; not for a carried card,
-        // which may be over other cards).
-        if !planned.dragged {
+        // corners (cheaper than a clipping shader; not for a carried card or
+        // one on its way, which may be over other cards).
+        if !planned.clipped {
             out.push(gfx.fx.rounded(
                 renderer,
                 &format!("{name}/corners/{id}"),
                 crate::fx::RoundedBox {
                     rect: thumb,
                     radius: CARD_RADIUS,
-                    fill: BACKGROUND,
+                    fill: ground(),
                     edge: [0.0; 4],
                     border: 0.0,
                     soft: 0.0,
@@ -318,59 +406,65 @@ pub fn elements(renderer: &mut GlesRenderer, gfx: &mut Gfx, plan: &Plan, output:
                 Scale::from(scale),
                 planned.alpha,
             );
+        let radius = if planned.clipped { CARD_RADIUS } else { 0.0 };
+        let size = Scale::from(planned.card.scale);
         for surface in surfaces {
-            let scaled = RescaleRenderElement::from_element(surface, origin, planned.card.scale);
-            if let Some(cropped) = CropRenderElement::from_element(scaled, scale, thumb_px) {
-                out.push(Element::Thumb(cropped));
-            }
+            out.extend(gfx.fx.surface_in(
+                renderer,
+                surface,
+                (origin, size),
+                thumb_px,
+                thumb_px,
+                radius,
+                scale,
+            ));
         }
-        if planned.alpha >= 0.99 {
-            out.push(gfx.solid(format!("{name}/thumb/{id}"), thumb_px, PLACEHOLDER));
+        if planned.clipped {
+            if planned.alpha >= 0.99 {
+                let card = crate::fx::RoundedBox {
+                    rect: thumb,
+                    radius: CARD_RADIUS,
+                    fill: raised(0.05),
+                    edge: [0.0; 4],
+                    border: 0.0,
+                    soft: 0.0,
+                    invert: false,
+                };
+                out.push(gfx.fx.rounded(renderer, &format!("{name}/carried/{id}"), card, scale));
+            }
+            if planned.lifted {
+                let shadow = crate::fx::carry_shadow(thumb, CARD_RADIUS, 1.0);
+                out.push(gfx.fx.rounded(renderer, &format!("{name}/shadow/{id}"), shadow, scale));
+            }
+        } else if planned.alpha >= 0.99 {
+            out.push(gfx.solid(format!("{name}/thumb/{id}"), thumb_px, raised(0.05)));
         }
     }
 
+    // What is carried ends here.
+    let mut rest = out.split_off(dragged_elements.unwrap_or(out.len()));
+    if let Some(p) = plan.preview {
+        // Behind the carried card.
+        out.push(crate::fx::target_field(renderer, &mut gfx.fx, &format!("{name}/preview"), p, scale));
+    }
     if let Some((pad, hot)) = plan.pad {
-        // Behind the carried card and the preview, over the other cards.
-        let at = dragged_elements.unwrap_or(out.len());
-        let pad_elements = crate::fx::span_pad_elements(
+        // Behind both.
+        out.extend(crate::fx::span_pad_elements(
             renderer,
             &mut gfx.fx,
             &format!("{name}/ov"),
             pad,
-            hot,
+            (hot, 1.0),
             plan.panel,
             scale,
-        );
-        for (i, e) in pad_elements.into_iter().enumerate() {
-            out.insert(at + i, e);
-        }
-    }
-    if let Some(p) = plan.preview {
-        // Behind the carried card (it is first), over the others.
-        let at = dragged_elements.unwrap_or(out.len());
-        let accent = crate::fx::ACCENT;
-        let e = gfx.fx.rounded(
-            renderer,
-            &format!("{name}/preview"),
-            crate::fx::RoundedBox {
-                rect: p.inset(4.0),
-                radius: 16.0,
-                fill: crate::fx::premul(accent, 0.20),
-                edge: crate::fx::premul(accent, 0.85),
-                border: 2.5,
-                soft: 0.0,
-                invert: false,
-            },
-            scale,
-        );
-        out.insert(at, e);
+        ));
     }
 
     // Everything below the status bar.
     let (w, h) = plan.panel;
     let background = Rect::new(0.0, plan.top, w, h - plan.top);
-    out.push(gfx.solid(format!("{name}/background"), phys(background, scale), BACKGROUND));
-    out
+    rest.push(gfx.solid(format!("{name}/background"), phys(background, scale), ground()));
+    (out, rest)
 }
 
 impl DuoWc {
@@ -395,6 +489,7 @@ impl DuoWc {
                 .opened_at
                 .map(|at| at.elapsed() < Duration::from_millis(overview::OPEN_MS + 20))
                 .unwrap_or(false)
+                || self.taskview.places.values().any(|p| !p.done(now))
                 || self
                     .taskview
                     .touches
@@ -444,15 +539,36 @@ impl DuoWc {
         Some(overview::direction(rect(a), rect(b)))
     }
 
+    /// The window in use across both panels, when it is in front on both.
+    fn overview_span(&self) -> Option<Window> {
+        let panels = self.overview_panels();
+        let front = self.topmost_on(panels.first()?)?;
+        let span = panels.len() >= 2
+            && *window_data(&front).placement.borrow() == Placement::Span
+            && panels.iter().all(|p| self.topmost_on(p).as_ref() == Some(&front));
+        span.then_some(front)
+    }
+
+    /// A panel's windows in use, as they stand there: the one in front, or a
+    /// split's two. None on a home screen.
+    fn overview_in_use(&self, output: &Output) -> Vec<Window> {
+        let Some(front) = self.topmost_on(output) else {
+            return Vec::new();
+        };
+        let id = window_data(&front).id;
+        match self.splits.iter().find(|s| s.output == output.name() && s.has(id)) {
+            Some(s) => [s.first, s.second].into_iter().filter_map(|i| self.window_by_id(i)).collect(),
+            None => vec![front],
+        }
+    }
+
     /// The windows a panel's overview shows, front first: its own, and on
-    /// the first lit panel also every spanning window and every window whose
-    /// panel is dark or not in use.
+    /// the first lit panel also every window whose panel is dark or not in
+    /// use. One across both panels is with the first panel it is in front
+    /// on, else with the first.
     fn overview_windows(&self, output: &Output) -> Vec<Window> {
         let panels = self.overview_panels();
         let first = panels.first() == Some(output);
-        // With two panels the spanning windows have their own row across
-        // both (overview_span_windows).
-        let span_row = panels.len() >= 2;
         self.space
             .elements()
             .rev()
@@ -461,22 +577,12 @@ impl DuoWc {
                 Placement::Output(name) => {
                     *name == output.name() || (first && !panels.iter().any(|p| p.name() == *name))
                 }
-                Placement::Span => first && !span_row,
+                Placement::Span => panels
+                    .iter()
+                    .find(|p| self.topmost_on(p).as_ref() == Some(*w))
+                    .map(|p| p == output)
+                    .unwrap_or(first),
             })
-            .cloned()
-            .collect()
-    }
-
-    /// The windows that span both panels, front first, when the overview
-    /// is on two panels (their cards go in a row across both).
-    fn overview_span_windows(&self) -> Vec<Window> {
-        if self.overview_panels().len() < 2 {
-            return Vec::new();
-        }
-        self.space
-            .elements()
-            .rev()
-            .filter(|w| !self.is_accessory(w) && *window_data(w).placement.borrow() == Placement::Span)
             .cloned()
             .collect()
     }
@@ -488,65 +594,169 @@ impl DuoWc {
         (window_data(w).id, gw, gh)
     }
 
-    /// The cards of a panel's overview, and the windows they show.
-    fn overview_cards(&self, output: &Output) -> (Rect, Vec<(Window, Card)>) {
-        let Some(geometry) = self.space.output_geometry(output) else {
-            return (Rect::new(0.0, 0.0, 0.0, 0.0), Vec::new());
+    /// Where a window stands (global), of its own size.
+    fn overview_window_rect(&self, w: &Window, panel: Rect) -> Rect {
+        let (_, width, height) = self.card_size(w, (panel.w, panel.h));
+        let at =
+            self.space.element_location(w).map(|l| (l.x as f64, l.y as f64)).unwrap_or((panel.x, panel.y));
+        Rect::new(at.0, at.1, width, height)
+    }
+
+    /// The cards of a panel's overview (its frame), and the windows they
+    /// show; one across both panels is a card of each.
+    fn overview_cards(&self, output: &Output) -> Vec<(Window, Card)> {
+        let panels = self.overview_panels();
+        let Some(index) = panels.iter().position(|p| p == output) else {
+            return Vec::new();
         };
-        let mut area = overview::area(geometry.size.w as f64, geometry.size.h as f64, self.top_inset(output));
-        let panel_size = (geometry.size.w as f64, geometry.size.h as f64);
-        let origin = (geometry.loc.x as f64, geometry.loc.y as f64);
-        // The canvas: spanning windows in a row across both panels, over the
-        // hinge; this panel's own windows below.
-        let spanning = self.overview_span_windows();
-        let mut span_cards: Vec<(Window, Card)> = Vec::new();
-        if !spanning.is_empty() {
-            let panels = self.overview_panels();
-            let areas: Vec<Rect> = panels
-                .iter()
-                .filter_map(|p| {
-                    let g = self.space.output_geometry(p)?;
-                    let a = overview::area(g.size.w as f64, g.size.h as f64, self.top_inset(p));
-                    Some(a.offset(g.loc.x as f64, g.loc.y as f64))
-                })
-                .collect();
-            let (row, rest) = overview::split_for_span(&areas);
-            if let Some(i) = panels.iter().position(|p| p == output) {
-                if let Some(mine) = rest.get(i) {
-                    area = mine.offset(-origin.0, -origin.1);
-                }
-            }
-            let sizes: Vec<(u64, f64, f64)> =
-                spanning.iter().map(|w| self.card_size(w, panel_size)).collect();
-            for (window, mut card) in spanning.into_iter().zip(overview::layout(row, &sizes, false)) {
-                card.thumb = card.thumb.offset(-origin.0, -origin.1);
-                card.label = card.label.offset(-origin.0, -origin.1);
-                card.close = card.close.offset(-origin.0, -origin.1);
-                span_cards.push((window, card));
+        let span = self.overview_span();
+        let lists: Vec<Vec<Window>> = panels
+            .iter()
+            .map(|p| self.overview_windows(p).into_iter().filter(|w| span.as_ref() != Some(w)).collect())
+            .collect();
+        let others: usize = lists.iter().map(Vec::len).sum();
+        let foot = if others + span.iter().len() >= 2 { overview::FOOT } else { 0.0 };
+        let rects: Vec<Rect> = panels
+            .iter()
+            .filter_map(|p| self.space.output_geometry(p))
+            .map(|g| Rect::new(g.loc.x as f64, g.loc.y as f64, g.size.w as f64, g.size.h as f64))
+            .collect();
+        if rects.len() != panels.len() {
+            return Vec::new();
+        }
+        let areas: Vec<Rect> = panels
+            .iter()
+            .zip(&rects)
+            .map(|(p, r)| {
+                let a = overview::area(r.w, r.h, self.top_inset(p)).offset(r.x, r.y);
+                Rect::new(a.x, a.y, a.w, (a.h - foot).max(0.0))
+            })
+            .collect();
+        let panel = rects[index];
+        let size = (panel.w, panel.h);
+        let sizes = |list: &[Window]| -> Vec<_> { list.iter().map(|w| self.card_size(w, size)).collect() };
+        let placed = |list: &[Window]| -> Vec<_> {
+            list.iter().map(|w| (window_data(w).id, self.overview_window_rect(w, panel))).collect()
+        };
+        let mut all: Vec<(Window, Card)> = Vec::new();
+        let list = &lists[index];
+        if let Some(span) = span {
+            // Over the hinge, the panels' own windows below it.
+            let share = if others > 0 { overview::SPAN_ROW_SHARE } else { 1.0 };
+            let (row, rest) = overview::split_for_span(&areas, share);
+            let used = [span];
+            let cards = overview::stage(row, &placed(&used), false);
+            all.extend(used.into_iter().zip(cards));
+            all.extend(list.iter().cloned().zip(overview::small(rest[index], &sizes(list))));
+        } else {
+            let used = self.overview_in_use(output);
+            let used: Vec<Window> = used.into_iter().filter(|w| list.contains(w)).collect();
+            let movable = panels.len() >= 2;
+            if used.is_empty() {
+                let cards = overview::layout(areas[index], &sizes(list), movable);
+                all.extend(list.iter().cloned().zip(cards));
+            } else {
+                let rest: Vec<Window> = list.iter().filter(|w| !used.contains(w)).cloned().collect();
+                let (stage, below) = overview::stage_and_rest(areas[index], rest.len());
+                let cards = overview::stage(stage, &placed(&used), movable);
+                all.extend(used.into_iter().zip(cards));
+                let cards = overview::small(below, &sizes(&rest));
+                all.extend(rest.into_iter().zip(cards));
             }
         }
-        let windows = self.overview_windows(output);
-        let sizes: Vec<(u64, f64, f64)> = windows.iter().map(|w| self.card_size(w, panel_size)).collect();
-        let movable = self.overview_other(output).is_some();
-        let mut cards = overview::layout(area, &sizes, movable);
-        // A spanning window has no "other panel" to go to; one that did not
-        // answer its close offers to be forced.
-        for (card, window) in cards.iter_mut().zip(&windows) {
+        for (window, card) in all.iter_mut() {
+            *card = card.offset(-panel.x, -panel.y);
+            // One across both has no "other panel" to go to; one that did
+            // not answer its close offers to be forced.
             if *window_data(window).placement.borrow() == Placement::Span {
                 card.move_to = None;
             }
+            if self.can_be_small(window) {
+                *card = card.with_small();
+            }
             if self.close_stuck(window_data(window).id) {
                 card.force = Some(card.force_button());
             }
         }
-        for (window, card) in span_cards.iter_mut() {
-            if self.close_stuck(window_data(window).id) {
-                card.force = Some(card.force_button());
+        all
+    }
+
+    /// Every card once, its picture where it belongs (global).
+    fn overview_all_cards(&self) -> Vec<(Window, Card)> {
+        let mut all: Vec<(Window, Card)> = Vec::new();
+        for output in self.overview_panels() {
+            let Some(g) = self.space.output_geometry(&output) else {
+                continue;
+            };
+            for (window, card) in self.overview_cards(&output) {
+                if !all.iter().any(|(_, c)| c.id == card.id) {
+                    all.push((window, card.offset(g.loc.x as f64, g.loc.y as f64)));
+                }
             }
         }
-        let mut all: Vec<(Window, Card)> = span_cards;
-        all.extend(windows.into_iter().zip(cards));
-        (area, all)
+        all
+    }
+
+    /// Send each card to its place, before a frame is drawn: from its
+    /// window's own (the overview opens; those not in use come up from
+    /// below), from a finger that let it go, or from where it was when
+    /// another one came or went.
+    pub fn overview_tick(&mut self) {
+        if !self.taskview.open {
+            return;
+        }
+        let now = Instant::now();
+        let used: Vec<u64> = self
+            .overview_panels()
+            .iter()
+            .flat_map(|p| self.overview_in_use(p))
+            .map(|w| window_data(&w).id)
+            .collect();
+        let cards = self.overview_all_cards();
+        self.taskview.places.retain(|id, _| cards.iter().any(|(_, c)| c.id == *id));
+        let over: Vec<u64> =
+            self.taskview.thrown.keys().copied().filter(|id| !self.card_thrown(*id)).collect();
+        for id in over {
+            self.taskview.thrown.remove(&id);
+        }
+        for (window, card) in cards {
+            let id = card.id;
+            let to = card.thumb;
+            let to = (to.x, to.y, to.w, to.h);
+            let touches = self.taskview.touches.values();
+            let held = touches
+                .chain(self.taskview.landing.as_ref().map(|l| &l.touch))
+                .find(|t| t.hit == Hit::Card(id) && t.drag != Drag::Pending);
+            if let Some(touch) = held {
+                let at = touch.ghost.or_else(|| {
+                    let r = self.dismissed_card_rect(touch).filter(|_| touch.drag == Drag::Dismiss)?;
+                    Some(swiped(self.taskview.places.get(&id), r, to, now))
+                });
+                if let Some(at) = at {
+                    self.taskview.places.insert(id, at);
+                    continue;
+                }
+            }
+            if self.card_thrown(id) {
+                // On its way out, or out.
+                continue;
+            }
+            if let Some(place) = self.taskview.places.get_mut(&id) {
+                if place.target() != to {
+                    place.retarget(to, now);
+                }
+                continue;
+            }
+            let from = match self.taskview.opened_from.get(&id) {
+                Some(r) => *r,
+                None if self.is_small(&window) => self.window_rect(&window).unwrap_or(card.thumb),
+                None if used.contains(&id) => self.overview_window_rect(&window, card.thumb),
+                None => card.thumb.offset(0.0, RISE),
+            };
+            let from = (from.x, from.y, from.w, from.h);
+            let place = crate::spring::RectSpring::new(from, to, now, crate::spring::Params::SNAPPY);
+            self.taskview.places.insert(id, place);
+        }
     }
 
     /// The snap panels for a card carried in the overview: the zones are
@@ -575,6 +785,15 @@ impl DuoWc {
             allow_top: touch.drag == Drag::Lifted,
             arrived: touch.arrived.as_ref().and_then(|n| panels.iter().position(|p| p.name == *n)),
         };
+        let small = panels
+            .iter()
+            .find(|p| p.name == touch.finger_output && !crate::extout::is_external(&p.name))
+            .filter(|p| crate::snap::small_pad(p.rect).contains(touch.at.0, touch.at.1))
+            .filter(|_| self.window_by_id(id).is_some_and(|w| self.can_be_small(&w)));
+        if let Some(p) = small {
+            let frame = self.small_opening(&p.name)?;
+            return Some((crate::snap::Target::Small(p.name.clone()), frame));
+        }
         let target = crate::snap::target(&panels, touch.at.0, touch.at.1, ctx, &self.carry.snap)?;
         let span = (panels.len() >= 2).then(|| {
             let x0 = panels.iter().map(|p| p.zone.x).fold(f64::INFINITY, f64::min);
@@ -644,7 +863,7 @@ impl DuoWc {
     }
 
     /// Slide a carried card's picture to where it belongs now.
-    fn retarget_card(&self, touch: &mut CardTouch) {
+    fn retarget_card(&mut self, touch: &mut CardTouch) {
         if !touch.drag.carries() {
             return;
         }
@@ -653,11 +872,24 @@ impl DuoWc {
         };
         let now = Instant::now();
         let t = (to.x, to.y, to.w, to.h);
+        let target = self.overview_target(touch).map(|(t, _)| t);
+        let led = matches!(&target, Some(crate::snap::Target::Panel(n)) if *n != touch.finger_output);
+        let first = touch.led.is_none();
+        let hangs = touch.led.replace(led) == Some(led);
         match touch.ghost.as_mut() {
-            Some(g) => g.retarget(t, now),
+            Some(g) if hangs => g.follow(t, now),
+            Some(g) => g.steer(t, now, crate::spring::Params::SNAPPY),
             None => {
                 touch.ghost = Some(crate::spring::RectSpring::new(t, t, now, crate::spring::Params::SNAPPY))
             }
+        }
+        if target != touch.target {
+            let news = target.as_ref().filter(|t| !first && t.is_news(Some(&touch.output)));
+            if let (Some(target), Hit::Card(id)) = (news, touch.hit) {
+                let event = target.event(id);
+                crate::ipc::broadcast(self, &event);
+            }
+            touch.target = target;
         }
     }
 
@@ -669,38 +901,34 @@ impl DuoWc {
         let geometry = self.space.output_geometry(output)?;
         let panel = (geometry.size.w as f64, geometry.size.h as f64);
         let (gx, gy) = (geometry.loc.x as f64, geometry.loc.y as f64);
-        let (_, cards) = self.overview_cards(output);
         let toward = self.overview_toward(output);
-        let front = self.topmost_on(output).map(|w| window_data(&w).id);
         let mut preview = None;
-        // The opening flight: each card from its window's own place.
-        let progress = self
+        let now = Instant::now();
+        let panel_rect = Rect::new(gx, gy, panel.0, panel.1);
+        let settled = self
             .taskview
             .opened_at
-            .map(|at| at.elapsed().as_secs_f64() * 1000.0 / overview::OPEN_MS as f64)
-            .unwrap_or(1.0);
-        let settled = progress >= 1.0;
-        let origin = geometry.loc;
+            .map(|at| at.elapsed() >= Duration::from_millis(overview::OPEN_MS))
+            .unwrap_or(true);
         let mut planned: Vec<PlannedCard> = Vec::new();
         let landing = self.overview_landing_card();
-        for (window, card) in cards {
-            let id = window_data(&window).id;
+        // Every panel's cards: one on its way from the other is on both.
+        for (window, card) in self.overview_all_cards() {
+            let id = card.id;
             if landing == Some(id) {
                 // Flying to its place from where it was let go (below).
                 continue;
             }
-            let touch = self
-                .taskview
-                .touches
-                .values()
-                .find(|t| t.output == output.name() && t.hit == Hit::Card(id) && t.drag != Drag::Pending);
+            let touch =
+                self.taskview.touches.values().find(|t| t.hit == Hit::Card(id) && t.drag != Drag::Pending);
             if touch.map(|t| t.drag.carries()).unwrap_or(false) {
                 // Carried: drawn under the finger, wherever it is (below).
                 continue;
             }
             let closing = self.taskview.closing.contains_key(&id);
             let stuck = self.close_stuck(id);
-            let (offset, alpha, dragged) = match touch {
+            let thrown = self.taskview.thrown.get(&id).filter(|_| self.card_thrown(id));
+            let (offset, mut alpha, dragged) = match touch {
                 Some(t) => {
                     let dy = overview::dismiss_offset(t.delta().1);
                     ((0.0, dy), overview::dismiss_alpha(dy, card.thumb.h), true)
@@ -708,31 +936,31 @@ impl DuoWc {
                 None if closing => ((0.0, 0.0), 0.45, false),
                 None => ((0.0, 0.0), 1.0, false),
             };
+            let mut moving = false;
             let mut card = card;
-            if !settled {
-                let size = window.geometry().size;
-                let from =
-                    self.space.element_location(&window).filter(|_| size.w > 0 && size.h > 0).map(|loc| {
-                        Rect::new(
-                            (loc.x - origin.x) as f64,
-                            (loc.y - origin.y) as f64,
-                            size.w as f64,
-                            size.h as f64,
-                        )
-                    });
-                if let Some(from) = from {
-                    card.thumb = overview::opening(from, card.thumb, progress);
-                    card.scale = card.thumb.w / size.w as f64;
+            if let Some(place) = self.taskview.places.get(&id).filter(|_| !dragged) {
+                let (x, y, w, h) = place.value(now);
+                moving = !place.done(now);
+                card = card.at(Rect::new(x, y, w, h));
+                if let Some(t) = thrown {
+                    alpha = overview::thrown_alpha(t.from, place.target().1, y);
+                    if alpha < 0.01 {
+                        continue;
+                    }
                 }
+            }
+            if !card.thumb.offset(0.0, offset.1).overlaps(panel_rect) {
+                continue;
             }
             planned.push(PlannedCard {
                 window,
-                card,
+                card: card.offset(-gx, -gy),
                 offset,
                 alpha,
                 move_dir: toward,
-                front: Some(id) == front,
-                dragged,
+                // In front of the others, without its buttons.
+                dragged: dragged || thrown.is_some(),
+                clipped: dragged || moving,
                 lifted: false,
                 settled,
                 closing,
@@ -741,9 +969,8 @@ impl DuoWc {
         }
         // Carried cards, on every panel they are over (one going across the
         // hinge shows on both while it slides, then on the other one).
-        let now = Instant::now();
         let mut pad = None;
-        let panel_rect = Rect::new(gx, gy, panel.0, panel.1);
+        let mut small_pad = None;
         for touch in self.taskview.touches.values() {
             if !touch.drag.carries() {
                 continue;
@@ -759,6 +986,11 @@ impl DuoWc {
                 let rects: Vec<Rect> = self.overview_snap_panels(id).iter().map(|p| p.rect).collect();
                 let hot = self.overview_target(touch).map(|(t, _)| t) == Some(crate::snap::Target::Span);
                 pad = crate::snap::span_pad(&rects, &self.carry.snap).map(|p| (p.offset(-gx, -gy), hot));
+                if touch.finger_output == output.name() && self.can_be_small(&window) {
+                    let hot = matches!(self.overview_target(touch), Some((crate::snap::Target::Small(_), _)));
+                    let rect = Rect::new(0.0, 0.0, panel.0, panel.1);
+                    small_pad = Some((crate::snap::small_pad(rect), hot));
+                }
             }
             let rect = match touch.ghost {
                 Some(g) => {
@@ -785,8 +1017,8 @@ impl DuoWc {
                     offset: (0.0, 0.0),
                     alpha: 1.0,
                     move_dir: None,
-                    front: false,
                     dragged: true,
+                    clipped: true,
                     lifted: touch.drag == Drag::Lifted,
                     settled: true,
                     closing: false,
@@ -822,8 +1054,8 @@ impl DuoWc {
                             offset: (0.0, 0.0),
                             alpha: 1.0,
                             move_dir: None,
-                            front: false,
                             dragged: true,
+                            clipped: true,
                             lifted: false,
                             settled: true,
                             closing: false,
@@ -851,7 +1083,7 @@ impl DuoWc {
             let y1 = (p.y + p.h).min(gy + panel.1);
             (x1 - x0 > 1.0 && y1 - y0 > 1.0).then(|| Rect::new(x0 - gx, y0 - gy, x1 - x0, y1 - y0))
         });
-        Some(Plan { top: self.top_inset(output), panel, cards: planned, preview, pad })
+        Some(Plan { top: self.top_inset(output), panel, cards: planned, preview, pad, small_pad })
     }
 
     /// Where the cards' labels go on every panel the overview is on, for
@@ -862,10 +1094,11 @@ impl DuoWc {
         }
         let mut out = Vec::new();
         for output in self.overview_panels() {
-            let (_, cards) = self.overview_cards(&output);
+            let cards = self.overview_cards(&output);
             for (window, card) in cards {
                 let id = window_data(&window).id;
-                let dragged = self.overview_landing_card() == Some(id)
+                let dragged = self.card_thrown(id)
+                    || self.overview_landing_card() == Some(id)
                     || self.taskview.touches.values().any(|t| {
                         t.output == output.name() && t.hit == Hit::Card(id) && t.drag != Drag::Pending
                     });
@@ -892,9 +1125,13 @@ impl DuoWc {
             return;
         }
         info!(reason, "overview open");
+        // A window a finger was moving: its card goes on from there.
+        self.taskview.opened_from = self.gestures_take();
         self.taskview.open = true;
         self.taskview.opened_at = Some(Instant::now());
         self.taskview.touches.clear();
+        self.taskview.places.clear();
+        self.taskview.thrown.clear();
         self.overview_landing_forget();
         self.events_dirty = true;
         self.cancel_all_touches();
@@ -910,22 +1147,21 @@ impl DuoWc {
             return;
         }
         info!(reason, "overview closed");
-        // Each panel's front window grows back out of its card (the
+        // The windows in use grow back out of their cards (the
         // overview zooms back into the windows); a window that is about to
         // fly elsewhere (a switch, a drop) is given its own flight after.
         let mut flights: Vec<(Window, Rect)> = Vec::new();
-        for output in self.overview_panels() {
-            let Some(front) = self.topmost_on(&output) else {
+        let now = Instant::now();
+        let cards = self.overview_all_cards();
+        for window in self.overview_panels().iter().flat_map(|p| self.overview_in_use(p)) {
+            let id = window_data(&window).id;
+            let Some((_, card)) = cards.iter().find(|(_, c)| c.id == id) else {
                 continue;
             };
-            let Some(g) = self.space.output_geometry(&output) else {
-                continue;
-            };
-            let (_, cards) = self.overview_cards(&output);
-            if let Some((_, card)) = cards.iter().find(|(w, _)| *w == front) {
-                if !flights.iter().any(|(w, _)| *w == front) {
-                    flights.push((front.clone(), card.thumb.offset(g.loc.x as f64, g.loc.y as f64)));
-                }
+            if !flights.iter().any(|(w, _)| *w == window) {
+                let from = self.taskview.places.get(&id).map(|p| p.value(now));
+                let from = from.map(|(x, y, w, h)| Rect::new(x, y, w, h)).unwrap_or(card.thumb);
+                flights.push((window, from));
             }
         }
         self.taskview.open = false;
@@ -967,8 +1203,10 @@ impl DuoWc {
             return;
         };
         let local = location - geometry.loc.to_f64();
-        let (_, cards) = self.overview_cards(output);
-        let cards: Vec<Card> = cards.into_iter().map(|(_, c)| c).collect();
+        let cards = self.overview_cards(output);
+        // One thrown away is no longer there.
+        let cards: Vec<Card> =
+            cards.into_iter().map(|(_, c)| c).filter(|c| !self.card_thrown(c.id)).collect();
         let hit = overview::hit(&cards, local.x, local.y);
         let card = match hit {
             Hit::Card(id) => {
@@ -994,6 +1232,8 @@ impl DuoWc {
                 lifted: None,
                 arrived: None,
                 ghost: None,
+                led: None,
+                target: None,
             },
         );
         if matches!(hit, Hit::Card(_)) {
@@ -1113,6 +1353,7 @@ impl DuoWc {
         touch.finger_output = output.to_owned();
         touch.at = (location.x, location.y);
         touch.arrived = Some(output.to_owned());
+        touch.led = None;
         self.retarget_card(&mut touch);
         self.taskview.touches.insert(slot, touch);
         self.queue_redraw_all();
@@ -1163,7 +1404,7 @@ impl DuoWc {
     fn overview_card_rect(&self, id: u64) -> Option<(String, Card, Rect)> {
         self.overview_panels().into_iter().find_map(|output| {
             let g = self.space.output_geometry(&output)?;
-            let (_, cards) = self.overview_cards(&output);
+            let cards = self.overview_cards(&output);
             cards
                 .into_iter()
                 .find(|(w, _)| window_data(w).id == id)
@@ -1276,6 +1517,7 @@ impl DuoWc {
         touch.finger_output = output.to_owned();
         touch.at = (location.x, location.y);
         touch.arrived = Some(output.to_owned());
+        touch.led = None;
         self.retarget_card(&mut touch);
         self.taskview.touches.insert(slot, touch);
         self.events_dirty = true;
@@ -1295,7 +1537,7 @@ impl DuoWc {
         let (dx, dy) = touch.delta();
         let moved = dx.hypot(dy) >= overview::TAP_SLOP;
         let local = (touch.at.0 - geometry.loc.x as f64, touch.at.1 - geometry.loc.y as f64);
-        let (_, cards) = self.overview_cards(&output);
+        let cards = self.overview_cards(&output);
         let find = |id: u64| cards.iter().find(|(w, _)| window_data(w).id == id).cloned();
         let now_hit = || overview::hit(&cards.iter().map(|(_, c)| *c).collect::<Vec<_>>(), local.0, local.1);
         match touch.hit {
@@ -1325,6 +1567,17 @@ impl DuoWc {
                     }
                 }
             }
+            Hit::Small(id) => {
+                if now_hit() == Hit::Small(id) && touch.finger_output == touch.output {
+                    if let Some((window, card)) = find(id) {
+                        let from = card.thumb.offset(geometry.loc.x as f64, geometry.loc.y as f64);
+                        let on = !self.is_small(&window);
+                        if let Err(err) = self.small_window_from(&window, on, Some(from)) {
+                            warn!(?err, "overview: no small window");
+                        }
+                    }
+                }
+            }
             Hit::Card(id) => {
                 let Some((window, card)) = find(id) else {
                     self.queue_redraw_all();
@@ -1337,12 +1590,14 @@ impl DuoWc {
                         // The window grows out of its card into its place.
                         self.animate_from(&window, card_global, 1.0, 1.0, crate::spring::Params::SNAPPY);
                     }
-                    Release::Close => self.close_window(&window),
+                    Release::Close => self.throw_card(&window, &touch, card_global, geometry.loc.y as f64),
                     Release::Drop => {
                         let target = self.overview_target(&touch).map(|(t, _)| t);
                         let closes = matches!(
                             target,
-                            Some(crate::snap::Target::Half(..)) | Some(crate::snap::Target::Span)
+                            Some(crate::snap::Target::Half(..))
+                                | Some(crate::snap::Target::Span)
+                                | Some(crate::snap::Target::Small(_))
                         );
                         let lift = if touch.drag == Drag::Lifted { 1.04 } else { 1.0 };
                         let from = match touch.ghost {
@@ -1379,7 +1634,7 @@ impl DuoWc {
         let placement = window_data(window).placement.borrow().clone();
         let in_split = self.splits.iter().any(|s| s.has(id));
         info!(id, target = target.as_ref().map(|t| t.describe()), "overview: card dropped");
-        match target {
+        match target.clone() {
             None => {}
             Some(Target::Panel(name)) => {
                 if placement == Placement::Output(name.clone()) && !in_split {
@@ -1389,6 +1644,7 @@ impl DuoWc {
                 // card shows up in that panel's grid.
                 self.set_placement(window, Placement::Output(name));
                 self.refresh_keyboard_focus();
+                self.announce_front(window, "moved");
             }
             Some(Target::Half(name, side)) => {
                 let Some(output) = self.output_by_name(&name) else {
@@ -1401,6 +1657,10 @@ impl DuoWc {
             Some(Target::Span) => {
                 self.overview_close("card dropped on the hinge");
                 self.apply_target(window, Some(&Target::Span));
+            }
+            Some(Target::Small(_)) => {
+                self.overview_close("card dropped on the small window's pad");
+                self.apply_target(window, target.as_ref());
             }
         }
     }
@@ -1437,6 +1697,7 @@ impl DuoWc {
         if let Err(err) = self.snap_window(window, output, side, None, fallback) {
             tracing::warn!(?err, "overview: no split");
         }
+        self.announce_front(window, "moved");
     }
 
     /// Move a window from `output` to the other panel the overview is on.
@@ -1448,6 +1709,53 @@ impl DuoWc {
         self.set_placement(window, Placement::Output(other.name()));
         // set_placement gave it the keyboard; not while the overview is open.
         self.refresh_keyboard_focus();
+        self.announce_front(window, "moved");
+    }
+
+    /// Whether a window's card was thrown away and has not come back: until
+    /// the window is gone, answers, or is taken to be stuck.
+    fn card_thrown(&self, id: u64) -> bool {
+        self.taskview
+            .thrown
+            .get(&id)
+            .map(|t| !t.asked || (self.taskview.closing.contains_key(&id) && !self.close_stuck(id)))
+            .unwrap_or(false)
+    }
+
+    /// A card swiped up and let go: it flies on at the finger's speed, over
+    /// the top of its panel (`top`, global), fading; then its window is
+    /// asked to close. `slot`: its place in the grid (global).
+    fn throw_card(&mut self, window: &Window, touch: &CardTouch, slot: Rect, top: f64) {
+        let id = window_data(window).id;
+        let Some(r) = self.dismissed_card_rect(touch) else {
+            self.close_window(window);
+            return;
+        };
+        let now = Instant::now();
+        let slot = (slot.x, slot.y, slot.w, slot.h);
+        let mut place = swiped(self.taskview.places.get(&id), r, slot, now);
+        place.steer((r.x, top - r.h, r.w, r.h), now, crate::spring::Params::SMOOTH);
+        self.taskview.places.insert(id, place);
+        let alpha = overview::dismiss_alpha(overview::dismiss_offset(touch.delta().1), r.h);
+        self.taskview.thrown.insert(id, Thrown { from: (r.y, alpha), asked: false });
+        let asked = self.loop_handle.insert_source(
+            smithay::reexports::calloop::timer::Timer::from_duration(Duration::from_millis(THROW_MS)),
+            move |_, _, state: &mut DuoWc| {
+                if let Some(thrown) = state.taskview.thrown.get_mut(&id) {
+                    thrown.asked = true;
+                }
+                if let Some(window) = state.window_by_id(id) {
+                    state.close_window(&window);
+                }
+                smithay::reexports::calloop::timer::TimeoutAction::Drop
+            },
+        );
+        if asked.is_err() {
+            self.taskview.thrown.remove(&id);
+            self.close_window(window);
+        }
+        self.events_dirty = true;
+        self.queue_redraw_all();
     }
 
     /// Ask a window to close (xdg_toplevel.close). A request: its card

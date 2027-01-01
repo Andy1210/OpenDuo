@@ -666,7 +666,8 @@ pub fn render(state: &mut DuoWc, crtc: crtc::Handle) {
     // The overview's cards are flying to their places: the next vblank
     // draws again.
     state.carry_tick();
-    let mut animating = state.overview_animating() || state.carry_animating();
+    state.overview_tick();
+    let mut animating = state.overview_animating() || state.carry_animating() || state.laptop.fading();
     let carry = state
         .tty
         .surfaces()
@@ -844,6 +845,10 @@ pub fn render(state: &mut DuoWc, crtc: crtc::Handle) {
         if let Some(size) = state.space.output_geometry(&output).map(|g| g.size) {
             let size = size.to_physical_precise_round(output.current_scale().fractional_scale());
             if let Some(veil) = crate::trackpad::veil_element(&mut state.trackpad, &output, size) {
+                elements.insert(0, veil);
+            }
+            // The keyboard panel is a phone's again: it fades in.
+            if let Some(veil) = state.laptop.fade_element(&output, size) {
                 elements.insert(0, veil);
             }
         }

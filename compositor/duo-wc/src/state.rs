@@ -120,6 +120,8 @@ pub struct WindowData {
     /// The client asked for fullscreen: the whole output, past any layer-shell
     /// exclusive zone.
     pub fullscreen: RefCell<bool>,
+    /// The owner asked for it, not the client (crate::smallwin `full_screen`).
+    pub full_asked: std::cell::Cell<bool>,
     /// Its entry in ext-foreign-toplevel-list (task views, docks).
     pub foreign: RefCell<Option<ForeignToplevelHandle>>,
     /// Set aside (home): not drawn, not touched; still in the overview and
@@ -159,6 +161,8 @@ pub struct WindowData {
     /// (a dialog centred, a window too big for its panel scaled down:
     /// [`crate::dialog`]); None: as placed.
     pub fit: RefCell<Option<crate::dialog::Fit>>,
+    /// Its frame as a small window (crate::smallwin); None: it is none.
+    pub small: RefCell<Option<crate::small::Frame>>,
     /// What the fit was worked out from: the window geometry's size and
     /// whether the client had drawn at the size asked of it.
     pub fit_from: RefCell<Option<((i32, i32), bool)>>,
@@ -186,6 +190,7 @@ impl WindowData {
             placement: RefCell::new(placement),
             saved: RefCell::new(saved),
             fullscreen: RefCell::new(false),
+            full_asked: std::cell::Cell::new(false),
             foreign: RefCell::new(Some(foreign)),
             minimized: RefCell::new(false),
             before_span: RefCell::new(None),
@@ -200,6 +205,7 @@ impl WindowData {
             android_app: RefCell::new(None),
             android_rank: RefCell::new(0),
             fit: RefCell::new(None),
+            small: RefCell::new(None),
             fit_from: RefCell::new(None),
             launched: RefCell::new(hint.is_some()),
             hint: RefCell::new(hint),
@@ -211,6 +217,15 @@ impl WindowData {
 /// duo-wc puts such a surface on the panel of the keyboard focus, whatever
 /// output the client asked for: squeekboard always asks for the first one.
 pub const OSK_NAMESPACES: &[&str] = &["osk"];
+
+/// A layer's surfaces, front first: the on-screen keyboard before the others
+/// of its layer (it comes up over the home screen's dock, whichever of the
+/// two was there first).
+pub fn layers_front(map: &smithay::desktop::LayerMap, wanted: Layer) -> Vec<&LayerSurface> {
+    let mut all: Vec<&LayerSurface> = map.layers_on(wanted).rev().collect();
+    all.sort_by_key(|l| !OSK_NAMESPACES.contains(&l.namespace()));
+    all
+}
 
 /// Overlay-layer namespaces a fullscreen window in front hides too (from
 /// sight and touch), like the top layer: the shell's dock. The shell hides it
@@ -265,6 +280,8 @@ pub struct PendingConfirm {
     pub timer: Option<RegistrationToken>,
 }
 
+/// A surface and where it is (global).
+pub type SurfaceHit = (WlSurface, Point<f64, Logical>);
 /// A window under a point for a client: the window, its surface tree's
 /// origin and the point in the window's own coordinates.
 pub type ClientHit = (Window, Point<i32, Logical>, Point<f64, Logical>);
@@ -325,6 +342,10 @@ pub struct HeldTouch {
 /// still long enough to open the overview ([`crate::gesture::Swipe`]).
 #[derive(Debug, Clone)]
 pub struct SwipeTouch {
+    /// The bottom edge: the panel's window goes with it (or there is none).
+    pub taken: bool,
+    /// The bottom edge: the shell was told to bring its dock up.
+    pub docked: bool,
     /// The classifier.
     pub swipe: crate::gesture::Swipe,
     /// The panel.
@@ -335,10 +356,14 @@ pub struct SwipeTouch {
     pub gen: u64,
     /// It held and opened the overview: nothing more happens on its lift.
     pub done: bool,
+    /// Since when it stands where it is ([`crate::gesture::HOLD_SLOP`]).
+    pub still_since: Instant,
     /// The hold timer, while it runs.
     pub timer: Option<RegistrationToken>,
     /// The furthest it came inwards (a back that comes back cancels).
     pub furthest: f64,
+    /// Its last positions, for the speed it lifts with.
+    pub track: crate::handle::Track,
 }
 
 /// The data of a window, which every mapped window has.
@@ -432,6 +457,8 @@ pub struct DuoWc {
     pub atomic_off: bool,
     /// Short and long power-key presses.
     pub power_key: PowerKey,
+    /// The screenshot keys (the power key and volume down together).
+    pub shot_keys: crate::power::ShotKeys,
     /// Keys whose press was not delivered (the screen was dark): their release
     /// is not delivered either.
     pub suppressed_keys: HashSet<u32>,
@@ -525,6 +552,8 @@ pub struct DuoWc {
     pub swipe_gen: u64,
     /// The task overview.
     pub taskview: crate::taskview::TaskView,
+    /// The small windows' fingers (crate::smallwin).
+    pub small: crate::smallwin::Small,
     /// Panels shared by two windows ([`crate::split`]), at most one per panel.
     pub splits: Vec<crate::split::Split>,
     /// A finger on a split's divider.
@@ -737,9 +766,11 @@ impl DuoWc {
                 name: o.name(),
                 mode: o.current_mode().map(|m| (m.size.w, m.size.h)).unwrap_or((0, 0)),
                 rotation: Rotation::from_transform(o.current_transform()),
+                scale: crate::extout::is_external(&o.name()).then(|| o.current_scale().fractional_scale()),
             })
             .collect();
-        for (name, x, y) in crate::layout::arrange(&panels, self.hinge_gap, self.scale) {
+        for (name, x, y) in crate::layout::arrange(&panels, self.hinge_gap, self.scale, self.ext.display.side)
+        {
             let Some(output) = self.output_by_name(&name) else {
                 continue;
             };
@@ -999,6 +1030,7 @@ impl DuoWc {
             }
         }
         if !went_dark.is_empty() {
+            self.gestures_drop("a panel went dark");
             self.cancel_touches_on(&went_dark);
         }
 
@@ -1150,6 +1182,7 @@ impl DuoWc {
         self.nudge_ambient_surfaces();
         self.events_dirty = true;
         self.overview_close("ambient screen");
+        self.gestures_drop("ambient screen");
         self.cancel_all_touches();
         self.touch_slots.clear();
         self.pending_focus.clear();
@@ -1411,6 +1444,7 @@ impl DuoWc {
         }
         // Laptop mode needs both panels (crate::laptopmode).
         self.laptop_pose_changing(&pose);
+        self.gestures_drop("pose");
         // A pose wakes the screen: a normal one.
         self.ambient_end("pose");
         // What the user is looking at: the front window of the panel touched
@@ -1479,6 +1513,7 @@ impl DuoWc {
             return Ok(());
         }
         info!(output = name, degrees = rotation.degrees(), "output rotated");
+        self.gestures_drop("a turned panel");
         let old = Rotation::from_transform(output.current_transform()).degrees();
         self.rotation_snapshots(name);
         output.change_current_state(None, Some(rotation.transform()), None, None);
@@ -2067,7 +2102,8 @@ impl DuoWc {
         if self.taskview.open || self.osk_hidden() {
             self.zone_of(output, true, false)
         } else {
-            layer_map_for_output(output).non_exclusive_zone()
+            let zone = layer_map_for_output(output).non_exclusive_zone();
+            self.within_margin(output, zone)
         }
     }
 
@@ -2154,7 +2190,7 @@ impl DuoWc {
             })
             .collect();
         let (x, y, w, h) = crate::layout::zone(size, &zones);
-        Rectangle::new((x, y).into(), (w, h).into())
+        self.within_margin(output, Rectangle::new((x, y).into(), (w, h).into()))
     }
 
     /// Fit an xdg popup (a GTK menu, a popover, a drop-down) into the part
@@ -2250,7 +2286,11 @@ impl DuoWc {
     /// Whether a window is (at least partly) on an output.
     pub fn is_on(&self, window: &Window, output: &Output) -> bool {
         match &*window_data(window).placement.borrow() {
-            Placement::Output(name) => *name == output.name(),
+            Placement::Output(name) if *name == output.name() => true,
+            // A small window may lie over the hinge.
+            Placement::Output(_) => self.small_frame(window).is_some_and(|r| {
+                self.space.output_geometry(output).is_some_and(|g| r.overlaps(crate::windrag::rect_of(g)))
+            }),
             Placement::Span => self.pose.in_use(&output.name()),
         }
     }
@@ -2261,7 +2301,9 @@ impl DuoWc {
         self.space
             .elements()
             .rev()
-            .find(|w| self.is_on(w, output) && !self.is_minimized(w) && !self.is_accessory(w))
+            .find(|w| {
+                self.is_on(w, output) && !self.is_minimized(w) && !self.is_accessory(w) && !self.is_small(w)
+            })
             .cloned()
     }
 
@@ -2287,25 +2329,28 @@ impl DuoWc {
     /// there, even where a client drew past its panel (it is not drawn on
     /// the other one either).
     pub fn window_under_for_client(&self, point: Point<f64, Logical>) -> Option<ClientHit> {
-        self.space.elements().rev().find_map(|w| {
-            if self.is_minimized(w) {
+        self.space.elements().rev().find_map(|w| self.window_hit(w, point))
+    }
+
+    /// The same for one window.
+    pub(crate) fn window_hit(&self, w: &Window, point: Point<f64, Logical>) -> Option<ClientHit> {
+        if self.is_minimized(w) || self.small_hidden(w) {
+            return None;
+        }
+        let loc = self.space.element_location(w)? - w.geometry().loc;
+        if let Some(output) = self.clip_output(w).or_else(|| self.own_output(w).filter(|_| !self.is_small(w)))
+        {
+            let on = self.space.output_geometry(&output).map(|g| g.to_f64().contains(point)).unwrap_or(false);
+            if !on {
                 return None;
             }
-            let loc = self.space.element_location(w)? - w.geometry().loc;
-            if let Some(output) = self.clip_output(w).or_else(|| self.own_output(w)) {
-                let on =
-                    self.space.output_geometry(&output).map(|g| g.to_f64().contains(point)).unwrap_or(false);
-                if !on {
-                    return None;
-                }
-            }
-            let client = match self.scaled_fit(w) {
-                Some(fit) => crate::dialog::to_client(&fit, (point.x, point.y)).into(),
-                None => point,
-            };
-            smithay::desktop::space::SpaceElement::is_in_input_region(w, &(client - loc.to_f64()))
-                .then(|| (w.clone(), loc, client))
-        })
+        }
+        let client = match self.scaled_fit(w) {
+            Some(fit) => crate::dialog::to_client(&fit, (point.x, point.y)).into(),
+            None => point,
+        };
+        smithay::desktop::space::SpaceElement::is_in_input_region(w, &(client - loc.to_f64()))
+            .then(|| (w.clone(), loc, client))
     }
 
     /// The panel a window placed on one panel is on (None: it spans, or its
@@ -2370,8 +2415,12 @@ impl DuoWc {
         let data = window_data(window);
         let placement = data.placement.borrow().clone();
         let fullscreen = *data.fullscreen.borrow();
+        self.small_stack(window);
         // On an external display: its own frame there (crate::desk).
         if self.desk_place(window, &placement, fullscreen) {
+            return;
+        }
+        if self.small_place(window) {
             return;
         }
         // Half of a split in force: its half; otherwise its placement's area.
@@ -2547,6 +2596,10 @@ impl DuoWc {
             // window jumped to the top left as it drew.
             return;
         }
+        if self.is_small(window) {
+            self.small_refit(window);
+            return;
+        }
         let data = window_data(window);
         let geometry = window.geometry().size;
         if geometry.w <= 0 || geometry.h <= 0 {
@@ -2580,7 +2633,7 @@ impl DuoWc {
     /// Move a window in the space without bringing it to the front (map_element
     /// re-inserts at the end of the stacking order: the ones that were in
     /// front of it go back there).
-    fn relocate(&mut self, window: &Window, loc: Point<i32, Logical>) {
+    pub(crate) fn relocate(&mut self, window: &Window, loc: Point<i32, Logical>) {
         let above: Vec<Window> =
             self.space.elements().skip_while(|w| *w != window).skip(1).cloned().collect();
         self.space.map_element(window.clone(), loc, false);
@@ -2746,6 +2799,7 @@ impl DuoWc {
         let id = window_data(window).id;
         info!(id, ?placement, "window placed");
         self.restore_window(window);
+        self.small_end(window);
         *window_data(window).placement.borrow_mut() = placement;
         *window_data(window).saved.borrow_mut() = None;
         let split_ended = self.forget_split_of(id);
@@ -2810,58 +2864,7 @@ impl DuoWc {
             .map(|(s, offset)| (s, output_loc + offset.to_f64()));
         }
 
-        let hide_top = crate::render::fullscreen_in_front(&self.space, &output);
-        // Every surface of a layer, front first, by its input region (a
-        // see-through one lets the touch through to the next).
-        let layer_hit = |layers: &[Layer]| {
-            let map = layer_map_for_output(&output);
-            for wanted in layers {
-                for layer in map.layers_on(*wanted).rev() {
-                    if AMBIENT_NAMESPACES.contains(&layer.namespace()) {
-                        // The shell keeps its peek / glance surfaces mapped
-                        // (ready to show at once); they take no touch.
-                        continue;
-                    }
-                    if *wanted == Layer::Top && hide_top && !FULLSCREEN_KEEPS_TOP.contains(&layer.namespace())
-                    {
-                        continue;
-                    }
-                    if self.osk_hidden() && OSK_NAMESPACES.contains(&layer.namespace()) {
-                        // Put away by a tap beside the field: not touched.
-                        continue;
-                    }
-                    if *wanted == Layer::Overlay
-                        && hide_top
-                        && !self.taskview.open
-                        && FULLSCREEN_HIDES_OVERLAYS.contains(&layer.namespace())
-                    {
-                        continue;
-                    }
-                    let Some(geometry) = map.layer_geometry(layer) else {
-                        continue;
-                    };
-                    let layer_loc = geometry.loc.to_f64() + output_loc;
-                    if let Some((surface, offset)) =
-                        layer.surface_under(point - layer_loc, WindowSurfaceType::ALL)
-                    {
-                        return Some((surface, layer_loc + offset.to_f64()));
-                    }
-                }
-            }
-            None
-        };
-
-        if let Some(hit) = layer_hit(&[Layer::Overlay]) {
-            return Some(hit);
-        }
-        // X11's menus and tooltips (override-redirect, crate::xwayland): in
-        // front of the windows and the status bar.
-        if !self.taskview.open {
-            if let Some(hit) = self.x11_overlay_under(point) {
-                return Some(hit);
-            }
-        }
-        if let Some(hit) = layer_hit(&[Layer::Top]) {
+        if let Some(hit) = self.front_under(&output, point) {
             return Some(hit);
         }
         // A split at the front of this panel: each half belongs to its own
@@ -2877,7 +2880,7 @@ impl DuoWc {
                     }
                 }
             }
-            return layer_hit(&[Layer::Bottom, Layer::Background]);
+            return self.layer_under(&output, point, &[Layer::Bottom, Layer::Background]);
         }
         if let Some((window, render_loc, client)) = self.window_under_for_client(point) {
             // A window shown scaled down: the origin is in its client's
@@ -2889,7 +2892,69 @@ impl DuoWc {
                 return Some((surface, (render_loc + offset).to_f64()));
             }
         }
-        layer_hit(&[Layer::Bottom, Layer::Background])
+        self.layer_under(&output, point, &[Layer::Bottom, Layer::Background])
+    }
+
+    /// What lies in front of every window at a point (global): the overlays,
+    /// X11's menus, the bar, the dock, the on-screen keyboard.
+    pub(crate) fn front_under(&self, output: &Output, point: Point<f64, Logical>) -> Option<SurfaceHit> {
+        if let Some(hit) = self.layer_under(output, point, &[Layer::Overlay]) {
+            return Some(hit);
+        }
+        // X11's menus and tooltips (override-redirect, crate::xwayland): in
+        // front of the windows and the status bar.
+        if !self.taskview.open {
+            if let Some(hit) = self.x11_overlay_under(point) {
+                return Some(hit);
+            }
+        }
+        self.layer_under(output, point, &[Layer::Top])
+    }
+
+    /// Every surface of some layers, front first, by its input region (a
+    /// see-through one lets the touch through to the next).
+    fn layer_under(
+        &self,
+        output: &Output,
+        point: Point<f64, Logical>,
+        layers: &[Layer],
+    ) -> Option<SurfaceHit> {
+        let output_loc = self.space.output_geometry(output)?.loc.to_f64();
+        let hide_top = crate::render::fullscreen_in_front(&self.space, output);
+        let map = layer_map_for_output(output);
+        for wanted in layers {
+            for layer in layers_front(&map, *wanted) {
+                if AMBIENT_NAMESPACES.contains(&layer.namespace()) {
+                    // The shell keeps its peek / glance surfaces mapped
+                    // (ready to show at once); they take no touch.
+                    continue;
+                }
+                if *wanted == Layer::Top && hide_top && !FULLSCREEN_KEEPS_TOP.contains(&layer.namespace()) {
+                    continue;
+                }
+                if self.osk_hidden() && OSK_NAMESPACES.contains(&layer.namespace()) {
+                    // Put away by a tap beside the field: not touched.
+                    continue;
+                }
+                if *wanted == Layer::Overlay
+                    && hide_top
+                    && !self.taskview.open
+                    && FULLSCREEN_HIDES_OVERLAYS.contains(&layer.namespace())
+                {
+                    continue;
+                }
+                let Some(geometry) = map.layer_geometry(layer) else {
+                    continue;
+                };
+                let layer_loc = geometry.loc.to_f64() + output_loc;
+                if let Some((surface, offset)) =
+                    layer.surface_under(point - layer_loc, WindowSurfaceType::ALL)
+                {
+                    return Some((surface, layer_loc + offset.to_f64()));
+                }
+            }
+        }
+        None
     }
 
     /// Ask for a frame on every output.
@@ -2979,6 +3044,9 @@ impl DuoWc {
         }
         let target = target
             .or_else(|| {
+                self.small_focused().and_then(|w| w.wl_surface().map(|s| s.into_owned())).filter(reachable)
+            })
+            .or_else(|| {
                 active
                     .as_ref()
                     .and_then(|o| self.topmost_on(o))
@@ -2989,7 +3057,7 @@ impl DuoWc {
                 self.space
                     .elements()
                     .rev()
-                    .filter(|w| !self.is_minimized(w))
+                    .filter(|w| !self.is_minimized(w) && !self.small_hidden(w))
                     .filter_map(|w| w.wl_surface().map(|s| s.into_owned()))
                     .find(reachable)
             });
@@ -3234,6 +3302,7 @@ impl DuoWc {
     pub fn activate_window(&mut self, window: &Window) {
         self.overview_close("a window was activated");
         self.restore_window(window);
+        self.small_untuck_flag(window);
         let output = match &*window_data(window).placement.borrow() {
             Placement::Output(name) => Some(name.clone()),
             Placement::Span => None,
@@ -3283,6 +3352,7 @@ impl DuoWc {
                     title,
                     placement: window_data(w).placement.borrow().clone(),
                     minimized: self.is_minimized(w),
+                    small: self.is_small(w),
                 }
             })
             .collect();
@@ -3337,12 +3407,11 @@ impl DuoWc {
         }
         let id = window_data(window).id;
         self.carry.anims.remove(&id);
-        self.taskview.closing.remove(&id);
+        self.taskview.window_gone(id);
         self.desk.forget(id);
+        self.carry.gfx.forget_window("small/", id);
         self.ext.homes.remove(&id);
-        if self.carry.drag.as_ref().map(|d| d.window == *window) == Some(true) {
-            self.carry.drag = None;
-        }
+        self.gesture_window_gone(window);
         self.space.unmap_elem(window);
         // Its partner fills the panel again.
         let replace = self.forget_split_of(id);

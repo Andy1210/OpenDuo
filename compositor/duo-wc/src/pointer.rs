@@ -59,6 +59,9 @@ use crate::state::{window_data, DuoWc, Placement};
 pub const BTN_LEFT: u32 = 0x110;
 pub const BTN_RIGHT: u32 = 0x111;
 
+/// The touch slot the pointer has on the overview (no finger's).
+const OVERVIEW_SLOT: u32 = u32::MAX;
+
 /// The built-in arrow's size, logical px (scaled with the output).
 pub const CURSOR_SIZE: f64 = 24.0;
 
@@ -237,6 +240,7 @@ impl DuoWc {
         info!(device = %device.name(), "pointer device gone");
         if self.pointer.devices.is_empty() && self.seat.get_pointer().is_some() {
             self.desk.drag = None;
+            self.desk.preview = None;
             self.pointer.held.clear();
             self.pointer.shown = false;
             self.seat.remove_pointer();
@@ -317,6 +321,10 @@ impl DuoWc {
             self.desk_drag_motion(to);
             return;
         }
+        // The pointer holds a card of the overview: as a finger would.
+        if self.overview_touch_motion(OVERVIEW_SLOT, to.into()) {
+            return;
+        }
         let focus =
             if self.screen_dark() || self.ambient.is_some() { None } else { self.surface_under(to.into()) };
         let serial = SERIAL_COUNTER.next_serial();
@@ -395,6 +403,22 @@ impl DuoWc {
         self.note_activity();
         self.pointer.shown = true;
         let serial = SERIAL_COUNTER.next_serial();
+        if button == BTN_LEFT {
+            // On the overview the pointer is a finger.
+            let at: smithay::utils::Point<f64, smithay::utils::Logical> = self.pointer.location.into();
+            let taken = if pressed {
+                let on = self.output_at(at).filter(|o| self.overview_takes(o, at));
+                if let Some(output) = &on {
+                    self.overview_touch_down(OVERVIEW_SLOT, output, at);
+                }
+                on.is_some()
+            } else {
+                self.overview_touch_up(OVERVIEW_SLOT, time)
+            };
+            if taken {
+                return;
+            }
+        }
         if pressed {
             self.pointer.held.insert(button);
             self.pointer.press_serial = Some(serial);
@@ -403,7 +427,11 @@ impl DuoWc {
                 return;
             }
         } else {
-            self.pointer.held.remove(&button);
+            if !self.pointer.held.remove(&button) {
+                // Its press went to the overview (closed since) or only woke
+                // the screen: no client is told of the release alone.
+                return;
+            }
             if self.desk.drag.as_ref().map(|d| d.button) == Some(button) {
                 self.desk_drag_end(time);
                 return;
@@ -642,6 +670,7 @@ impl DuoWc {
         };
         let Some(window) = self.window_by_id(drag.window) else {
             self.desk.drag = None;
+            self.desk.preview = None;
             return;
         };
         if !self.on_desk(&window) {
@@ -658,7 +687,54 @@ impl DuoWc {
             frame.snap = None;
         }
         self.place(&window);
+        if drag.kind == DragKind::Move {
+            self.desk_drag_preview(&drag, &window, to, area);
+        }
         self.queue_redraw_all();
+    }
+
+    /// The field where the dragged window would snap if it were let go at
+    /// `at`: it grows out of the window, slides from edge to edge.
+    fn desk_drag_preview(
+        &mut self,
+        drag: &Drag,
+        window: &smithay::desktop::Window,
+        at: (f64, f64),
+        area: crate::layout::Rect,
+    ) {
+        use crate::overview::Rect;
+        let place = self.output_at(at.into()).and_then(|output| {
+            let name = output.name();
+            // Over another display it goes there, no snap.
+            let here = matches!(&*window_data(window).placement.borrow(),
+                Placement::Output(on) if *on == name);
+            let g = self.space.output_geometry(&output).filter(|_| here)?;
+            let local = (at.0 - g.loc.x as f64, at.1 - g.loc.y as f64);
+            let snap = crate::desk::snap_at(local.0, local.1, (g.size.w, g.size.h), drag.band())?;
+            Some((name, (g.loc.x as f64, g.loc.y as f64), snap))
+        });
+        let Some((output, origin, snap)) = place else {
+            self.desk.preview = None;
+            return;
+        };
+        let (x, y, w, h) = crate::desk::snapped(area, snap);
+        let to = (x as f64, y as f64, w as f64, h as f64);
+        let now = std::time::Instant::now();
+        match self.desk.preview.as_mut().filter(|p| p.output == output) {
+            Some(p) if p.snap == snap => {}
+            Some(p) => {
+                p.snap = snap;
+                p.rect.retarget(to, now);
+            }
+            None => {
+                let from = self
+                    .window_rect(window)
+                    .map(|r| Rect::new(r.x - origin.0, r.y - origin.1, r.w, r.h))
+                    .map_or(to, |r| (r.x, r.y, r.w, r.h));
+                let rect = crate::spring::RectSpring::new(from, to, now, crate::spring::Params::SNAPPY);
+                self.desk.preview = Some(crate::desk::Preview { output, snap, rect });
+            }
+        }
     }
 
     fn desk_drag_end(&mut self, time: u32) {
@@ -668,6 +744,7 @@ impl DuoWc {
 
     /// A finger's desk drag cancelled: the window stays where it got to.
     pub fn desk_drag_cancel(&mut self) {
+        self.desk.preview = None;
         if let Some(drag) = self.desk.drag.take() {
             if let Some(window) = self.window_by_id(drag.window) {
                 set_resizing(&window, false);
@@ -678,6 +755,7 @@ impl DuoWc {
 
     /// The desk drag ends with the pointer (or the finger) at `at`.
     pub fn desk_drag_end_at(&mut self, at: (f64, f64), time: u32) {
+        self.desk.preview = None;
         let Some(drag) = self.desk.drag.take() else {
             return;
         };
@@ -725,12 +803,18 @@ impl DuoWc {
                 // On its own display: a snap at an edge.
                 if let Some(g) = self.space.output_geometry(&output) {
                     let local = (at.0 - g.loc.x as f64, at.1 - g.loc.y as f64);
-                    if let Some(snap) = crate::desk::snap_at(local.0, local.1, (g.size.w, g.size.h)) {
+                    if let Some(snap) =
+                        crate::desk::snap_at(local.0, local.1, (g.size.w, g.size.h), drag.band())
+                    {
+                        let from = self.window_rect(&window);
                         if let Some(frame) = self.desk.frames.get_mut(&drag.window) {
                             frame.rect = drag.start;
                             frame.snap = Some(snap);
                         }
                         self.place(&window);
+                        if let Some(from) = from {
+                            self.animate_from(&window, from, 1.0, 1.0, crate::spring::Params::SNAPPY);
+                        }
                     }
                 }
             }

@@ -322,8 +322,9 @@ notifications, dock, lock screen client, the overview's card labels) is
 - **Edge swipes** (`gesture.rs`, pure; the phone conventions). A touch
   that goes down within `edge_zone` (20 logical px, ~3 mm) of a lit panel's
   edge (the edges of the picture as it reads, also rotated) is held back
-  until it is clear what it is: if it travels inwards (48 px from the bottom
-  or the top, 28 px from a side; more inwards than across) it is a swipe,
+  until it is clear what it is: if it travels inwards (48 px from the top,
+  28 px from the bottom or a side, 16 px on the handle; more inwards than
+  across) it is a swipe,
   never delivered; if it goes across (32 px; 56 px at a side), outwards
   (12 px) or lifts first, it is delivered after all, from where it went down
   (a tap in the strip still works, only later). At the **sides and the top**
@@ -334,9 +335,15 @@ notifications, dock, lock screen client, the overview's card labels) is
 
   | edge | gesture | what happens |
   | --- | --- | --- |
-  | bottom | short swipe up (under 22 % of the panel) | the shell's dock peeks (`short`) |
-  | bottom | long swipe up | **home**: the panel's windows are set aside (`home`); on a panel that shows home already: the app grid (`long`) |
-  | bottom | swipe up and hold (300 ms) | the task overview (`hold`) |
+  | bottom | swipe up, let go under 24 px or on the way back | nothing: the window goes back into its place, a dock that came up goes (`cancel`) |
+  | bottom | swipe up, the finger still down | the shell's dock comes up at once (`peek`), the window stays where it is until 130 px (or 60 px sideways) and goes with the finger from there |
+  | bottom | short swipe up (under 22 % of the panel) | the dock stays out for a while (`short`) |
+  | bottom | long swipe up (22 %), or a fast one (1100 px/s, from 130 px on; from 80 px on the home screen) | **home**: the panel's windows are set aside (`home`); on a panel that shows home already: the app grid (`long`) |
+  | bottom | swipe up and hold (300 ms, from 130 px on); or stopped and let go sooner | the task overview (`hold`) |
+  | bottom | swipe up, then flick sideways to the other panel (600 px/s), or let go at the hinge | the window goes to the **other panel**; a window there changes places with it (no event) |
+  | bottom | swipe up, let go on the span pad | the window on **both panels** (no event) |
+  | handle | swipe along it (16 px; let go past 35 % of the panel, or at 450 px/s) | the window used before (to the right) or after (to the left) on that panel (no event) |
+  | handle | double tap | one panel <-> both panels (no event) |
   | bottom | any swipe up while the quick menu is down on that panel | the quick menu closes (no dock, no home, no overview) |
   | top | swipe down (decided at 48 px, the menu comes at once) | the quick menu (`down`), also over a fullscreen app |
   | left / right | swipe inwards and let go past 64 px (not on its way back) | **back** (`back`): the overview closes if open (`to: overview`); else a shell surface on that panel closes (the quick menu, the app grid, a question: `to: shell`); else the panel's front window gets the keyboard and a KEY_BACK (XF86Back: libadwaita, Chromium, Firefox go back; `to: app`); no window: `to: none` (the home screen's edit mode ends) |
@@ -348,6 +355,57 @@ notifications, dock, lock screen client, the overview's card labels) is
   `{"event":"edge_swipe","edge":"left","output":"DSI-2","kind":"back","travel":120.0,"to":"app"}`.
   `edge_swipe = off` (config, or `duoctl set_edge_swipe off`) delivers every
   touch.
+- **A finger over the hinge**: duo2-touchd hands it from one touchscreen to the other, the new touch a
+  report before the old one's lift. A drag goes on with it (`drag_stitch`, `overview_stitch`,
+  `small_finger_over`); any other one ends at the hinge (`slid_over`).
+- **The sign over the finger** (`fx::UpHint`, `swipeup::up_hint`): a disc goes with
+  every swipe up: an arrow (home, or the app grid there), the overview's cards on the accent once
+  the finger has stood still 120 ms (letting go then opens the overview, 300 ms open it by themselves).
+- **The handle and the swipe up** (`handle.rs` pure: every threshold and
+  decision, `swipeup.rs` live; host-tested, tried on the phone).
+  - **The handle**: a slim bar (120 x 7 px, white with a dark outline, so one
+    of the two reads on any background) at the bottom middle of each lit
+    panel, over the apps, the on-screen keyboard and the overview, under the
+    dock and the quick menu. Not in full screen, on the lock and ambient
+    screens, on a desk, on laptop mode's panels. It is one element that never
+    changes, so a still screen draws no frame for it. (A window under it is
+    composited, not scanned out on a plane of its own.) `gesture_handle = on`,
+    `duoctl set_gesture_handle off`.
+  - **The window follows the finger** from the 28th px on (16 on the handle):
+    the same carry as by a window's top (below), but the picture shrinks with
+    the way up (to 50 % at 60 % of the panel) and stays on the finger, 1:1
+    (`Spring::follow`: only the 28 px it was taken up late close on a spring).
+    Let go, it takes the finger's speed along, wherever it goes, and overshoots
+    by a hint at most; the next finger catches it in flight. The same for a
+    window carried by its top, one slid along the handle and an overview card,
+    all on two springs (`Params::SNAPPY`, `Params::SMOOTH`). Nothing is asked of the
+    client until the finger lifts. A split's halves, and a window with its
+    dialogs, go together. Under it the home screen shows, not the windows
+    behind. The span pad comes up only as the finger nears the hinge.
+  - **To the other panel**: from the same carry. Side by side the flick goes
+    towards the hinge (a spanning window: to the side of the flick). Stacked
+    (landscape), up is home, so the flick is sideways either way, and only
+    the lower panel's window can be let go at the hinge: the upper one's
+    bottom edge IS the hinge. A finger that lifts at the hinge and comes down
+    on the other panel carries on with the window (the stitching). Holding
+    still at the hinge or on the pad does not open the overview.
+  - **Along the handle**: the front window slides with the finger, its
+    neighbour beside it. The order the windows were used in stays as it was
+    while one swipes on and on (`handle::Recents`), so there is a way back;
+    a touch on the window makes it the last used. Windows set aside count, so
+    from home the last one comes back. With nothing on that side it gives a
+    little and goes back. A window that spans both panels slides only on the
+    panel of the finger, and shows on the other one once let go.
+  - **Double tap**: both taps under 350 ms, 400 ms apart at most. The first
+    one reaches the app at once like any tap; not over the on-screen keyboard
+    (two quick taps there are two keys).
+  - A second finger on that panel does nothing meanwhile; a cancelled touch
+    puts the window back; a lock, a dark panel, a turn or another pose ends
+    the gesture. If the app closes under the finger the rest of the swipe does
+    nothing. The pen does all of it too: a drawing app keeps the bottom edge
+    except the handle.
+  - The log has a line for every lift (`swipe up let go`: travel, speed, what
+    it was) and `drop: frame timing` for the flight after it.
 - **One canvas** (`snap.rs`, `stitch.rs`, `spring.rs` pure; `windrag.rs`,
   `fx.rs` live; milestone 6). The two panels are one workspace with the
   hinge as a snap line; a window is on ONE panel (the default: a new window
@@ -366,20 +424,33 @@ notifications, dock, lock screen client, the overview's card labels) is
     and content on a 538 px wide panel); header bars keep their buttons
     because the hold is only for bar-less windows.
   - Carried, the window shrinks to 55 % under the finger (a spring) with a
-    soft shadow, in front of everything; the **target** shows as a
-    see-through accent rectangle with rounded corners, only on the panel it
+    small soft shadow and rounded corners (`roundclip.rs`: the window's own
+    buffer through a texture shader; the corners and the shadow grow as it
+    leaves its place and go as it lands), in front of everything, every
+    surface of the shell too (`render::ORDER`: an open app grid does not hide
+    it nor where it may go; only the lock and ambient screens show nothing of
+    it); the **target** shows as a quiet field in the accent (10 % fill, a
+    1.5 px outline, corners about the glass's own), only on the panel it
     would land on, sliding from target to target (`snap.rs`): **the panel**
     (anywhere in its middle), **a half** (within 22 % of its left, right or
     bottom edge; the band on the hinge side that is not the hinge's own is
     its inner half; only when another window is there to share it with),
     **the other panel** (within `snap_hinge_band`, 40 px, of the hinge-side
-    edge, or in the gap: the picture itself goes over to the other panel
-    ahead of the finger, 16 px inside its hinge-side edge, so the window is
-    seen crossing although the finger cannot follow), **both panels** only
+    edge, or in the gap: the picture goes over ahead of the finger, to
+    the middle of the place it would get, at 80 % of it and one size
+    whatever the finger's height, so the window is seen landing although
+    the finger cannot follow; over the span pad likewise in the middle of
+    both), **both panels** only
     on the **span pad**: a rounded accent pad with a two-panels icon drawn
-    across the hinge while something is carried, from 58 % to 80 % of the
-    panels' height (`snap_pad_from`, `snap_pad_to`), the hinge band's width
-    on each side; it lights up under the finger. Let go, it flies from the
+    across the hinge while something is carried, at the very top, from 2 % to 16 % of the
+    panels' height (`snap_pad_from`, `snap_pad_to`; for a window carried by
+    its top only once the finger has been lower, and a throw past it goes to
+    the other panel), the hinge band's width
+    on each side; it lights up under the finger. **The window already there
+    makes room while the finger is over the target** (`DuoWc::make_way`): to
+    the other half for a split, to the other panel where the two change places
+    (a swipe up), and back when the finger leaves; its client is asked for
+    nothing until the lift. Let go, it flies from the
     picture to its new place on a spring, from the lift on: the picture's
     own spring goes on to the new place at its speed, nothing waits (the
     client is configured at once; its old buffer is stretched until the new
@@ -389,6 +460,17 @@ notifications, dock, lock screen client, the overview's card labels) is
     panel lifts exactly there (the touchscreens are separate), every such
     carry ended up spanning (the owner's report); the target showed on both
     panels and the picture stopped at the edge.
+  - **The shell makes way**: a window that a drop, the overview, the control
+    socket or the double tap moves is announced like a new one (`window_front`,
+    `why: moved`), so an app grid open on that panel closes; the window flies
+    in front of it meanwhile.
+  - **`drop_target`** on the event stream says which target the finger has just
+    come over (`crate::events`), for a short vibration (the shell gives it).
+  - **The accent** is the palette of Settings > Appearance (`look.rs`, from
+    `~/.config/duo2/look.conf`: `palette = green|blue|amber|burgundy|grey`,
+    green without the file), read again when the file changes (inotify on its
+    directory). Also for the back arrow, the overview, the divider's handle
+    and laptop mode's keys.
   - **Across the hinge**: the two touchscreens are separate devices, so the
     finger lifts on one and may come down on the other. A carrying finger
     that lifts within `stitch_edge` (56 px) of its panel's hinge-side edge
@@ -485,8 +567,8 @@ notifications, dock, lock screen client, the overview's card labels) is
     front with the touched one focused (keyboard, on-screen keyboard). A
     new window opens in front of the pair, filling the panel, as before;
     the pair stays a pair behind it (as on Android).
-  - **The divider** (a 12 px black gap with a light pill handle; blue while
-    dragged) is the compositor's, shown while the pair is the front of its
+  - **The divider** (a 12 px black gap with a light pill handle; in the
+    accent while dragged) is the compositor's, shown while the pair is the front of its
     panel: a finger within 22 px of its line drags it (never delivered to a
     client), neither half under 20 %; let go with a half squeezed under 10 %
     and the split ends, the other window filling the panel.
@@ -502,14 +584,26 @@ notifications, dock, lock screen client, the overview's card labels) is
   - `get_state` shows each window's `tile` (left / right / top / bottom)
     and `splits`; the event stream's state has `splits` (`changed`:
     `split`).
+- **Small windows** (`small.rs` pure geometry, `smallwin.rs` live): an app in a frame of its own over
+  the panel's other windows and the home screen (the app menu's "Open as a small window", its
+  card's button in the overview,
+  letting a carried window or card go on the pad at the top of the panel (`snap::small_pad`), `duoctl small_window ID [on|off]`; `small` in the window lists). At most 4; one more sends the
+  oldest home. Its bar moves it, also across the hinge (let go before it, it may stay lying there; a
+  finger that comes to the hinge sends it over to the other panel and goes on with it there), a throw takes it to the other panel, thrown or
+  pushed over an outer edge it is tucked away and a tab brings it back; the corner grip resizes; its
+  button or a double tap on the bar fills the panel. An app is asked for at least 400 px and drawn
+  scaled down (`client`). It does not count as the panel's front window (`topmost_on`): a swipe up,
+  home and a split work as without it. The on-screen keyboard moves it up while it is there. Not for
+  Android apps, desks (external display, laptop mode) and dialogs.
 - **Task overview** (`overview.rs` pure geometry and gesture rules,
   `taskview.rs` the live part, `icons.rs` its buttons). Opened on EVERY lit
   panel at once by a swipe up that holds, the status bar's windows button,
   the dock, or `duoctl overview`. Each panel shows its own windows (front
   first; on the first lit panel also spanning windows and windows of a dark
-  panel) as cards below the status bar, in a grid of 1 to 3 columns, scaled
-  alike (at most 0.6), the front window framed in blue; room is kept at the
-  bottom for the dock. The pictures are the windows' own buffers scaled into
+  panel) as cards below the status bar: the front one large (the stage, at most
+  0.72 of its size), the others small (at most 0.3) in a row below it; a split or a spanning window is
+  one card. Name and buttons stand above the picture; room is kept at the bottom for the shell's
+  "Close all" and the dock. The pictures are the windows' own buffers scaled into
   the card (`RescaleRenderElement` + `CropRenderElement`), so they stay live;
   the close (X) and move (arrow towards the other panel) buttons are drawn by
   duo-wc into memory (no image files, no font). On a card:
@@ -537,8 +631,8 @@ notifications, dock, lock screen client, the overview's card labels) is
     on the other panel carries on with it (the stitching), and it may go to
     a half there. Both panels only on the span pad;
   - **carry it to a half of the panel** (let go within 30 % of the area's
-    left, right or bottom edge; a see-through blue half shows where it
-    goes), or **hold it still 350 ms** to pick it up (a blue frame) and
+    left, right or bottom edge; a field in the accent shows where it
+    goes), or **hold it still 350 ms** to pick it up (an accent frame) and
     then carry it anywhere, the top too (a quick swipe up still closes):
     the window shares the panel with another one there (a split, above:
     with the panel's front window, or it changes sides in its pair, or
@@ -756,6 +850,10 @@ notifications, dock, lock screen client, the overview's card labels) is
   the active panel's front window, except the power key (below) and the
   volume keys. While the screen is dark a key press is dropped, and so is its
   release. Ctrl+Alt+Backspace quits.
+- **The screenshot keys**: the power key and volume down together (the second
+  within 0.5 s of the first) while the screen is lit and not locked:
+  `{"event":"screenshot_keys","output":"DSI-1","volume_stepped":true}` to the shell,
+  which takes the picture; the screen stays on, and the volume's step is taken back.
 - **Volume keys** (KEY_VOLUMEUP from `gpio-keys`, KEY_VOLUMEDOWN from the
   PMIC's `pmic_resin`, KEY_MUTE from a plugged keyboard) are the shell's:
   never delivered to a client, announced on the event stream, press and
@@ -1209,6 +1307,7 @@ duoctl subscribe                    # print the event stream (Ctrl+C ends)
 duoctl expect_window DSI-2          # the next new window opens on DSI-2
 duoctl activate_window org.gnome.TextEditor   # or a window id
 duoctl set_edge_swipe off           # every touch to the apps (until restart)
+duoctl set_gesture_handle off       # no bar at the bottom of the panels (until restart)
 duoctl overview [open|close|toggle] # the task overview on every lit panel
 duoctl close_window <id>|<app-id>   # ask a window to close (the overview's X)
 duoctl set_atomic_wake off          # wake panels the old way (one blocking modeset each)
@@ -1500,7 +1599,7 @@ external display and the desktop mode.
   connected display is brought up on a CRTC no panel holds, in its
   preferred mode (or, when that is below 50 Hz, the largest smooth one:
   `choose_mode`), at a scale from the size its EDID reports
-  (`auto_scale`: 1 for a 24-27" 1080p / 1440p monitor, 2 for a 4K TV),
+  (`auto_scale`: 1 for a 24-27" 1080p / 1440p monitor, 1.5 for a 1080p and 3 for a 4K TV: read from a sofa),
   to the right of the panels, top-aligned, as a `wl_output` named DP-1.
   It is lit by the power rules alone (blanked with the panels, woken with
   them); no pose has it. Unplugged: its windows go back to the panel they
@@ -1602,11 +1701,26 @@ there; the panels stay a phone, or one is laptop mode's keyboard) or a
   `set_display`; remembered, also `set_external on_connect`); `desk` or
   `mirror` without asking. Switch a connected display any time:
   `set_display [output] desk|mirror` (the shell's quick menu Display tile).
-  The two settings are duo-wc's own, in `$XDG_STATE_HOME/duo-wc/external`
+- **The picture** (`set_external scale | mode | margin | side`, Duo Settings
+  > External display): the scale (`auto` or 1 to 4), the mode (one of the
+  display's own, `displays.connected[].modes`), a **margin** for a TV that
+  cuts the edges off (0 to 10 % of each side: the taskbar, the app menu, the
+  windows and a mirror's picture keep clear of it, the wallpaper does not),
+  and the side the display stands on (`right`, `left`, `above`, `below`: the
+  pointer goes over that edge; the panels make room, nothing is ever at a
+  negative place). Another scale or mode brings the display up anew, its use
+  and its windows kept (`ext_restart`).
+- **The phone as its keyboard** (`external_input`, `set_external input
+  on|off`, on by default; the question on the phone offers it too): a desk
+  without a mouse turns laptop mode on (`Origin::Display`), its pointer on
+  the display; it ends with the desk.
+- These settings are duo-wc's own, in `$XDG_STATE_HOME/duo-wc/external`
   (over duo-wc.conf's keys), like laptop mode's.
 - **The state**: `displays` (change `displays`): `on_connect`, `mirror`,
+  `scale` (null: automatic), `mode`, `margin`, `side`, `input`,
   and `connected`: `output`, `name`, `use` (`desk` / `mirror`), `asking`,
-  `mirrors` (the panels it shows now). The `display` event carries `use`
+  `mirrors` (the panels it shows now), and its own `scale`, `mode`, `modes`
+  and `margin` (px) now. The `display` event carries `use`
   and `asking` too.
 
 ```sh
@@ -1660,8 +1774,12 @@ live one, `kbdlayout.rs` the seat's keyboard layouts.
   border, Super + left / right button) and **by a finger**: a title bar
   dragged with a finger moves the window (the client's `xdg_toplevel.move`
   from a touch), a border dragged with one resizes it, and the top of a
-  window without a title bar, held, moves it too (no snap targets, no
-  carry to the other panel: it floats). A tap still taps; the edge swipes
+  window without a title bar, held, moves it too (no carry to the other
+  panel: it floats). Dragged to the left or right edge it takes that half,
+  to the top the whole room: a field shows the place before it is let go
+  (`desk::snap_at`, within 6 px of the edge for the pointer, 28 px for a
+  finger), and the window flies there. The first window opens in the middle;
+  a later one takes the first step of the cascade that is free. A tap still taps; the edge swipes
   and the task overview are there (the overview on the desk only). The
   windows that were on the keyboard panel or across both panels move
   there (their places kept for the way back), new windows open there, a
@@ -1683,6 +1801,15 @@ live one, `kbdlayout.rs` the seat's keyboard layouts.
   dock stands there as a **taskbar** (that desk's windows, the pinned apps,
   the app grid). The idle timeout while laptop mode is on is
   `external_idle_timeout` (600 s), as at a desk.
+- **Turning it on and off** is one movement: the windows fly to their new
+  places, the keyboard panel comes out from under its ground with the keys
+  rising into place (and the phone's own picture the same way back). With
+  less motion everything is in its place at once.
+- **The touchpad**: one finger moves the pointer, a tap clicks, two fingers
+  tapped right-click, two fingers scroll; **three fingers** up open the
+  overview (down closes it), sideways bring the next or the last window to
+  the front. On the overview the pointer is a finger: a click picks a card,
+  a press held carries it.
 - **The keyboard panel** shows duo-wc's keys and touchpad and nothing else
   (no window, no bar, no dock, no home screen, no wallpaper: its layer
   surfaces are kept mapped but not drawn and get no frame callbacks; an
@@ -1696,16 +1823,16 @@ live one, `kbdlayout.rs` the seat's keyboard layouts.
   shifted label; duo-wc has no fonts). Locked, the lock screen shows there
   as on any panel. Every touch there is duo-wc's (never an app's, no edge
   swipe; the pen is a finger there, never a tablet client's): on a key it is a key, on the touchpad the pointer, beside them
-  (the palm rest) nothing. Drawn: a blue-black background, the caps as
-  rounded dark-glass boxes (`fx.rs`), the layout key's cap tinted blue, a
+  (the palm rest) nothing. Drawn, all in the palette's colours: the ground, the caps as
+  rounded boxes (`fx.rs`), the layout key's cap tinted with the accent, a
   pressed key in the accent colour, a latched modifier and Caps Lock
   ringed, the touchpad a rounded field (lighter while touched).
 - **The keys** (`laptop::rows`, six rows of 15 units, by their place: evdev
-  codes): Esc, F1-F12, Home, End, Del and the exit key; then the keyboard
+  codes): Esc, F1-F12, Home, End, PgUp, PgDn and the exit key; then the keyboard
   of the layout in force **as on a physical one**: the digit row with
   Backspace; Tab, the letters; Caps Lock, the letters; Shift, the letters,
-  Shift; Ctrl, Super, Alt, space, AltGr (or Alt), the **layout key**, Ctrl
-  and the arrows (up and down sharing one cell). An **ISO** board (102
+  a narrow Shift, the up arrow, Del; Ctrl, Super, Alt, space, AltGr (or Alt),
+  the **layout key**, Ctrl and the other arrows (down right under up). An **ISO** board (102
   keys: the key left of Z, a two-row Enter, the key left of it on the home
   row) when the layout has a key of its own left of Z (Hungarian: í,
   German: <), else **ANSI** (US: backslash above a wide Enter): Hungarian
@@ -1717,12 +1844,12 @@ live one, `kbdlayout.rs` the seat's keyboard layouts.
   from the seat's names when laptop mode turns on and when the list of
   layouts changes): the symbol big, the shifted one small at the top left
   (a letter's capital: with Shift or Caps Lock the letter itself turns), the
-  AltGr one small at the bottom right in blue (with AltGr in force it is
+  AltGr one small at the bottom right in the accent (with AltGr in force it is
   the big one); a dead key shows its accent (´ ˝ ^). So every layout gets
   its own arrangement without a table. **Landscape** (the laptop posture):
-  the keys along the hinge (55 % of the panel's height, keys about as wide
+  the keys along the hinge (58 % of the panel's height, keys about as wide
   as tall: 49 logical px on a 757 x 538 panel, the F keys 0.8 of that), the
-  touchpad below them, centred, 52 %
+  touchpad below them, centred, 72 %
   of the width; **portrait**: the keys at the bottom (40 %), the touchpad
   above them, across. A finger hits the key whose cell it is in (the gaps
   between the caps belong to the keys); it stays that key until it lifts.
@@ -1985,7 +2112,7 @@ captured now), `idle_inhibit` (who keeps the screen from blanking by itself:
 (also when the cards move), `locked`, `windows`, `split`, `fullscreen`,
 `posture`, `ambient`, `home`, `carrying`, `proximity`, `ring`, `capture`,
 `idle_inhibit`. Edge swipes carry `edge`,
-`kind` (`short`, `long`, `home`, `hold`, `down`, `back`), `travel` and,
+`kind` (`peek`, `cancel`, `short`, `long`, `home`, `hold`, `down`, `back`), `travel` and,
 for a back, `to`. `force_close_request` (`window`, `app_id`, `title`,
 `output`) asks the shell to confirm a force close; `confirm_request` (`id`,
 `action`, `detail`, `output`) a question to the user, `confirm_closed`
@@ -2019,6 +2146,8 @@ sudo /usr/local/lib/duo-wc/tools/touch.py right tap 0.5 0.5           # panel fr
 sudo /usr/local/lib/duo-wc/tools/touch.py right swipe 0.5 0.995 0.5 0.7 300   # swipe up from the bottom edge
 sudo /usr/local/lib/duo-wc/tools/touch.py left taps 0.45,0.698 0.25,0.698     # several taps (keyboard keys)
 sudo /usr/local/lib/duo-wc/tools/touch.py right swipehold 0.5 0.996 0.5 0.75 250 600   # swipe up and hold: overview
+sudo /usr/local/lib/duo-wc/tools/touch.py left path 0.5,0.995 0.5,0.7,250 0.9,0.65,80   # up, then a flick to the other panel
+sudo /usr/local/lib/duo-wc/tools/touch.py left path 0.5,0.995 0.9,0.99,200    # along the handle: the window used before
 sudo /usr/local/lib/duo-wc/tools/touch.py left liftdrag 0.25 0.47 0.5 0.1 400 600 2000  # hold, then drag: pick up a card
 sudo /usr/local/lib/duo-wc/tools/touch.py right dtap 0.5 0.075                # a double tap (a window's top)
 sudo /usr/local/lib/duo-wc/tools/touch.py left cross 0.5 0.075 0.985 0.4 right 0.015 0.42 0.5 0.4 60 600 400

@@ -162,6 +162,8 @@ pub enum Origin {
     Manual,
     /// The laptop posture (`laptop_auto`).
     Auto,
+    /// An external display's desk without a mouse (`external_input`).
+    Display,
 }
 
 /// What the posture rule asks for.
@@ -289,6 +291,8 @@ pub mod code {
     pub const RIGHT: u32 = 106;
     pub const END: u32 = 107;
     pub const DOWN: u32 = 108;
+    pub const PAGEUP: u32 = 104;
+    pub const PAGEDOWN: u32 = 109;
     pub const DELETE: u32 = 111;
     pub const LEFTMETA: u32 = 125;
 }
@@ -327,16 +331,11 @@ pub enum Kind {
     Layout,
 }
 
-/// Which part of its cell a key takes (the up and down arrows share one;
-/// an ISO board's Enter is two rows tall).
+/// How tall a key is (an ISO board's Enter is two rows tall).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
-    /// All of it.
+    /// Its row.
     Whole,
-    /// The upper half.
-    Top,
-    /// The lower half.
-    Bottom,
     /// Its row and the one below (the row below leaves its room free).
     Tall,
 }
@@ -481,9 +480,10 @@ pub fn rows(form: Form) -> Vec<Vec<KeyDef>> {
     ];
     top.extend(fkeys.iter().map(|&(id, code, label)| key(id, code, label, 0.8)));
     top.extend([
-        key("home", HOME, "Home", 1.1),
-        key("end", END, "End", 1.1),
-        key("delete", DELETE, "Del", 1.1),
+        key("home", HOME, "Home", 0.825),
+        key("end", END, "End", 0.825),
+        key("pageup", PAGEUP, "PgUp", 0.825),
+        key("pagedown", PAGEDOWN, "PgDn", 0.825),
     ]);
     top.push(KeyDef { id: "exit", code: 0, label: "⌨", units: 1.1, kind: Kind::Exit, part: Part::Whole });
 
@@ -517,7 +517,10 @@ pub fn rows(form: Form) -> Vec<Vec<KeyDef>> {
         z.push(modkey("shift_l", LEFTSHIFT, "Shift", 2.25, ModKind::Shift));
     }
     z.extend(Z_KEYS.iter().map(|&(id, c)| ch(id, c)));
-    z.push(modkey("shift_r", RIGHTSHIFT, "Shift", 2.75, ModKind::Shift));
+    // The up arrow over the down arrow, each a whole key.
+    z.push(modkey("shift_r", RIGHTSHIFT, "⇧", 0.75, ModKind::Shift));
+    z.push(key("up", UP, "↑", 1.0));
+    z.push(key("delete", DELETE, "Del", 1.0));
 
     let space = vec![
         modkey("ctrl_l", LEFTCTRL, "Ctrl", 1.25, ModKind::Ctrl),
@@ -528,8 +531,7 @@ pub fn rows(form: Form) -> Vec<Vec<KeyDef>> {
         KeyDef { id: "layout", code: 0, label: "", units: 1.0, kind: Kind::Layout, part: Part::Whole },
         modkey("ctrl_r", RIGHTCTRL, "Ctrl", 1.25, ModKind::Ctrl),
         key("left", LEFT, "←", 1.0),
-        KeyDef { id: "up", code: UP, label: "↑", units: 1.0, kind: Kind::Key, part: Part::Top },
-        KeyDef { id: "down", code: DOWN, label: "↓", units: 0.0, kind: Kind::Key, part: Part::Bottom },
+        key("down", DOWN, "↓", 1.0),
         key("right", RIGHT, "→", 1.0),
     ];
     vec![top, digits, q, a, z, space]
@@ -735,7 +737,7 @@ pub fn layout(w: f64, h: f64, form: Form) -> Layout {
     let unit = (w - 2.0 * MARGIN) / ROW_UNITS;
     let rows_n = ROW_COUNT as f64;
     let row_h = if landscape {
-        ((h * 0.55 - 2.0 * MARGIN) / rows_n).clamp(30.0, 56.0)
+        ((h * 0.58 - 2.0 * MARGIN) / rows_n).clamp(30.0, 56.0)
     } else {
         ((h * 0.40 - 2.0 * MARGIN) / rows_n).clamp(30.0, 52.0)
     };
@@ -746,33 +748,20 @@ pub fn layout(w: f64, h: f64, form: Form) -> Layout {
     for (r, row) in rows(form).into_iter().enumerate() {
         let y = board_y + r as f64 * row_h;
         let mut x = MARGIN;
-        let mut last_w = 0.0;
         for def in row {
-            // A key of zero width shares the cell before it (the down arrow
-            // under the up arrow).
-            let (cx, cw) = if def.units == 0.0 { (x - last_w, last_w) } else { (x, def.units * unit) };
+            let cw = def.units * unit;
             let cell = match def.part {
-                Part::Whole => Rect::new(cx, y, cw, row_h),
-                Part::Tall => Rect::new(cx, y, cw, 2.0 * row_h),
-                Part::Top => Rect::new(cx, y, cw, row_h / 2.0),
-                Part::Bottom => Rect::new(cx, y + row_h / 2.0, cw, row_h / 2.0),
+                Part::Whole => Rect::new(x, y, cw, row_h),
+                Part::Tall => Rect::new(x, y, cw, 2.0 * row_h),
             };
-            let half = GAP / 2.0;
-            let cap = match def.part {
-                Part::Whole | Part::Tall => cell.inset(half),
-                Part::Top => Rect::new(cell.x + half, cell.y + half, cell.w - GAP, cell.h - half - 1.0),
-                Part::Bottom => Rect::new(cell.x + half, cell.y + 1.0, cell.w - GAP, cell.h - half - 1.0),
-            };
-            if def.units > 0.0 {
-                x += cw;
-                last_w = cw;
-            }
+            let cap = cell.inset(GAP / 2.0);
+            x += cw;
             keys.push(Key { def, cell, cap });
         }
     }
     let touchpad = if landscape {
         let top = board_y + board_h + SPACING;
-        let tw = (w * 0.52).min(w - 2.0 * MARGIN);
+        let tw = (w * 0.72).min(w - 2.0 * MARGIN);
         Rect::new((w - tw) / 2.0, top, tw, (h - MARGIN - 4.0 - top).max(0.0))
     } else {
         let bottom = board_y - SPACING;
@@ -1322,7 +1311,7 @@ mod tests {
             assert!(k.cell.x >= 0.0 && k.cell.x + k.cell.w <= w + 1e-6, "{}", k.def.id);
             assert!(k.cell.y >= 0.0 && k.cell.y + k.cell.h <= h + 1e-6, "{}", k.def.id);
         }
-        // No two cells overlap (the down arrow is under the up arrow).
+        // No two cells overlap.
         for (i, a) in l.keys.iter().enumerate() {
             for b in &l.keys[i + 1..] {
                 let ox = (a.cell.x + a.cell.w).min(b.cell.x + b.cell.w) - a.cell.x.max(b.cell.x);
@@ -1412,7 +1401,7 @@ mod tests {
         let gap_x = q.cap.x + q.cap.w + GAP / 4.0;
         let hit = l.key_at(gap_x, q.cap.center().1).map(|i| l.keys[i].def.id);
         assert!(hit == Some("ad01") || hit == Some("ad02"), "{hit:?}");
-        // Up and down share one cell, one above the other.
+        // Up is right above down.
         let up = &l.keys[l.index_of("up").unwrap()];
         let down = &l.keys[l.index_of("down").unwrap()];
         assert_eq!((up.cell.x, up.cell.w), (down.cell.x, down.cell.w));

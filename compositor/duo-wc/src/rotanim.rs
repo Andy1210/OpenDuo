@@ -487,7 +487,7 @@ impl Gfx {
 
     /// Whether the animation can run (its shader compiled, or not tried).
     pub fn usable(&self) -> bool {
-        !self.failed && self.rotate_ms > 0
+        !self.failed && self.rotate_ms > 0 && !crate::look::less_motion()
     }
 
     /// How an animation runs.

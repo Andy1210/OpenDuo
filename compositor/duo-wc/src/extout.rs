@@ -107,6 +107,27 @@ impl ModeWish {
     }
 }
 
+impl std::fmt::Display for ModeWish {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ModeWish::Auto => f.write_str("auto"),
+            ModeWish::Preferred => f.write_str("preferred"),
+            ModeWish::Size { w, h, refresh: Some(hz) } => write!(f, "{w}x{h}@{hz}"),
+            ModeWish::Size { w, h, refresh: None } => write!(f, "{w}x{h}"),
+        }
+    }
+}
+
+/// The modes a display can be given, as Settings lists them: the largest
+/// first, each once, no interlaced one.
+pub fn mode_names(modes: &[ModeInfo]) -> Vec<String> {
+    let mut usable: Vec<&ModeInfo> = modes.iter().filter(|m| !m.interlaced).collect();
+    usable.sort_by_key(|m| std::cmp::Reverse((m.w as u32 * m.h as u32, m.w, m.refresh)));
+    let mut names: Vec<String> = usable.iter().map(|m| format!("{}x{}@{}", m.w, m.h, m.refresh)).collect();
+    names.dedup();
+    names
+}
+
 /// What [`choose_mode`] needs of a mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModeInfo {
@@ -178,8 +199,8 @@ pub fn choose_mode(modes: &[ModeInfo], wish: &ModeWish) -> Option<usize> {
 /// The scale for a display of `px` physical pixels that reports `mm`
 /// millimetres (EDID; None or tiny: unknown):
 ///
-/// - a TV (40" and up, wider than 900 mm): by its pixels alone, as a
-///   1080p screen seen from a sofa: 1 at 1080p, 2 at 2160p;
+/// - a TV (40" and up, wider than 900 mm): by its pixels alone, to be read
+///   from a sofa: 720 lines of room (1.5 at 1080p, 3 at 2160p);
 /// - a monitor: its density over 110 dpi (a 24" 1080p, a 27" 1440p: 1; a
 ///   27" 4K: 1.5; a 15.6" 4K portable: 2.5);
 /// - unknown: 2 from 2160 lines up, else 1.
@@ -188,7 +209,7 @@ pub fn choose_mode(modes: &[ModeInfo], wish: &ModeWish) -> Option<usize> {
 pub fn auto_scale(px: (u16, u16), mm: Option<(u32, u32)>) -> f64 {
     let (w, h) = (px.0 as f64, px.1 as f64);
     let raw = match mm.filter(|(wm, hm)| *wm >= 100 && *hm >= 60) {
-        Some((wm, _)) if wm > 900 => h / 1080.0,
+        Some((wm, _)) if wm > 900 => h / 720.0,
         Some((wm, _)) => (w / (wm as f64 / 25.4)) / 110.0,
         None => {
             if h >= 2000.0 {
@@ -336,6 +357,8 @@ pub struct Ext {
     /// The name each display gives itself (EDID), for the log and the
     /// control socket.
     pub names: HashMap<String, String>,
+    /// The modes of each display that is up ([`mode_names`]).
+    pub modes: HashMap<String, Vec<String>>,
     /// The panel each window on a display came from (where it goes back).
     pub homes: HashMap<u64, String>,
     /// The settle timer after a hotplug event.
@@ -380,6 +403,21 @@ fn desk_shown(
 ) -> Rectangle<i32, Logical> {
     let local = if fullscreen { (0, 0, g.size.w, g.size.h) } else { frame.shown(area) };
     Rectangle::new((g.loc.x + local.0, g.loc.y + local.1).into(), (local.2, local.3).into())
+}
+
+/// An app on the right half that will not be as narrow as a half reaches over
+/// the middle, not off the desk, whose left edge (global) is `left`.
+fn kept_on(
+    window: &Window,
+    mut rect: Rectangle<i32, Logical>,
+    frame: &Frame,
+    fullscreen: bool,
+    left: i32,
+) -> Rectangle<i32, Logical> {
+    if !fullscreen && frame.snap == Some(crate::desk::Snap::Right) {
+        rect.loc.x = crate::desk::right_half_x(rect.loc.x, rect.size.w, min_size(window).0, left);
+    }
+    rect
 }
 
 impl DuoWc {
@@ -461,9 +499,86 @@ impl DuoWc {
         Ok(out)
     }
 
+    /// The displays again, with another mode or scale: each used as before,
+    /// its windows on it again.
+    pub fn ext_restart(&mut self) {
+        let up: Vec<String> = self.outputs.iter().map(|o| o.name()).filter(|n| is_external(n)).collect();
+        if up.is_empty() {
+            return;
+        }
+        let windows: Vec<(Window, String, Option<String>)> = self
+            .space
+            .elements()
+            .filter_map(|w| match &*window_data(w).placement.borrow() {
+                Placement::Output(name) if is_external(name) => {
+                    Some((w.clone(), name.clone(), self.ext.homes.get(&window_data(w).id).cloned()))
+                }
+                _ => None,
+            })
+            .collect();
+        let uses = self.ext.uses.clone();
+        let asking = self.ext.asking.clone();
+        for name in &up {
+            self.ext_remove(name, "another mode or scale");
+        }
+        self.ext_scan("another mode or scale");
+        for name in &up {
+            if self.output_by_name(name).is_none() {
+                continue;
+            }
+            if let Some(used) = uses.get(name).filter(|_| !asking.contains(name)) {
+                if let Err(err) = self.set_display_use(Some(name.clone()), *used) {
+                    warn!(output = name, ?err, "the display is not used as before");
+                }
+            }
+        }
+        for (window, name, home) in windows {
+            if self.is_desk_output(&name) && self.output_by_name(&name).is_some() {
+                if let Some(home) = home {
+                    self.ext.homes.insert(window_data(&window).id, home);
+                }
+                self.set_placement(&window, Placement::Output(name));
+            }
+        }
+    }
+
+    /// `zone` (on `output`, in its frame) without the edge a TV cuts off
+    /// (`external_margin`); a panel's as it is.
+    pub fn within_margin(
+        &self,
+        output: &smithay::output::Output,
+        zone: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        if self.ext.display.margin == 0 || !is_external(&output.name()) {
+            return zone;
+        }
+        let Some(size) = self.space.output_geometry(output).map(|g| g.size) else {
+            return zone;
+        };
+        let (x, y) = self.ext.display.margins((size.w as f64, size.h as f64));
+        let (x, y) = (x.round() as i32, y.round() as i32);
+        let safe = Rectangle::new((x, y).into(), (size.w - 2 * x, size.h - 2 * y).into());
+        zone.intersection(safe).unwrap_or(zone)
+    }
+
+    /// The phone as a desk's keyboard and touchpad (`external_input`):
+    /// laptop mode when a display `came` into use as a desk and nothing
+    /// else drives the pointer, its end with the last desk or the setting.
+    pub fn display_input(&mut self, came: bool) {
+        use crate::laptop::Origin;
+        let desk = self.outputs.iter().any(|o| is_external(&o.name()) && self.is_desk_output(&o.name()));
+        if came && desk && self.ext.display.input && self.pointer.devices.is_empty() {
+            if let Err(err) = self.set_laptop(true, Origin::Display) {
+                info!(%err, "the phone is not the desk's keyboard");
+            }
+        } else if !(desk && self.ext.display.input) && self.laptop.on == Some(Origin::Display) {
+            let _ = self.set_laptop(false, Origin::Display);
+        }
+    }
+
     fn ext_add(&mut self, name: &str, handle: connector::Handle) -> anyhow::Result<()> {
-        let wish = self.ext.config.mode.clone();
-        let (mode, crtc, mm, edid) = {
+        let wish = self.ext.display.mode.clone().unwrap_or_else(|| self.ext.config.mode.clone());
+        let (mode, crtc, mm, edid, names) = {
             let device = self.tty.device.as_ref().ok_or_else(|| anyhow!("no device opened"))?;
             let info = device.drm.get_connector(handle, false).context("get_connector")?;
             let modes: Vec<ModeInfo> = info.modes().iter().map(ModeInfo::of).collect();
@@ -480,10 +595,16 @@ impl DuoWc {
                 .find(|c| !used.contains(c))
                 .ok_or_else(|| anyhow!("no free CRTC"))?;
             let edid = crate::backend::connector_blob(&device.drm, handle, "EDID");
-            (mode, crtc, info.size(), edid)
+            (mode, crtc, info.size(), edid, mode_names(&modes))
         };
         let label = edid.as_deref().and_then(edid_name);
-        let scale = self.ext.config.scale.unwrap_or_else(|| auto_scale(mode.size(), mm));
+        let scale = self
+            .ext
+            .display
+            .scale
+            .unwrap_or(self.ext.config.scale)
+            .unwrap_or_else(|| auto_scale(mode.size(), mm));
+        self.ext.modes.insert(name.to_owned(), names);
         info!(
             output = name,
             display = label.as_deref().unwrap_or("?"),
@@ -537,6 +658,7 @@ impl DuoWc {
                 "use": used.name(), "asking": asking,
             }),
         );
+        self.display_input(used == crate::mirror::DisplayUse::Desk);
         Ok(())
     }
 
@@ -549,6 +671,7 @@ impl DuoWc {
         info!(output = name, why, "display disconnected");
         // A drag in progress ends (its window may be one of these).
         self.desk.drag = None;
+        self.desk.preview = None;
         // Its windows: back to a panel.
         let lit_panels: Vec<String> = self
             .layout_order()
@@ -588,6 +711,7 @@ impl DuoWc {
             self.display_handle.remove_global::<DuoWc>(global);
         }
         self.ext.names.remove(name);
+        self.ext.modes.remove(name);
         self.display_gone(name);
         self.space.unmap_output(&output);
         self.outputs.retain(|o| o.name() != name);
@@ -618,6 +742,7 @@ impl DuoWc {
             self,
             &serde_json::json!({ "event": "display", "output": name, "connected": false }),
         );
+        self.display_input(false);
     }
 
     /// The idle timeout of a desk (`external_idle_timeout`) while an
@@ -694,7 +819,8 @@ impl DuoWc {
         let zone = self.zone_without_osk(&output);
         let area = (zone.loc.x, zone.loc.y, zone.size.w, zone.size.h);
         let frame = self.desk.frames.get(&window_data(window).id)?;
-        Some(desk_shown(g, area, frame, *window_data(window).fullscreen.borrow()))
+        let fullscreen = *window_data(window).fullscreen.borrow();
+        Some(kept_on(window, desk_shown(g, area, frame, fullscreen), frame, fullscreen, g.loc.x + area.0))
     }
 
     /// Place a window of a display's desk (state::place): its own frame
@@ -736,6 +862,7 @@ impl DuoWc {
         *window_data(window).fit.borrow_mut() = None;
         *window_data(window).fit_from.borrow_mut() = None;
         let rect = desk_shown(g, area, &frame, fullscreen);
+        let rect = kept_on(window, rect, &frame, fullscreen, g.loc.x + area.0);
         if let Some(toplevel) = window.toplevel() {
             toplevel.with_pending_state(|state| {
                 state.size = Some(rect.size);
@@ -881,7 +1008,7 @@ impl DuoWc {
 
     /// Alt + Tab: the active output's windows, front first; the next one
     /// (or the last, `back`) to the front.
-    fn cycle_windows(&mut self, back: bool) -> bool {
+    pub(crate) fn cycle_windows(&mut self, back: bool) -> bool {
         let Some(output) = self.active_output() else {
             return false;
         };
@@ -889,7 +1016,9 @@ impl DuoWc {
             .space
             .elements()
             .rev()
-            .filter(|w| self.is_on(w, &output) && !self.is_minimized(w) && !self.is_accessory(w))
+            .filter(|w| {
+                self.is_on(w, &output) && !self.is_minimized(w) && !self.is_accessory(w) && !self.is_small(w)
+            })
             .cloned()
             .collect();
         if windows.len() < 2 {
@@ -1008,8 +1137,8 @@ mod tests {
         // 15.6" 4K portable (344 x 194): 2.5.
         assert_eq!(auto_scale((3840, 2160), Some((344, 194))), 2.5);
         // A 55" TV: by its lines.
-        assert_eq!(auto_scale((3840, 2160), Some((1210, 680))), 2.0);
-        assert_eq!(auto_scale((1920, 1080), Some((1210, 680))), 1.0);
+        assert_eq!(auto_scale((3840, 2160), Some((1210, 680))), 3.0);
+        assert_eq!(auto_scale((1920, 1080), Some((1210, 680))), 1.5);
         // EDID with only an aspect ratio (16 x 9 cm) or nothing.
         assert_eq!(auto_scale((1920, 1080), Some((16, 9))), 1.0);
         assert_eq!(auto_scale((3840, 2160), None), 2.0);

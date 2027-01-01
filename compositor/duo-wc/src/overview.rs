@@ -1,9 +1,12 @@
 //! The task overview: every window as a live picture, per panel.
 //!
 //! Opened on every lit panel at once (a swipe up from the bottom edge that
-//! stops and holds, the status bar's button, or `duoctl overview`). Each panel
-//! shows ITS windows (front first) as cards in a grid below the status bar;
-//! a window that spans is shown on the first lit panel. On a card:
+//! stops and holds, the status bar's button, or `duoctl overview`). It is a
+//! picture of what is on the screens: the windows in use shrink where they
+//! are and keep their arrangement ([`stage`]: one window, a split's two, one
+//! across both panels over the hinge), the panel's other windows stand below
+//! them, small ([`small`]; beside them on a panel on its side). On a home
+//! screen all of them are one grid ([`layout`]). On a card:
 //!
 //! - **tap**: switch to it (it comes to the front of its panel, which becomes
 //!   the active one) and the overview closes;
@@ -18,7 +21,7 @@
 //!   drag over both touchscreens, [`crate::stitch`]), a half of a panel (a
 //!   split with another window there, [`crate::split`]), both panels (let go
 //!   on the hinge). A see-through accent area shows the target meanwhile;
-//! - the arrow button at its top left: move it to the other panel.
+//! - the arrow button at the top left of one in use: move it to the other panel.
 //!
 //! A tap on the empty background closes the overview (back to what was in
 //! front).
@@ -37,23 +40,33 @@ pub const DOCK_RESERVE: f64 = 84.0;
 /// overview, not as the window itself.
 pub const MAX_SCALE: f64 = 0.6;
 
+/// The same for the windows in use, the largest things there.
+pub const STAGE_SCALE: f64 = 0.72;
+
+/// And for the small cards of the others.
+pub const SMALL_SCALE: f64 = 0.3;
+
+/// Kept free above the dock's room, when there is more than one window, for
+/// the shell's "Close all" (overviewmodel.py, `FOOT`, has to say the same).
+pub const FOOT: f64 = 44.0;
+
 /// The band above each card's picture for its label (the app's icon and the
 /// window's title, drawn by the shell from the event stream: duo-wc draws no
 /// text). It belongs to the card (a tap there switches to the window).
-pub const LABEL: f64 = 30.0;
+pub const LABEL: f64 = 38.0;
 
 /// The cards' corner radius (the picture is drawn with rounded corners).
 pub const CARD_RADIUS: f64 = 14.0;
 
-/// The round buttons on a card (diameter).
-pub const BUTTON: f64 = 40.0;
-/// How far the buttons sit in from the picture's top edges (inside it, so
-/// neighbouring cards' never meet), set by the corner radius: at 6 px (until
-/// 2026-11-12) a button nearly met the rounded corner and seemed to stick
-/// out of the card; three quarters of the radius keeps the disc
-/// clearly inside the curve, the gap along the corner's diagonal larger
-/// than along the edges.
-pub const BUTTON_INSET: f64 = CARD_RADIUS * 0.75;
+/// The round buttons on a card (diameter), at the right end of its label's
+/// band: over the picture they covered the top of every app.
+pub const BUTTON: f64 = 30.0;
+/// Between them, and to the label.
+const BUTTON_GAP: f64 = 8.0;
+/// The least a label is made for a button.
+const SMALLEST_LABEL: f64 = 30.0;
+/// How far beside a button a finger still means it.
+const BUTTON_SLOP: f64 = 6.0;
 
 /// A touch that moves less than this is a tap.
 pub const TAP_SLOP: f64 = 12.0;
@@ -63,8 +76,9 @@ pub const TAP_SLOP: f64 = 12.0;
 pub const CLOSE_DISTANCE: f64 = 90.0;
 const CLOSE_SHARE: f64 = 0.35;
 
-/// The most columns a panel's grid has.
+/// The most columns a panel's grid has, and one of small cards.
 const MAX_COLUMNS: usize = 3;
+const SMALL_COLUMNS: usize = 6;
 
 /// Hold a card this long without moving and it is picked up: then it can be
 /// carried anywhere, up too (a quick swipe up closes the window).
@@ -171,6 +185,9 @@ pub struct Card {
     pub close: Rect,
     /// The move button, when there is another panel to move to.
     pub move_to: Option<Rect>,
+    /// The button that makes it a small window (or, one already, fill its
+    /// panel).
+    pub small: Option<Rect>,
     /// The force-close button, when the window was asked to close and did
     /// not answer ([`FORCE_BUTTON`] across, in the picture's middle).
     pub force: Option<Rect>,
@@ -180,6 +197,53 @@ pub struct Card {
 pub const FORCE_BUTTON: f64 = 64.0;
 
 impl Card {
+    /// The card of a window with its picture at `thumb`.
+    fn new(id: u64, thumb: Rect, scale: f64, movable: bool) -> Card {
+        let y = thumb.y - LABEL + (LABEL - BUTTON) / 2.0;
+        let button =
+            |i: f64| Rect::new(thumb.x + thumb.w - BUTTON - i * (BUTTON + BUTTON_GAP), y, BUTTON, BUTTON);
+        let buttons = if movable { 2.0 } else { 1.0 };
+        let width = (thumb.w - buttons * (BUTTON + BUTTON_GAP)).max(1.0);
+        Card {
+            id,
+            thumb,
+            label: Rect::new(thumb.x, thumb.y - LABEL, width, LABEL),
+            scale,
+            close: button(0.0),
+            move_to: movable.then(|| button(1.0)),
+            small: None,
+            force: None,
+        }
+    }
+
+    /// With the small window's button, left of the others.
+    pub fn with_small(mut self) -> Card {
+        let step = BUTTON + BUTTON_GAP;
+        let last = self.move_to.unwrap_or(self.close);
+        // An app's icon at least stays beside it.
+        if self.small.is_none() && self.label.w - step >= SMALLEST_LABEL {
+            self.small = Some(last.offset(-step, 0.0));
+            self.label.w -= step;
+        }
+        self
+    }
+
+    /// The same card on its way: its picture at `thumb` now.
+    pub fn at(&self, thumb: Rect) -> Card {
+        let scale = self.scale * thumb.w / self.thumb.w.max(1.0);
+        let mut card = Card::new(self.id, thumb, scale, self.move_to.is_some());
+        if self.small.is_some() {
+            card = card.with_small();
+        }
+        card.force = self.force.map(|_| card.force_button());
+        card
+    }
+
+    /// Moved by `(dx, dy)`.
+    pub fn offset(&self, dx: f64, dy: f64) -> Card {
+        self.at(self.thumb.offset(dx, dy))
+    }
+
     /// The force-close button for this card (in its picture's middle).
     pub fn force_button(&self) -> Rect {
         let (cx, cy) = self.thumb.center();
@@ -194,9 +258,66 @@ pub fn area(panel_w: f64, panel_h: f64, top_inset: f64) -> Rect {
     Rect::new(0.0, top, panel_w, (panel_h - top - DOCK_RESERVE).max(0.0))
 }
 
-/// The share of the panels' height the row of spanning windows takes (of
-/// their width for the column of stacked panels).
-pub const SPAN_ROW_SHARE: f64 = 0.36;
+/// The share of a panel's area its windows in use get when others stand
+/// below (or beside) them; less when those are many.
+const STAGE_SHARE: f64 = 0.62;
+const STAGE_SHARE_MANY: f64 = 0.45;
+const MANY: usize = 4;
+
+/// The share of both panels' height a window across them takes, with others
+/// below it (of their width for the column of stacked panels).
+pub const SPAN_ROW_SHARE: f64 = 0.6;
+
+/// A panel's area as (the windows in use, the `others` small ones).
+pub fn stage_and_rest(area: Rect, others: usize) -> (Rect, Rect) {
+    if others == 0 {
+        return (area, Rect::new(area.x, area.y + area.h, area.w, 0.0));
+    }
+    let share = if others > MANY { STAGE_SHARE_MANY } else { STAGE_SHARE };
+    if area.w > area.h {
+        let w = (area.w * share).floor();
+        (Rect::new(area.x, area.y, w, area.h), Rect::new(area.x + w, area.y, area.w - w, area.h))
+    } else {
+        let h = (area.h * share).floor();
+        (Rect::new(area.x, area.y, area.w, h), Rect::new(area.x, area.y + h, area.w, area.h - h))
+    }
+}
+
+/// The windows in use as cards in `area`: their rectangles (any frame) all
+/// shrunk alike, so that they keep their arrangement; one below another
+/// moves down by the room for its label.
+pub fn stage(area: Rect, windows: &[(u64, Rect)], movable: bool) -> Vec<Card> {
+    if windows.is_empty() || area.w <= 0.0 || area.h <= 0.0 {
+        return Vec::new();
+    }
+    let x0 = windows.iter().map(|w| w.1.x).fold(f64::INFINITY, f64::min);
+    let y0 = windows.iter().map(|w| w.1.y).fold(f64::INFINITY, f64::min);
+    let x1 = windows.iter().map(|w| w.1.x + w.1.w).fold(f64::MIN, f64::max);
+    let y1 = windows.iter().map(|w| w.1.y + w.1.h).fold(f64::MIN, f64::max);
+    let above = |r: &Rect| windows.iter().filter(|o| o.1.y + o.1.h <= r.y + 1.0).count() as f64;
+    let labels = LABEL * (1.0 + windows.iter().map(|w| above(&w.1)).fold(0.0, f64::max));
+    let scale = ((area.w - 2.0 * GAP) / (x1 - x0).max(1.0))
+        .min((area.h - 2.0 * GAP - labels) / (y1 - y0).max(1.0))
+        .min(STAGE_SCALE);
+    if scale <= 0.0 {
+        return Vec::new();
+    }
+    let left = area.x + (area.w - (x1 - x0) * scale) / 2.0;
+    let top = area.y + (area.h - (y1 - y0) * scale - labels) / 2.0;
+    windows
+        .iter()
+        .map(|(id, r)| {
+            let y = top + LABEL * (1.0 + above(r)) + (r.y - y0) * scale;
+            let thumb = Rect::new(left + (r.x - x0) * scale, y, r.w * scale, r.h * scale);
+            Card::new(*id, thumb, scale, movable)
+        })
+        .collect()
+}
+
+/// The windows not in use: small cards.
+pub fn small(area: Rect, windows: &[(u64, f64, f64)]) -> Vec<Card> {
+    grid(area, windows, false, SMALL_SCALE, SMALL_COLUMNS)
+}
 
 /// Whether the first two areas are one above the other (the phone on its
 /// side: the hinge across), not side by side.
@@ -209,8 +330,8 @@ fn stacked(areas: &[Rect]) -> bool {
     overlap_x && !overlap_y
 }
 
-/// The canvas view: windows that span both panels get a row of their own
-/// across the top of both panels' areas (`areas`, global: their cards sit
+/// The canvas view: a window in use across both panels gets a row of its own
+/// (`share` of the height, 1 with nothing below it) across the top of both panels' areas (`areas`, global: their cards sit
 /// over the hinge, like the windows), the panels' own windows the rest of
 /// each area below it. Returns the row and each area below it.
 ///
@@ -219,7 +340,7 @@ fn stacked(areas: &[Rect]) -> bool {
 /// there), the panels' own windows to its right. Until 2026-11-15 they got
 /// the side-by-side row: it sat on the lower panel only, and the upper
 /// panel's area below it had no height, so none of its cards showed.
-pub fn split_for_span(areas: &[Rect]) -> (Rect, Vec<Rect>) {
+pub fn split_for_span(areas: &[Rect], share: f64) -> (Rect, Vec<Rect>) {
     if areas.is_empty() {
         return (Rect::new(0.0, 0.0, 0.0, 0.0), Vec::new());
     }
@@ -228,7 +349,7 @@ pub fn split_for_span(areas: &[Rect]) -> (Rect, Vec<Rect>) {
         let w = areas.iter().map(|a| a.w).fold(f64::INFINITY, f64::min);
         let y0 = areas.iter().map(|a| a.y).fold(f64::INFINITY, f64::min);
         let y1 = areas.iter().map(|a| a.y + a.h).fold(f64::MIN, f64::max);
-        let column_w = (w * SPAN_ROW_SHARE).floor();
+        let column_w = (w * share).floor();
         let column = Rect::new(left, y0, column_w, y1 - y0);
         let rest = areas
             .iter()
@@ -240,7 +361,7 @@ pub fn split_for_span(areas: &[Rect]) -> (Rect, Vec<Rect>) {
     let x1 = areas.iter().map(|a| a.x + a.w).fold(f64::MIN, f64::max);
     let top = areas.iter().map(|a| a.y).fold(f64::MIN, f64::max);
     let h = areas.iter().map(|a| a.h).fold(f64::INFINITY, f64::min);
-    let row_h = (h * SPAN_ROW_SHARE).floor();
+    let row_h = (h * share).floor();
     let row = Rect::new(x0, top, x1 - x0, row_h);
     let rest =
         areas.iter().map(|a| Rect::new(a.x, top + row_h, a.w, (a.y + a.h - top - row_h).max(0.0))).collect();
@@ -252,6 +373,16 @@ pub fn split_for_span(areas: &[Rect]) -> (Rect, Vec<Rect>) {
 /// centred; every window is scaled by the same factor. `movable` puts a move
 /// button on each card.
 pub fn layout(area: Rect, windows: &[(u64, f64, f64)], movable: bool) -> Vec<Card> {
+    grid(area, windows, movable, MAX_SCALE, MAX_COLUMNS)
+}
+
+fn grid(
+    area: Rect,
+    windows: &[(u64, f64, f64)],
+    movable: bool,
+    max_scale: f64,
+    max_columns: usize,
+) -> Vec<Card> {
     let n = windows.len();
     if n == 0 || area.w <= 0.0 || area.h <= 0.0 {
         return Vec::new();
@@ -260,14 +391,14 @@ pub fn layout(area: Rect, windows: &[(u64, f64, f64)], movable: bool) -> Vec<Car
     let max_h = windows.iter().map(|w| w.2).fold(1.0, f64::max);
 
     let mut best: Option<(f64, usize)> = None;
-    for columns in 1..=n.min(MAX_COLUMNS) {
+    for columns in 1..=n.min(max_columns) {
         let rows = n.div_ceil(columns);
         let cell_w = (area.w - (columns as f64 + 1.0) * GAP) / columns as f64;
         let cell_h = (area.h - (rows as f64 + 1.0) * GAP) / rows as f64 - LABEL;
         if cell_w <= 0.0 || cell_h <= 0.0 {
             continue;
         }
-        let scale = (cell_w / max_w).min(cell_h / max_h).min(MAX_SCALE);
+        let scale = (cell_w / max_w).min(cell_h / max_h).min(max_scale);
         if best.map(|(s, _)| scale > s + 1e-9).unwrap_or(true) {
             best = Some((scale, columns));
         }
@@ -292,13 +423,7 @@ pub fn layout(area: Rect, windows: &[(u64, f64, f64)], movable: bool) -> Vec<Car
             // The picture sits in the cell below the label band, the label
             // right above the picture.
             let cy = top + row * (cell_h + GAP) + LABEL + (cell_h - LABEL - th) / 2.0;
-            let thumb = Rect::new(cx, cy, tw, th);
-            let label = Rect::new(cx, cy - LABEL, tw, LABEL);
-            let close =
-                Rect::new(thumb.x + thumb.w - BUTTON_INSET - BUTTON, thumb.y + BUTTON_INSET, BUTTON, BUTTON);
-            let move_to =
-                movable.then(|| Rect::new(thumb.x + BUTTON_INSET, thumb.y + BUTTON_INSET, BUTTON, BUTTON));
-            Card { id: *id, thumb, label, scale, close, move_to, force: None }
+            Card::new(*id, Rect::new(cx, cy, tw, th), scale, movable)
         })
         .collect()
 }
@@ -310,6 +435,8 @@ pub enum Hit {
     Close(u64),
     /// A card's move button.
     Move(u64),
+    /// A card's small window button.
+    Small(u64),
     /// A card's force-close button.
     Force(u64),
     /// A card's picture.
@@ -336,6 +463,11 @@ pub fn hit(cards: &[Card], x: f64, y: f64) -> Hit {
                 return Hit::Move(card.id);
             }
         }
+        if let Some(button) = card.small {
+            if within_circle(button, x, y) {
+                return Hit::Small(card.id);
+            }
+        }
     }
     for card in cards {
         if card.thumb.contains(x, y) || card.label.contains(x, y) {
@@ -348,7 +480,7 @@ pub fn hit(cards: &[Card], x: f64, y: f64) -> Hit {
 /// Buttons are round, with a few px of grace around them for fingers.
 fn within_circle(button: Rect, x: f64, y: f64) -> bool {
     let (cx, cy) = button.center();
-    let r = button.w / 2.0 + 6.0;
+    let r = button.w / 2.0 + BUTTON_SLOP;
     (x - cx).powi(2) + (y - cy).powi(2) <= r * r
 }
 
@@ -438,19 +570,9 @@ pub fn release(drag: Drag, dx: f64, dy: f64, thumb_h: f64) -> Release {
     }
 }
 
-/// How long the cards take to fly from their windows to their places when
-/// the overview opens.
-pub const OPEN_MS: u64 = 180;
-
-/// Where a card is `t` (0..1) of the way through the opening: from its
-/// window's own rectangle `from` to its place `to`, easing out (fast, then
-/// settling).
-pub fn opening(from: Rect, to: Rect, t: f64) -> Rect {
-    let t = t.clamp(0.0, 1.0);
-    let e = 1.0 - (1.0 - t).powi(3);
-    let mix = |a: f64, b: f64| a + (b - a) * e;
-    Rect::new(mix(from.x, to.x), mix(from.y, to.y), mix(from.w, to.w), mix(from.h, to.h))
-}
+/// How long after opening the cards get their buttons (they are about in
+/// their places by then).
+pub const OPEN_MS: u64 = 220;
 
 /// How far up or down a card being swiped away is drawn for a finger `dy`
 /// from where it went down: with the finger upwards, a little of it
@@ -465,40 +587,41 @@ pub fn dismiss_alpha(dy: f64, thumb_h: f64) -> f32 {
     (1.0 - 0.7 * t) as f32
 }
 
+/// How see-through a card thrown away is with its top edge at `y`: from what
+/// the finger left it at (`from`: its top edge then, and that) to nothing at
+/// `to`, where its flight ends.
+pub fn thrown_alpha(from: (f64, f32), to: f64, y: f64) -> f32 {
+    let way = from.0 - to;
+    if way < 1.0 {
+        return 0.0;
+    }
+    from.1 * ((y - to) / way).clamp(0.0, 1.0) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const PANEL: (f64, f64) = (538.0, 757.0);
 
-    /// How far a point is inside a rectangle with rounded corners (negative:
-    /// outside): the distance to its outline.
-    fn inside_rounded(r: Rect, radius: f64, (x, y): (f64, f64)) -> f64 {
-        let (cx, cy) = r.center();
-        let qx = (x - cx).abs() - (r.w / 2.0 - radius);
-        let qy = (y - cy).abs() - (r.h / 2.0 - radius);
-        let outside = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
-        -outside
-    }
-
     #[test]
-    fn the_buttons_sit_inside_the_rounded_corners() {
-        // One card, two columns, three columns: the buttons keep their
-        // distance from the card's rounded outline, corners included.
+    fn the_buttons_stand_over_the_picture() {
         for n in [1u64, 2, 5] {
             let windows: Vec<_> = (1..=n).map(|id| (id, 538.0, 709.0)).collect();
             for card in layout(panel_area(), &windows, true) {
-                let buttons = std::iter::once(card.close).chain(card.move_to);
-                for b in buttons {
-                    // The disc's clearance: centre's distance to the outline
-                    // less its radius.
-                    let clearance = inside_rounded(card.thumb, CARD_RADIUS, b.center()) - b.w / 2.0;
-                    assert!(clearance >= BUTTON_INSET - 1e-9, "n = {n}: {clearance}");
-                    assert!(clearance >= 10.0, "n = {n}: {clearance}");
-                }
-                // The two buttons do not meet.
-                if let Some(m) = card.move_to {
-                    assert!(m.x + m.w < card.close.x, "n = {n}");
+                let (close, to) = (card.close, card.move_to.unwrap());
+                assert!(close.y >= card.label.y && close.y + close.h <= card.thumb.y, "n = {n}");
+                assert!((close.x + close.w - card.thumb.x - card.thumb.w).abs() < 1e-9);
+                // Neither they nor the label meet, a finger's grace included.
+                assert!(to.x + to.w + BUTTON_SLOP < close.x);
+                assert!(card.label.x + card.label.w <= to.x);
+                assert!(card.label.w > 40.0, "n = {n}");
+                let with = card.with_small();
+                if let Some(small) = with.small {
+                    assert!(small.x + small.w + BUTTON_SLOP < to.x && with.label.x + with.label.w <= small.x);
+                    let (x, y) = small.center();
+                    assert_eq!(hit(&[with], x, y), Hit::Small(card.id));
+                    assert_eq!(with.at(with.thumb), with);
                 }
             }
         }
@@ -587,7 +710,7 @@ mod tests {
     fn spanning_windows_get_a_row_over_the_hinge() {
         let left = Rect::new(0.0, 48.0, 538.0, 625.0);
         let right = Rect::new(564.0, 48.0, 538.0, 625.0);
-        let (row, rest) = split_for_span(&[left, right]);
+        let (row, rest) = split_for_span(&[left, right], SPAN_ROW_SHARE);
         assert_eq!((row.x, row.y, row.w), (0.0, 48.0, 1102.0));
         assert!((row.h - (625.0 * SPAN_ROW_SHARE).floor()).abs() < 1e-9);
         assert_eq!(rest.len(), 2);
@@ -598,7 +721,7 @@ mod tests {
         let cards = layout(row, &[(9, 1102.0, 709.0)], false);
         let c = cards[0];
         assert!(c.thumb.x < 538.0 && c.thumb.x + c.thumb.w > 564.0);
-        assert!(split_for_span(&[]).1.is_empty());
+        assert!(split_for_span(&[], 1.0).1.is_empty());
     }
 
     #[test]
@@ -668,16 +791,78 @@ mod tests {
     }
 
     #[test]
-    fn opening_goes_from_the_window_to_the_card() {
-        let from = Rect::new(0.0, 48.0, 538.0, 709.0);
-        let to = Rect::new(100.0, 200.0, 200.0, 260.0);
-        assert_eq!(opening(from, to, 0.0), from);
-        assert_eq!(opening(from, to, 1.0), to);
-        assert_eq!(opening(from, to, 3.0), to);
-        // Easing out: past half way at half the time.
-        let mid = opening(from, to, 0.5);
-        assert!(mid.x > 50.0 && mid.x < 100.0);
-        assert!(mid.w < (538.0 + 200.0) / 2.0);
+    fn a_thrown_card_goes_on_fading_from_where_the_finger_left_it() {
+        let left = dismiss_alpha(-120.0, 300.0);
+        assert_eq!(thrown_alpha((80.0, left), -300.0, 80.0), left);
+        let half = thrown_alpha((80.0, left), -300.0, -110.0);
+        assert!((half - left / 2.0).abs() < 1e-6);
+        assert_eq!(thrown_alpha((80.0, left), -300.0, -300.0), 0.0);
+        // Never more solid than it was, nor below nothing.
+        assert_eq!(thrown_alpha((80.0, left), -300.0, 95.0), left);
+        assert_eq!(thrown_alpha((80.0, left), -300.0, -310.0), 0.0);
+        // Swiped past the end already.
+        assert_eq!(thrown_alpha((-320.0, left), -300.0, -320.0), 0.0);
+    }
+
+    #[test]
+    fn windows_in_use_keep_their_arrangement() {
+        let (top, below) = stage_and_rest(panel_area(), 3);
+        // A split: left and right.
+        let cards = stage(
+            top,
+            &[(1, Rect::new(0.0, 48.0, 300.0, 709.0)), (2, Rect::new(306.0, 48.0, 232.0, 709.0))],
+            true,
+        );
+        let (a, b) = (cards[0].thumb, cards[1].thumb);
+        assert_eq!(a.y, b.y);
+        assert!((b.x - a.x - a.w - 6.0 * cards[0].scale).abs() < 1e-6);
+        assert!((a.w / b.w - 300.0 / 232.0).abs() < 1e-6);
+        // Top and bottom: the lower one's label has its room.
+        let cards = stage(
+            top,
+            &[(1, Rect::new(0.0, 48.0, 538.0, 350.0)), (2, Rect::new(0.0, 404.0, 538.0, 353.0))],
+            true,
+        );
+        assert!(cards[1].label.y >= cards[0].thumb.y + cards[0].thumb.h);
+        assert!(cards[1].thumb.y + cards[1].thumb.h <= top.y + top.h);
+        assert!(cards[0].label.y >= top.y);
+        // Alone it is the largest, and never as large as the window.
+        let (all, none) = stage_and_rest(panel_area(), 0);
+        assert_eq!((all, none.h), (panel_area(), 0.0));
+        let one = stage(all, &[(1, Rect::new(0.0, 48.0, 538.0, 709.0))], true)[0];
+        assert!((one.scale - STAGE_SCALE).abs() < 1e-9);
+        // The others are small, below, inside the panel, for any number.
+        for n in 1..=12u64 {
+            let (stage_area, rest) = stage_and_rest(panel_area(), n as usize);
+            let main = stage(stage_area, &[(99, Rect::new(0.0, 48.0, 538.0, 709.0))], true)[0];
+            let windows: Vec<_> = (1..=n).map(|id| (id, 538.0, 709.0)).collect();
+            let cards = small(rest, &windows);
+            assert_eq!(cards.len(), n as usize);
+            for c in &cards {
+                assert!(c.scale < main.scale && c.label.y >= main.thumb.y + main.thumb.h, "{n}");
+                assert!(c.thumb.x >= 0.0 && c.thumb.x + c.thumb.w <= 538.0);
+                assert!(c.thumb.y + c.thumb.h <= below.y + below.h);
+                assert!(c.move_to.is_none() && c.close.x > c.thumb.x);
+            }
+        }
+        assert!(stage(all, &[], true).is_empty());
+    }
+
+    #[test]
+    fn a_panel_on_its_side_has_the_others_beside() {
+        let (stage_area, rest) = stage_and_rest(area(757.0, 538.0, 48.0), 2);
+        assert_eq!(stage_area.y, rest.y);
+        assert_eq!(stage_area.x + stage_area.w, rest.x);
+    }
+
+    #[test]
+    fn a_card_on_its_way_keeps_its_buttons() {
+        let card = layout(panel_area(), &[(3, 538.0, 709.0)], true)[0];
+        assert_eq!(card.at(card.thumb), card);
+        let half = card.at(Rect::new(0.0, 0.0, card.thumb.w / 2.0, card.thumb.h / 2.0));
+        assert!((half.scale - card.scale / 2.0).abs() < 1e-9);
+        assert_eq!(half.close.x + half.close.w, half.thumb.w);
+        assert_eq!(card.offset(5.0, 6.0).label, card.label.offset(5.0, 6.0));
     }
 
     #[test]
@@ -829,7 +1014,7 @@ mod tests {
             let (rects, upper) = landscape(rotation);
             let lower = 1 - upper;
             let areas: Vec<Rect> = rects.iter().map(|r| area(r.w, r.h, 48.0).offset(r.x, r.y)).collect();
-            let (column, rest) = split_for_span(&areas);
+            let (column, rest) = split_for_span(&areas, SPAN_ROW_SHARE);
             // Down the left of both areas, across the hinge.
             assert_eq!(column.x, 0.0);
             assert!((column.w - (757.0 * SPAN_ROW_SHARE).floor()).abs() < 1e-9);
@@ -859,7 +1044,7 @@ mod tests {
         // Side by side: the row across the top, as before.
         let left = Rect::new(0.0, 48.0, 538.0, 625.0);
         let right = Rect::new(564.0, 48.0, 538.0, 625.0);
-        let (row, _) = split_for_span(&[left, right]);
+        let (row, _) = split_for_span(&[left, right], SPAN_ROW_SHARE);
         assert_eq!((row.x, row.y, row.w), (0.0, 48.0, 1102.0));
     }
 }

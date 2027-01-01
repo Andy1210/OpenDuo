@@ -39,6 +39,9 @@ pub const PANEL_SHARE: (f64, f64) = (0.86, 0.86);
 /// there (half on the left / right, maximized at the top).
 pub const SNAP_BAND: f64 = 6.0;
 
+/// The same for a finger, which covers the edge and cannot reach its last px.
+pub const SNAP_BAND_TOUCH: f64 = 28.0;
+
 /// Which edges a resize moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Edges {
@@ -200,18 +203,18 @@ pub fn edges_at(rect: Rect, x: f64, y: f64) -> Edges {
 }
 
 /// Where a moved window snaps when it is let go with the pointer at
-/// `(x, y)` (display frame): at the left or right edge a half, at the top
-/// the whole room, else nowhere.
-pub fn snap_at(x: f64, y: f64, display: (i32, i32)) -> Option<Snap> {
+/// `(x, y)` (display frame): within `band` of the left or right edge a
+/// half, of the top the whole room, else nowhere.
+pub fn snap_at(x: f64, y: f64, display: (i32, i32), band: f64) -> Option<Snap> {
     let (w, h) = (display.0 as f64, display.1 as f64);
     if !(0.0..=w).contains(&x) || !(0.0..=h).contains(&y) {
         return None;
     }
-    if y <= SNAP_BAND {
+    if y <= band {
         Some(Snap::Max)
-    } else if x <= SNAP_BAND {
+    } else if x <= band {
         Some(Snap::Left)
-    } else if x >= w - SNAP_BAND {
+    } else if x >= w - band {
         Some(Snap::Right)
     } else {
         None
@@ -257,6 +260,16 @@ impl Reachable for Rect {
         let x = clamp(x, ax - w + keep, ax + aw - keep);
         let y = clamp(y, ay, ay + ah - TITLE_STRIP);
         (x, y, w, h)
+    }
+}
+
+/// Where the right half's window begins: `x`, or further left when the app
+/// will not be narrower than `least`; never before `left`.
+pub fn right_half_x(x: i32, w: i32, least: i32, left: i32) -> i32 {
+    if least > w {
+        (x + w - least).max(left)
+    } else {
+        x
     }
 }
 
@@ -307,7 +320,28 @@ pub enum DragKind {
     Resize(Edges),
 }
 
+/// Where a dragged window would snap if it were let go now: a field that
+/// slides there from the window (display frame).
+#[derive(Debug, Clone)]
+pub struct Preview {
+    /// The display.
+    pub output: String,
+    /// The snap.
+    pub snap: Snap,
+    /// The field.
+    pub rect: crate::spring::RectSpring,
+}
+
 impl Drag {
+    /// How near an edge it snaps.
+    pub fn band(&self) -> f64 {
+        if self.touch.is_some() {
+            SNAP_BAND_TOUCH
+        } else {
+            SNAP_BAND
+        }
+    }
+
     /// The window's rectangle with the pointer at `at` (global space).
     pub fn rect(&self, at: (f64, f64), min: (i32, i32), area: Rect) -> Rect {
         let (dx, dy) = (at.0 - self.from.0, at.1 - self.from.1);
@@ -318,38 +352,63 @@ impl Drag {
     }
 }
 
+/// Where a window opened: the room there was, its step of the cascade.
+#[derive(Debug, Clone, Copy)]
+struct Opened {
+    area: Rect,
+    nth: usize,
+    rect: Rect,
+}
+
 /// The windows of the desks, by window id (every external display's: a
 /// window keeps its frame when it goes to a panel and comes back).
 #[derive(Debug, Default)]
 pub struct Desk {
     /// Each window's frame.
     pub frames: HashMap<u64, Frame>,
+    /// Where each opened, until it is moved.
+    opened: HashMap<u64, Opened>,
     /// The pointer drag in progress, if any.
     pub drag: Option<Drag>,
-    /// New windows opened on a desk so far (for the cascade).
-    pub opened: usize,
+    /// Where it would snap, while it is at an edge.
+    pub preview: Option<Preview>,
 }
 
 impl Desk {
     /// The frame of a window, made where a new window opens when it has none.
     pub fn frame_or_new(&mut self, id: u64, area: Rect, wanted: Option<(i32, i32)>) -> &mut Frame {
-        let nth = self.opened;
-        let mut made = false;
-        let frame = self.frames.entry(id).or_insert_with(|| {
-            made = true;
-            Frame { rect: initial_rect(area, wanted, nth), snap: None }
-        });
-        if made {
-            self.opened += 1;
+        if !self.frames.contains_key(&id) {
+            // The first step of the cascade no other window stands on: the
+            // first window is centred however many came and went before it.
+            let free = (0..16).find(|nth| {
+                let new = initial_rect(area, wanted, *nth);
+                !self.frames.values().any(|f| f.snap.is_none() && (f.rect.0, f.rect.1) == (new.0, new.1))
+            });
+            let nth = free.unwrap_or(self.frames.len());
+            let rect = initial_rect(area, wanted, nth);
+            self.frames.insert(id, Frame { rect, snap: None });
+            self.opened.insert(id, Opened { area, nth, rect });
+        } else if let Some(was) = self.opened.get(&id).copied().filter(|o| o.area != area) {
+            // The room changed (laptop mode came on while the status bar
+            // still took some of it): a window nobody moved opens again.
+            let frame = self.frames.get_mut(&id).expect("looked up");
+            if frame.rect == was.rect {
+                frame.rect = initial_rect(area, wanted, was.nth);
+                self.opened.insert(id, Opened { area, rect: frame.rect, ..was });
+            } else {
+                self.opened.remove(&id);
+            }
         }
-        frame
+        self.frames.get_mut(&id).expect("just made")
     }
 
     /// A window is gone.
     pub fn forget(&mut self, id: u64) {
         self.frames.remove(&id);
+        self.opened.remove(&id);
         if self.drag.as_ref().map(|d| d.window) == Some(id) {
             self.drag = None;
+            self.preview = None;
         }
     }
 }
@@ -359,6 +418,27 @@ mod tests {
     use super::*;
 
     const AREA: Rect = (0, 0, 1920, 1040);
+
+    #[test]
+    fn a_window_nobody_moved_opens_again_in_a_changed_room() {
+        let (under_a_bar, whole) = ((0, 48, 538, 661), (0, 0, 538, 709));
+        let mut desk = Desk::default();
+        // The size asked for is a share of the room.
+        let (small, big) = (Some((462, 568)), Some((462, 609)));
+        desk.frame_or_new(1, under_a_bar, small);
+        desk.frame_or_new(2, under_a_bar, small);
+        desk.frames.get_mut(&2).unwrap().rect.0 += 5;
+        let moved = desk.frames[&2].rect;
+        assert_eq!(desk.frame_or_new(1, whole, big).rect, initial_rect(whole, big, 0));
+        assert_eq!(desk.frame_or_new(2, whole, big).rect, moved);
+    }
+
+    #[test]
+    fn a_wide_app_on_the_right_half_stays_on_the_desk() {
+        assert_eq!(right_half_x(269, 269, 360, 0), 178);
+        assert_eq!(right_half_x(269, 269, 200, 0), 269);
+        assert_eq!(right_half_x(269, 269, 700, 0), 0);
+    }
 
     #[test]
     fn a_new_window_is_centred_at_a_share_of_the_room() {
@@ -483,12 +563,15 @@ mod tests {
     #[test]
     fn snaps_at_the_display_edges() {
         let d = (1920, 1080);
-        assert_eq!(snap_at(900.0, 2.0, d), Some(Snap::Max));
-        assert_eq!(snap_at(1.0, 500.0, d), Some(Snap::Left));
-        assert_eq!(snap_at(1919.0, 500.0, d), Some(Snap::Right));
-        assert_eq!(snap_at(900.0, 500.0, d), None);
+        assert_eq!(snap_at(900.0, 2.0, d, SNAP_BAND), Some(Snap::Max));
+        assert_eq!(snap_at(1.0, 500.0, d, SNAP_BAND), Some(Snap::Left));
+        assert_eq!(snap_at(1919.0, 500.0, d, SNAP_BAND), Some(Snap::Right));
+        assert_eq!(snap_at(900.0, 500.0, d, SNAP_BAND), None);
         // Off the display (on a panel): no snap here.
-        assert_eq!(snap_at(-10.0, 500.0, d), None);
+        assert_eq!(snap_at(-10.0, 500.0, d, SNAP_BAND), None);
+        // A finger need not reach the last pixels.
+        assert_eq!(snap_at(20.0, 500.0, d, SNAP_BAND), None);
+        assert_eq!(snap_at(20.0, 500.0, d, SNAP_BAND_TOUCH), Some(Snap::Left));
         assert_eq!(snapped(AREA, Snap::Left), (0, 0, 960, 1040));
         assert_eq!(snapped((0, 0, 1921, 1040), Snap::Right), (960, 0, 961, 1040));
     }
@@ -548,5 +631,7 @@ mod tests {
         assert_eq!((b.0 - a.0, b.1 - a.1), (CASCADE, CASCADE));
         desk.forget(1);
         assert!(!desk.frames.contains_key(&1));
+        // Its place is free again.
+        assert_eq!(desk.frame_or_new(3, AREA, Some((800, 600))).rect, a);
     }
 }

@@ -39,7 +39,6 @@ use smithay::backend::input::KeyState;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::element::{AsRenderElements, Id, Kind as ElementKind};
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::backend::renderer::utils::CommitCounter;
 use smithay::desktop::{layer_map_for_output, Window};
 use smithay::input::keyboard::Keycode;
 use smithay::output::Output;
@@ -47,8 +46,9 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::{Logical, Physical, Point, Rectangle};
 use tracing::{debug, info, warn};
 
-use crate::fx::{premul, RoundedBox, ACCENT};
+use crate::fx::{premul, RoundedBox};
 use crate::laptop::{self, AutoStep, Board, Ev, Kind, Layout, Menu, Mods, Origin};
+use crate::look::{accent, raised, veil};
 use crate::render::Element;
 use crate::state::{window_data, DuoWc, Placement};
 use crate::trackpad::{Out, Pad};
@@ -107,6 +107,70 @@ pub struct Laptop {
     menu: Option<Menu>,
     /// The layout in force when the keys last showed it.
     group_seen: u32,
+    /// The keyboard panel on its way in or out.
+    fade: Option<Fade>,
+}
+
+/// The keyboard panel changed what it is: what it shows now comes out from
+/// under its ground, the keys from a little lower.
+struct Fade {
+    output: String,
+    /// How much of the ground is still over it, in percent.
+    cover: crate::spring::Spring,
+    veil: Id,
+}
+
+/// How far below their place the keys start (logical px).
+const RISE: f64 = 36.0;
+
+impl Laptop {
+    fn fade_from(&mut self, output: &str) {
+        self.fade = Some(Fade {
+            output: output.to_owned(),
+            cover: crate::spring::Spring::new(
+                100.0,
+                0.0,
+                std::time::Instant::now(),
+                crate::spring::Params::SMOOTH,
+            ),
+            veil: Id::new(),
+        });
+    }
+
+    /// Whether the panel is still changing (every frame is drawn until not).
+    pub fn fading(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        if self.fade.as_ref().is_some_and(|f| f.cover.done(now)) {
+            self.fade = None;
+        }
+        self.fade.is_some()
+    }
+
+    /// How much of the ground covers `output`, 0 to 1.
+    fn covered(&self, output: &str) -> f64 {
+        self.fade
+            .as_ref()
+            .filter(|f| f.output == output)
+            .map_or(0.0, |f| (f.cover.value(std::time::Instant::now()) / 100.0).clamp(0.0, 1.0))
+    }
+
+    /// The ground over what `output` shows, while it changes.
+    pub fn fade_element(
+        &self,
+        output: &Output,
+        size: smithay::utils::Size<i32, Physical>,
+    ) -> Option<Element> {
+        let covered = self.covered(&output.name()) as f32;
+        let fade = self.fade.as_ref().filter(|_| covered > 0.0)?;
+        Some(Element::Solid(SolidColorRenderElement::new(
+            fade.veil.clone(),
+            Rectangle::from_size(size),
+            // Another strength is another picture.
+            smithay::backend::renderer::utils::CommitCounter::from((covered * 1000.0) as usize),
+            crate::look::ground().map(|c| c * covered),
+            ElementKind::Unspecified,
+        )))
+    }
 }
 
 /// duo-wc's state file of laptop mode's live settings:
@@ -149,6 +213,7 @@ impl Laptop {
             board: None,
             menu: None,
             group_seen: 0,
+            fade: None,
         }
     }
 }
@@ -282,6 +347,8 @@ impl DuoWc {
         self.laptop.layout = None;
         self.laptop.menu = None;
         self.laptop.gfx.forget("lt/");
+        self.laptop.fade_from(&keys);
+        let before = self.laptop_rects();
         self.laptop_move_to_desk();
         if self.active_output.as_deref() != Some(desk.as_str())
             && !self.active_output.as_deref().map(crate::extout::is_external).unwrap_or(false)
@@ -296,12 +363,20 @@ impl DuoWc {
         if self.seat.get_pointer().is_none() {
             self.seat.add_pointer();
         }
-        if let Some(g) = self.output_by_name(&desk).and_then(|o| self.space.output_geometry(&o)) {
+        // On an external display's desk when there is one.
+        let shown = self
+            .outputs
+            .iter()
+            .find(|o| crate::extout::is_external(&o.name()) && self.is_desk_output(&o.name()))
+            .cloned()
+            .or_else(|| self.output_by_name(&desk));
+        if let Some(g) = shown.and_then(|o| self.space.output_geometry(&o)) {
             self.pointer.location =
                 (g.loc.x as f64 + g.size.w as f64 / 2.0, g.loc.y as f64 + g.size.h as f64 / 2.0);
         }
         self.desk_idle_update();
         self.place_all();
+        self.laptop_fly(before);
         self.refresh_keyboard_focus();
         self.laptop_prepare();
         self.events_dirty = true;
@@ -311,6 +386,27 @@ impl DuoWc {
             &serde_json::json!({ "event": "laptop", "on": true, "desk": desk, "keys": keys }),
         );
         Ok(())
+    }
+
+    /// Where the windows on the panels are, for [`DuoWc::laptop_fly`].
+    fn laptop_rects(&self) -> Vec<(Window, crate::overview::Rect)> {
+        self.space
+            .elements()
+            .filter(|w| !self.is_minimized(w))
+            .filter(|w| {
+                !matches!(&*window_data(w).placement.borrow(),
+                    Placement::Output(name) if crate::extout::is_external(name))
+            })
+            .filter_map(|w| Some((w.clone(), self.window_rect(w)?)))
+            .collect()
+    }
+
+    /// Each window flies from where it was to where laptop mode, or its end,
+    /// put it.
+    fn laptop_fly(&mut self, before: Vec<(Window, crate::overview::Rect)>) {
+        for (window, from) in before {
+            self.animate_from(&window, from, 1.0, 1.0, crate::spring::Params::SMOOTH);
+        }
     }
 
     /// Every window on the keyboard panel or across both panels to the
@@ -347,7 +443,11 @@ impl DuoWc {
             self.laptop_emit(ev, 0);
         }
         self.desk.drag = None;
+        self.desk.preview = None;
         let desk = self.laptop.desk.clone();
+        let keys = self.laptop.keys.clone();
+        self.laptop.fade_from(&keys);
+        let before = self.laptop_rects();
         self.laptop.on = None;
         self.laptop.layout = None;
         self.laptop.menu = None;
@@ -383,6 +483,7 @@ impl DuoWc {
         }
         self.desk_idle_update();
         self.place_all();
+        self.laptop_fly(before);
         self.refresh_keyboard_focus();
         self.events_dirty = true;
         self.queue_redraw_all();
@@ -472,7 +573,7 @@ impl DuoWc {
         let (keys, desk_name) = (&self.laptop.keys, &self.laptop.desk);
         let desk = Target::Panel(desk_name.clone());
         Some(match target {
-            Target::Span => desk,
+            Target::Span | Target::Small(_) => desk,
             Target::Panel(ref name) | Target::Half(ref name, _) if name == keys || name == desk_name => desk,
             other => other,
         })
@@ -952,6 +1053,10 @@ pub fn keyboard_scene(
         return elements;
     };
     let scale = output.current_scale().fractional_scale();
+    let rise = RISE * laptop.covered(&output.name());
+    if let Some(veil) = laptop.fade_element(output, size.to_f64().to_physical(scale).to_i32_round()) {
+        elements.push(veil);
+    }
     if laptop.layout.is_some() {
         let pad_touched = laptop.touches.values().any(|t| matches!(t, Touch::Pad));
         // The shell's labels, in front.
@@ -964,7 +1069,8 @@ pub fn keyboard_scene(
                 let Some(geometry) = layers.layer_geometry(layer) else {
                     continue;
                 };
-                let location: Point<i32, Physical> = geometry.loc.to_physical_precise_round(scale);
+                let location = geometry.loc.to_f64() + Point::from((0.0, rise));
+                let location: Point<i32, Physical> = location.to_physical_precise_round(scale);
                 elements.extend(AsRenderElements::<GlesRenderer>::render_elements::<Element>(
                     layer,
                     renderer,
@@ -974,7 +1080,7 @@ pub fn keyboard_scene(
                 ));
             }
         }
-        elements.extend(key_elements(laptop, renderer, scale, caps, pad_touched));
+        elements.extend(key_elements(laptop, renderer, scale, rise, caps, pad_touched));
     }
     // Opaque: nothing of the panel's own scene shows through.
     let physical: Rectangle<i32, Physical> =
@@ -982,20 +1088,11 @@ pub fn keyboard_scene(
     elements.push(Element::Solid(SolidColorRenderElement::new(
         laptop.background.clone(),
         physical,
-        CommitCounter::default(),
-        BACKGROUND,
+        crate::look::commit(),
+        crate::look::ground(),
         ElementKind::Unspecified,
     )));
     elements
-}
-
-/// The keyboard panel's background (straight black would be an OLED's
-/// "off": a faint blue-black reads as a surface).
-const BACKGROUND: [f32; 4] = [0.028, 0.032, 0.042, 1.0];
-
-/// White at `alpha`, premultiplied.
-fn white(alpha: f32) -> [f32; 4] {
-    [alpha, alpha, alpha, alpha]
 }
 
 /// The key caps and the touchpad, front to back (the pressed keys' caps in
@@ -1004,6 +1101,7 @@ fn key_elements(
     laptop: &mut Laptop,
     renderer: &mut GlesRenderer,
     scale: f64,
+    rise: f64,
     caps: bool,
     pad_touched: bool,
 ) -> Vec<Element> {
@@ -1023,13 +1121,13 @@ fn key_elements(
             .collect();
         for (i, item) in menu.items.iter().enumerate() {
             let (fill, edge) = if touched.contains(&i) {
-                (premul(ACCENT, 0.85), premul(ACCENT, 1.0))
+                (premul(accent(), 0.55), premul(accent(), 1.0))
             } else if item.active {
-                (premul(ACCENT, 0.45), premul(ACCENT, 1.0))
+                (premul(accent(), 0.45), premul(accent(), 1.0))
             } else if item.configured {
-                (white(0.12), white(0.30))
+                (veil(0.12), veil(0.30))
             } else {
-                (white(0.05), white(0.12))
+                (veil(0.05), veil(0.12))
             };
             out.push(laptop.gfx.rounded(
                 renderer,
@@ -1044,8 +1142,8 @@ fn key_elements(
             RoundedBox {
                 rect: menu.rect,
                 radius: 14.0,
-                fill: [0.045, 0.05, 0.065, 1.0],
-                edge: premul(ACCENT, 0.6),
+                fill: raised(0.03),
+                edge: premul(accent(), 0.6),
                 border: 1.5,
                 soft: 0.0,
                 invert: false,
@@ -1062,28 +1160,44 @@ fn key_elements(
         };
         let special = !matches!(key.def.kind, Kind::Char);
         let (fill, edge, border) = if pressed {
-            (premul(ACCENT, 0.85), premul(ACCENT, 1.0), 1.0)
+            (premul(accent(), 0.55), premul(accent(), 1.0), 1.0)
         } else if on {
-            (premul(ACCENT, 0.32), premul(ACCENT, 0.95), 1.5)
+            (premul(accent(), 0.32), premul(accent(), 0.95), 1.5)
         } else if key.def.kind == Kind::Layout {
-            (premul(ACCENT, 0.16), premul(ACCENT, 0.38), 1.0)
+            (premul(accent(), 0.16), premul(accent(), 0.38), 1.0)
         } else if special {
-            (white(0.05), white(0.10), 1.0)
+            (veil(0.05), veil(0.10), 1.0)
         } else {
-            (white(0.085), white(0.13), 1.0)
+            (veil(0.085), veil(0.13), 1.0)
         };
         out.push(laptop.gfx.rounded(
             renderer,
             &format!("lt/{i}"),
-            RoundedBox { rect: key.cap, radius: 7.0, fill, edge, border, soft: 0.0, invert: false },
+            RoundedBox {
+                rect: key.cap.offset(0.0, rise),
+                radius: 9.0,
+                fill,
+                edge,
+                border,
+                soft: 0.0,
+                invert: false,
+            },
             scale,
         ));
     }
-    let (fill, edge) = if pad_touched { (white(0.08), white(0.22)) } else { (white(0.05), white(0.15)) };
+    let (fill, edge) = if pad_touched { (veil(0.08), veil(0.22)) } else { (veil(0.05), veil(0.15)) };
     out.push(laptop.gfx.rounded(
         renderer,
         "lt/pad",
-        RoundedBox { rect: layout.touchpad, radius: 18.0, fill, edge, border: 1.0, soft: 0.0, invert: false },
+        RoundedBox {
+            rect: layout.touchpad.offset(0.0, rise),
+            radius: 24.0,
+            fill,
+            edge,
+            border: 1.0,
+            soft: 0.0,
+            invert: false,
+        },
         scale,
     ));
     out
