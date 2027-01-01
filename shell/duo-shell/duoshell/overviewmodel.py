@@ -4,8 +4,13 @@ duo-wc draws the overview (live pictures of the windows) but no text: it
 keeps a band above each card for a label and publishes the bands on its
 event stream (`overview_cards`: output, window id, x, y, w, h in the panel's
 own logical frame, and `dragged` while a finger carries the card). The
-shell draws the app's icon and the window's title there.
+shell draws the app's icon and the window's title there, and "Close all" in
+the band duo-wc keeps free above the dock ([`FOOT`]).
 """
+
+# duo-wc's DOCK_RESERVE and FOOT (compositor/duo-wc/src/overview.rs).
+DOCK_RESERVE = 84
+FOOT = 44
 
 
 class Label:
@@ -65,6 +70,14 @@ def labels(state, index, names=None):
             )
         )
     return out
+
+
+def to_close(labels):
+    """The windows "Close all" of a panel closes: the ones it shows, when they
+    are more than one, but for those already asked."""
+    if len(labels or []) < 2:
+        return []
+    return [label.window for label in labels if label.state is None]
 
 
 def signature(per_output):

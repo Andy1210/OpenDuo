@@ -123,6 +123,9 @@ class BatteryPage(Page):
         self.include_charger = False
         self.lookup = None
         self.rows = []
+        self.listed = None  # what the rows show
+        self.queue = []  # rows still to be made
+        self.queue_timer = None
         self.busy = False
 
         g = self.group()
@@ -345,6 +348,27 @@ class BatteryPage(Page):
         for group, row in self.rows:
             group.remove(row)
         self.rows = []
+        self.listed = None
+        self.queue = []
+
+    ROWS_AT_ONCE = 3
+    AFTER_OPENING_MS = 260  # the page's slide
+
+    def add_soon(self, rows, opening):
+        """The app rows, a few at a time: made all at once they held up the
+        page's opening."""
+        self.queue = rows
+        if self.queue_timer is None:
+            self.queue_timer = GLib.timeout_add(
+                self.AFTER_OPENING_MS if opening else 0, self._add_some
+            )
+
+    def _add_some(self):
+        now, self.queue = self.queue[: self.ROWS_AT_ONCE], self.queue[self.ROWS_AT_ONCE :]
+        for group, r in now:
+            self.add_row(group, self.entry_row(r))
+        self.queue_timer = GLib.timeout_add(16, self._add_some) if self.queue else None
+        return False
 
     def add_row(self, group, row):
         group.add(row)
@@ -377,9 +401,13 @@ class BatteryPage(Page):
         self.quality_row.set_subtitle(battery.quality_line(rep))
         self.profile_row.set_subtitle(battery.profile_line(rep))
 
-        self.clear_rows()
         merged = battery.merge_entries(rep.get("entries") or {}, self.include_charger)
         rows, total = battery.ranked(battery.resolve(merged, self.lookup or (lambda *_a: None)))
+        listed = repr((self.include_charger, rows))
+        if listed == self.listed:
+            return  # the same rows, a minute later
+        opening = self.listed is None
+        self.clear_rows()
         apps = [r for r in rows if r["section"] == "apps"]
         system = [r for r in rows if r["section"] == "system"]
         if not rows:
@@ -396,12 +424,14 @@ class BatteryPage(Page):
             empty.set_subtitle_lines(4)
             self.add_row(self.apps_group, empty)
             return
+        soon = []
         for group, lst in ((self.apps_group, apps), (self.system_group, system)):
             if not lst:
                 r = Adw.ActionRow(use_markup=False, title=_("None"))
                 self.add_row(group, r)
-            for r in lst:
-                self.add_row(group, self.entry_row(r))
+            soon += [(group, r) for r in lst]
+        self.add_soon(soon, opening)
+        self.listed = listed
 
     def entry_row(self, r):
         row = Adw.ActionRow(use_markup=False, title=r["name"])

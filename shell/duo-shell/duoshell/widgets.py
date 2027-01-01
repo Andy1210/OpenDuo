@@ -1,8 +1,24 @@
 """Small GTK pieces the shell's surfaces share."""
 
-from gi.repository import Gio, GLib, Graphene, Gtk
+from gi.repository import Gdk, Gio, Graphene, Gtk
 
+from . import look, plate
 from . import swipe as swipelogic
+
+_plates = None
+
+
+def plates():
+    """The shell's one keeper of app icons on their plates (plate.py)."""
+    global _plates
+    if _plates is None:
+        _plates = plate.Plates(look.now())
+    return _plates
+
+
+def app_plate(info, size):
+    """The icon of an app (its Gio.AppInfo, or None) in the user's shape."""
+    return plates().app(info.get_icon() if info is not None else None, size)
 
 
 class Swipeable(Gtk.Box):
@@ -64,27 +80,51 @@ class Swipeable(Gtk.Box):
             Gtk.Box.do_snapshot(self, snapshot)
 
 
+def _gicon(icon):
+    """A notifystore icon tuple as a Gio.Icon the theme has, or None."""
+    kind, value = icon
+    if kind == "desktop":
+        try:
+            info = Gio.DesktopAppInfo.new(value.removesuffix(".desktop") + ".desktop")
+        except TypeError:
+            return None
+        return info.get_icon() if info is not None else None
+    theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+    if kind == "name" and theme.has_icon(value):
+        return Gio.ThemedIcon.new(value)
+    return None
+
+
 def icon_image(icon, size, fallback="dialog-information-symbolic"):
     """A Gtk.Image for a notifystore icon tuple."""
     image = None
     if icon is not None:
-        kind, value = icon
-        if kind == "file" and GLib.file_test(value, GLib.FileTest.EXISTS):
-            image = Gtk.Image.new_from_file(value)
-        elif kind == "name":
-            image = Gtk.Image.new_from_icon_name(value)
-        elif kind == "desktop":
-            name = value if value.endswith(".desktop") else value + ".desktop"
-            try:
-                info = Gio.DesktopAppInfo.new(name)
-            except TypeError:
-                info = None
-            if info is not None and info.get_icon() is not None:
-                image = Gtk.Image.new_from_gicon(info.get_icon())
+        if icon[0] == "file" and plate.loadable(icon[1]):
+            image = Gtk.Image.new_from_file(icon[1])
+        else:
+            gicon = _gicon(icon)
+            image = Gtk.Image.new_from_gicon(gicon) if gicon is not None else None
     if image is None:
         image = Gtk.Image.new_from_icon_name(fallback)
     image.set_pixel_size(size)
     return image
+
+
+def icon_plate(icon, size, fallback="dialog-information-symbolic"):
+    """The same in the user's icon shape (a picture, a contact's photo, is cut
+    to it)."""
+    if icon is not None and icon[0] == "file" and plate.loadable(icon[1]):
+        return plates().picture(icon[1], size)
+    gicon = _gicon(icon) if icon is not None else None
+    return plates().app(gicon or Gio.ThemedIcon.new(fallback), size)
+
+
+def set_icon(image, name):
+    """`image` shows the named icon. The one it has already is left alone:
+    GTK draws the window again for the same name too, and the bars and the
+    home screen are told their state every few seconds."""
+    if image.get_icon_name() != name:
+        image.set_from_icon_name(name)
 
 
 def icon_button(icon, label, callback, css=None):

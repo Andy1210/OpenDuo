@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import tempfile
@@ -87,6 +88,22 @@ class SoundModes(unittest.TestCase):
         for mode in m.MODES:
             self.assertTrue(m.MODE_LABELS[mode])
             self.assertTrue(m.MODE_ICONS[mode].endswith("-symbolic"))
+
+
+class Tick(unittest.TestCase):
+    def test_the_phones_theme_has_it_short(self):
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
+        path = "rootfs/overlay/usr/share/feedbackd/themes/microsoft,surface-duo2.json"
+        if not os.path.exists(os.path.join(root, path)):
+            self.skipTest("the shell alone")
+        with open(os.path.join(root, path)) as f:
+            profiles = {p["name"]: p["feedbacks"] for p in json.load(f)["profiles"]}
+        found = {f["event-name"]: f for f in profiles["quiet"]}[m.TICK_EVENT]
+        self.assertEqual(len(found["durations"]), 1)
+        self.assertLessEqual(found["durations"][0], 20)
+        self.assertLessEqual(max(found["magnitudes"]), 0.7)
+        sounds = {f["event-name"]: f["type"] for f in profiles["full"]}
+        self.assertEqual(sounds[m.TICK_EVENT], "Dummy")
 
 
 if __name__ == "__main__":

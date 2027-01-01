@@ -13,11 +13,17 @@ tests/test_settings.py). The choice is ~/.config/duo2/appearance.conf;
   notifyChange, as Plasma does);
 - Android (Waydroid): its night mode (`cmd uimode night`), through the root
   helper duo2-android-task, while Android runs (and at its next start).
-The shell's bars, home screen and lock screen stay dark (AMOLED panels); the
+- the text size and less motion (look.conf): text-scaling-factor and
+  enable-animations there, and Android's own settings (duo2-android-task look);
+- the shell, the lock screen and duo-wc: one word, dark or light, in
+  ~/.config/duo2/scheme (look.py is_light), which they watch or read.
+The closed phone's clock stays black (unlit pixels); the
 on-screen keyboard (phosh-osk-stub, libadwaita) follows the apps.
 """
 
 import os
+
+from . import look
 
 MODES = ("dark", "light", "auto")
 DEFAULT = {"mode": "dark", "light_from": 7 * 60, "dark_from": 19 * 60}
@@ -105,6 +111,29 @@ def gsettings_for(scheme):
     if scheme == "light":
         return {"color-scheme": "prefer-light", "gtk-theme": "Adwaita"}
     return {"color-scheme": "prefer-dark", "gtk-theme": "Adwaita-dark"}
+
+
+def look_words(prefs):
+    """The text size and the motion, as duo2-android-task takes them and as
+    it is kept which of them the apps were told."""
+    return ["%g" % look.TEXT_SCALE[prefs["text"]], prefs["motion"]]
+
+
+def told(text):
+    """What the apps were told last; never yet: what nobody has to tell them."""
+    words = (text or "").split()
+    return words if len(words) == 2 else look_words(look.DEFAULT)
+
+
+def look_gsettings(had, want):
+    """The keys of what was changed here. One set by other means (gsettings,
+    GNOME Tweaks) stays as it is until then."""
+    out = {}
+    if had[0] != want[0]:
+        out["text-scaling-factor"] = float(want[0])
+    if had[1] != want[1]:
+        out["enable-animations"] = want[1] != "less"
+    return out
 
 
 def kdeglobals_light(colors_text):

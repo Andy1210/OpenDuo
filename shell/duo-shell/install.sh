@@ -41,7 +41,7 @@ squeekboard phosh-osk-stub libpresage-data hunspell-hu
 dconf-gsettings-backend dconf-cli adwaita-icon-theme dbus-daemon at-spi2-core libglib2.0-bin
 librsvg2-common libnotify-bin gir1.2-graphene-1.0 xdg-desktop-portal xdg-desktop-portal-gtk
 python3-pywayland python3-cffi-backend wayland-protocols python3-cairo python3-gi-cairo
-gir1.2-adw-1 gir1.2-gweather-4.0 gir1.2-pango-1.0 fonts-cantarell gir1.2-modemmanager-1.0
+gir1.2-adw-1 gir1.2-ecal-2.0 gir1.2-gweather-4.0 gir1.2-pango-1.0 fonts-cantarell gir1.2-modemmanager-1.0
 gir1.2-gdkpixbuf-2.0 libjxl-gdk-pixbuf gnome-backgrounds"
 
 stage=$(duo2_stage duo-shell)
@@ -78,6 +78,9 @@ sudo install -m 0644 duoshell/* /usr/local/lib/duo-shell.new/duoshell/
 sudo install -d /usr/local/lib/duo-shell.new/icons/hicolor/symbolic/apps
 sudo install -m 0644 icons/*.svg /usr/local/lib/duo-shell.new/icons/hicolor/symbolic/apps/
 sudo python3 -I gen-protocols.py /usr/local/lib/duo-shell.new/protocols
+# Compiled as root, as install-files.sh does (the user cannot write there).
+sudo find /usr/local/lib/duo-shell.new -name __pycache__ -prune -exec rm -rf {} +
+sudo python3 -I -m compileall -q --invalidation-mode checked-hash -s /usr/local/lib/duo-shell.new -p /usr/local/lib/duo-shell /usr/local/lib/duo-shell.new/duoshell /usr/local/lib/duo-shell.new/protocols || true
 sudo rm -rf /usr/local/lib/duo-shell.old
 [ -d /usr/local/lib/duo-shell ] && sudo mv /usr/local/lib/duo-shell /usr/local/lib/duo-shell.old
 sudo mv /usr/local/lib/duo-shell.new /usr/local/lib/duo-shell

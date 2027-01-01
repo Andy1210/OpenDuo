@@ -14,6 +14,11 @@ install -d "$L.new/duosettings"
 install -m 0755 duo-settings duo-settings-helper duo-settings-qmi duo-voicemail duo-appearance "$L.new/"
 install -m 0644 duosettings/*.py "$L.new/duosettings/"
 [ -f touch-calib.py ] && install -m 0644 touch-calib.py "$L.new/touch-calib.py"
+# Compiled here, as root: the desktop user cannot write a __pycache__ in this
+# directory, so without it every start compiles every module again. The
+# modules' hashes, not their times, say whether it is current.
+python3 -I -m compileall -q --invalidation-mode checked-hash -s "$L.new" -p "$L" "$L.new/duosettings" ||
+    echo "duo-settings: no compiled modules (a slower start)" >&2
 rm -rf "$L.old"
 [ -d "$L" ] && mv "$L" "$L.old"
 mv "$L.new" "$L"

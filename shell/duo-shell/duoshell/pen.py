@@ -3,9 +3,8 @@ penmodel.py).
 
 - `PenButton.pressed(message)`: duo-wc's `pen_button` event -> what Duo
   Settings > Pen set for that press (pen.conf): the note app on the press's
-  panel (a running one brought forward), a screenshot of that panel (duo-wc's
-  `screenshot` on the session's trusted connection, written to
-  ~/Pictures/Screenshots, a notification that opens it), or the quick menu.
+  panel (a running one brought forward), a screenshot of that panel
+  (shots.py), or the quick menu.
 - `PenBattery.update(pens)`: the paired pens' battery (penmodel.pens, from
   dbus.Bluetooth) -> "Pen battery low" once at or below penmodel.LOW per cent;
   what was said is kept in ~/.cache/duo-shell/pen-battery (hashed keys), so a
@@ -14,9 +13,8 @@ penmodel.py).
 
 import json
 import os
-import threading
 
-from gi.repository import Gdk, Gio, GLib
+from gi.repository import Gdk, Gio
 
 from . import penmodel, wc
 
@@ -42,7 +40,7 @@ class PenButton:
         if action == "notes":
             self.open_notes(output)
         elif action == "screenshot":
-            self.screenshot(output)
+            self.shell.screenshots.take(output)
         elif action == "quick_menu":
             self.shell.open_quick(output)
 
@@ -66,60 +64,6 @@ class PenButton:
         if info is None:
             return
         self.shell.desk_launch(output, info, Gdk.Display.get_default())
-
-    # -- a screenshot ---------------------------------------------------------------
-    def screenshot(self, output):
-        directory = penmodel.screenshot_dir()
-        try:
-            os.makedirs(directory, exist_ok=True)
-        except OSError as e:
-            log("screenshot: %s" % e)
-            return
-        path = penmodel.screenshot_path(directory)
-        try:
-            # The trusted connection is made here, on the main thread (the
-            # session's trust factory is one socket); the wait is the thread's.
-            sock = wc.connect(20.0)
-        except OSError as e:
-            self.screenshot_done(path, str(e))
-            return
-
-        def take():
-            # duo-wc reads the panel back on its loop and writes the PNG in a
-            # thread of its own; the answer comes when the file is there.
-            try:
-                wc.request("screenshot", sock=sock, output=output, path=path)
-                err = None
-            except (OSError, RuntimeError, ValueError) as e:
-                err = str(e)
-            GLib.idle_add(self.screenshot_done, path, err)
-
-        threading.Thread(target=take, name="pen-screenshot", daemon=True).start()
-
-    def screenshot_done(self, path, err):
-        if err is not None:
-            log("screenshot failed: %s" % err)
-            self.shell.notifications.post(
-                "Screenshot failed", err, icon="applets-screenshooter-symbolic"
-            )
-            return False
-        log("screenshot: %s" % os.path.basename(path))
-        uri = Gio.File.new_for_path(path).get_uri()
-
-        def opened(_key):
-            try:
-                Gio.AppInfo.launch_default_for_uri(uri, None)
-            except GLib.Error as e:
-                log("opening the screenshot: %s" % e.message)
-
-        self.shell.notifications.post(
-            "Screenshot saved",
-            "Pictures/Screenshots/" + os.path.basename(path),
-            actions=("default", "Open"),
-            on_action=opened,
-            icon="applets-screenshooter-symbolic",
-        )
-        return False
 
 
 class PenBattery:

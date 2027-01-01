@@ -28,7 +28,6 @@ charged (REARM per cent or more).
 
 import hashlib
 import os
-import time
 
 PRESSES = ("click", "double_click", "hold")
 ACTIONS = ("notes", "screenshot", "quick_menu", "off")
@@ -111,23 +110,6 @@ def running_window(windows, desktop_id):
         if w.get("app_id") == app_id:
             return w.get("id")
     return None
-
-
-def screenshot_dir(home=None):
-    home = home or os.path.expanduser("~")
-    return os.path.join(home, "Pictures", "Screenshots")
-
-
-def screenshot_path(directory, now=None, exists=os.path.exists):
-    """A new file in `directory` named as GNOME names screenshots, with a
-    number when one of that second is there already. Pure but for `exists`."""
-    stamp = time.strftime("%Y-%m-%d %H-%M-%S", time.localtime(now))
-    path = os.path.join(directory, "Screenshot from %s.png" % stamp)
-    n = 2
-    while exists(path):
-        path = os.path.join(directory, "Screenshot from %s (%d).png" % (stamp, n))
-        n += 1
-    return path
 
 
 # -- the pen among BlueZ's devices -------------------------------------------------

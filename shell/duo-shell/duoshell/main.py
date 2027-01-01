@@ -11,6 +11,7 @@ shell costs nothing while the phone sleeps. The notification daemon
 
 import os
 import sys
+import threading
 import time
 
 import gi
@@ -25,7 +26,10 @@ from gi.repository import Gtk4LayerShell as LayerShell  # noqa: E402
 
 from . import (  # noqa: E402
     ambient,
+    appmenu,
+    appmenumodel,
     apps,
+    barmodel,
     deskmodel,
     displaymodel,
     dockmodel,
@@ -36,15 +40,24 @@ from . import (  # noqa: E402
     lockpad,
     lockstore,
     lockwatch,
+    look,
     notifystore,
     oskpolicy,
     overviewlabels,
     overviewmodel,
+    pairmodel,
+    pairs,
+    shots,
     status,
     system,
+    tour,
+    tourmodel,
     trust,
+    wallpicture,
     wc,
+    widgets,
 )  # noqa: E402
+from .agenda import Agenda  # noqa: E402
 from .androidstart import AndroidStart  # noqa: E402
 from .bar import StatusBar  # noqa: E402
 from .confirm import ConfirmSheet  # noqa: E402
@@ -53,12 +66,14 @@ from .deskmenu import DeskMenu  # noqa: E402
 from .displayprompt import DisplayPrompt  # noqa: E402
 from .dock import Dock, app_index  # noqa: E402
 from .home import HomeScreen  # noqa: E402
+from .i18n import _  # noqa: E402
 from .launcher import AppGrid, watch_apps  # noqa: E402
 from .notifications import NotificationCenter  # noqa: E402
 from .quickmenu import QuickMenu  # noqa: E402
 from .safetimer import keep_running  # noqa: E402
 from .simpin import SimPinDialog  # noqa: E402
 from .taskbar import Taskbar  # noqa: E402
+from .undo import Undo  # noqa: E402
 from .volumeosd import VolumeKeys, VolumeOsd  # noqa: E402
 from .wallpaperview import WallpaperWatch  # noqa: E402
 from .weather import Weather  # noqa: E402
@@ -66,6 +81,22 @@ from .weather import Weather  # noqa: E402
 APP_ID = "org.duo2os.Shell"
 BATTERY_EVERY_S = 30
 WIFI_EVERY_S = 10
+# The quick menus and app grids built ahead (schedule_prebuild): the first
+# this long after the start, then one a step.
+PREBUILD_FIRST_MS = 4000
+PREBUILD_EVERY_MS = 1000
+WARM_TRIES = 6  # of the grids' first drawing (AppGrid.warm)
+# What changing in duo-wc's state closes an open app menu.
+APP_MENU_ENDS = (
+    "power",
+    "ambient",
+    "locked",
+    "pose",
+    "rotation",
+    "laptop",
+    "displays",
+    "fullscreen",
+)
 
 
 def log(*args):
@@ -85,6 +116,10 @@ class Shell:
         # A desk's taskbar and app menu, by output (deskmodel).
         self.taskbars = {}
         self.desk_menus = {}
+        # The menu of a held app, by output (appmenu); an app started to open
+        # across both panels (appmenumodel.Spread).
+        self.app_menus = {}
+        self.spreads = appmenumodel.Spreads()
         # "Desktop or Mirror?" for a display plugged in, by panel (displayprompt).
         self.display_prompts = {}
         self.volume_osds = {}
@@ -93,7 +128,10 @@ class Shell:
         self.confirms = {}
         self.lit = True
         self.timers = []
+        self.prebuild_timer = None
+        self.warm_tries = 0
         self.wc_state = None
+        self.app_places = {}  # app_id -> the panel it was on last
         self._app_index = None
         self.state = {
             "battery": (None, None),
@@ -101,21 +139,45 @@ class Shell:
             "bluetooth": None,
             "keyboard": False,
             "osk_output": None,
-            "grid_open_on": None,
+            "grids_open": [],
             "overview": False,
             "notifications": [],
         }
         self.osk_history = oskpolicy.History()
         self.battery_path = status.find_battery()
         self.wifi_iface = status.find_wifi_iface()
+        self.wifi_asked = False  # a reading is under way (read_wifi)
         log("battery %s, wifi %s" % (self.battery_path, self.wifi_iface))
 
         display = Gdk.Display.get_default()
-        provider = Gtk.CssProvider()
-        provider.load_from_path(os.path.join(os.path.dirname(__file__), "style.css"))
-        Gtk.StyleContext.add_provider_for_display(
-            display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        )
+        # The look the user picked (look.py): the palette's colours, which the
+        # stylesheet names, the icons' shape, the dock's mode.
+        self.look = look.now()
+        self.colours = Gtk.CssProvider()
+        self.shell_colours()
+        self.rules = Gtk.CssProvider()
+        self.shell_rules()
+        for css in (self.colours, self.rules):
+            Gtk.StyleContext.add_provider_for_display(
+                display, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+        if not os.path.exists(look.scheme_path()):
+            # The style chosen before the shell followed it.
+            try:
+                Gio.Subprocess.new(["duo-appearance"], Gio.SubprocessFlags.NONE)
+            except GLib.Error as e:
+                log("look: duo-appearance: %s" % e.message)
+        self.look_timer = None
+        self.look_monitor = None
+        directory = os.path.dirname(look.config_path())
+        try:
+            GLib.mkdir_with_parents(directory, 0o755)
+            self.look_monitor = Gio.File.new_for_path(directory).monitor_directory(
+                Gio.FileMonitorFlags.WATCH_MOVES, None
+            )
+            self.look_monitor.connect("changed", self._look_file)
+        except GLib.Error as e:
+            log("look: cannot watch %s: %s" % (directory, e.message))
         # The shell's own symbolic icons (icons/hicolor/symbolic/apps beside
         # the code: the flashlight, which Adwaita has none of; an icon straight
         # in a search path would not be recoloured as a symbolic one).
@@ -124,10 +186,18 @@ class Shell:
         )
         settings = Gtk.Settings.get_default()
         if settings is not None:
-            settings.set_property("gtk-application-prefer-dark-theme", True)
+            settings.set_property("gtk-application-prefer-dark-theme", not self.look["light"])
 
         self.monitors = display.get_monitors()
         self.monitors.connect("items-changed", lambda *_a: GLib.idle_add(self.sync_monitors))
+
+        self.tour = self.tour_timer = None
+        # "Icon removed", "Notification closed": Undo (undo.py).
+        self.undo = Undo(app, self.monitor_named)
+
+        # Screenshots and recordings (shots.py): tiles, keys, the pen.
+        self.screenshots = shots.Screenshots(self)
+        self.recording = shots.Recording(self)
 
         # The pen's top button (duo-wc's pen_button) and battery (pen.py).
         from .pen import PenBattery, PenButton
@@ -137,12 +207,14 @@ class Shell:
         self.bluetooth = Bluetooth(self.bluetooth_changed, self.pen_battery_changed)
         self.keyboard = Keyboard(self.keyboard_changed)
         self.apps_monitor = watch_apps(self.apps_changed)
-        self.pinned = dockmodel.load_pinned(dockmodel.config_path(), set(self.app_index()[0]))
+        self.pins = dockmodel.load_lists(dockmodel.config_path(), set(self.app_index()[0]))
+        self.panel_layout = {}  # the panels' places (wallpicture.layout)
         self.home_layout = homemodel.load(
             homemodel.config_path(), ["DSI-1", "DSI-2"], set(self.app_index()[0])
         )
         self.weather = None
         self.weather = Weather(self.weather_changed)
+        self.agenda = Agenda(self.weather_changed)
         self.notifications = NotificationCenter(app, self, self.notifications_changed)
         # duo2-touchd's last-resort fallback (split: the outer edges out of
         # reach): a notification with "Try again" while its note exists.
@@ -158,7 +230,7 @@ class Shell:
         GLib.timeout_add_seconds(
             3, self.touch_fallback_changed
         )  # a note from before the shell started
-        self.volume_keys = VolumeKeys(self.volume_osd_for)
+        self.volume_keys = VolumeKeys(self.volume_osd_for, self.volume_changed)
         # "Starting Android apps..." while an Android app waits for Android
         # to start (androidstart), and the longer launch hint it needs.
         self.android_start = AndroidStart(
@@ -195,7 +267,7 @@ class Shell:
         self.wallpaper = WallpaperWatch(self)
         self.wallpaper.apply()
         self.read_battery()
-        self.read_wifi()
+        self.state["wifi"] = status.read_wifi(self.wifi_iface)
         self.start_timers()
 
         # Vibration: the quick menu's switch, notifications vibrate (haptics.py).
@@ -246,6 +318,15 @@ class Shell:
             self.audio_route = AudioRoute()
         except (ImportError, ValueError) as e:
             log("no audio routing (%s)" % e)
+
+        # What plays: the quick menu's card and the lock screen's (media.py).
+        self.media = None
+        try:
+            from .media import MediaWatch
+
+            self.media = MediaWatch(self.media_changed)
+        except Exception as e:  # no session bus: no card
+            log("no media controls (%s)" % e)
 
         # Incoming calls light the screen; the lock screen shows the call
         # (calls.py, callsmodel.py).
@@ -298,6 +379,95 @@ class Shell:
         self.clipboard_bridge = None
         start_clipboard_bridge(self)
 
+    # -- the look ----------------------------------------------------------------
+
+    def _look_file(self, _monitor, file, other, _event):
+        ask = os.path.basename(tourmodel.ask_path())
+        if any(f is not None and f.get_basename() == ask for f in (file, other)) and tour.asked():
+            self.show_tour()
+        names = [os.path.basename(p) for p in (look.config_path(), look.scheme_path())]
+        if any(f is not None and f.get_basename() in names for f in (file, other)):
+            if self.look_timer is None:
+                self.look_timer = GLib.timeout_add(50, self.apply_look)
+
+    # -- the gestures, shown once (tour.py) -----------------------------------------
+
+    def tour_later(self):
+        """Once the home screen stands, after a start or an unlocking."""
+        if self.tour is None and self.tour_timer is None and tourmodel.wanted():
+            self.tour_timer = GLib.timeout_add(1500, self._tour_now)
+
+    def _tour_now(self):
+        self.tour_timer = None
+        sheets = (*self.grids.values(), *self.quicks.values(), *self.confirms.values())
+        calls = self.calls is not None and self.calls.loud()
+        if tourmodel.may_show(self.wc_state, calls or any(s.get_visible() for s in sheets)):
+            self.show_tour()
+        return False
+
+    def show_tour(self):
+        if self.tour is not None:
+            return
+        monitor = self.monitor_named(self.focus_output())
+        if monitor is not None:
+            self.tour = tour.Tour(self.app, self, monitor)
+            self.tour.present()
+
+    def shell_rules(self):
+        """The stylesheet, at the text size picked."""
+        path = os.path.join(os.path.dirname(__file__), "style.css")
+        with open(path, encoding="utf-8") as f:
+            self.rules.load_from_string(look.scaled(f.read(), self.look["text"]))
+
+    def shell_colours(self):
+        """The palette's colours into the stylesheet. The words on the
+        wallpaper are dark only on the palette's own light ground."""
+        palette, light = self.look["palette"], self.look["light"]
+        view = getattr(self, "wallpaper", None)
+        plain = view is None or view.plain
+        self.colours.load_from_string(
+            look.css(palette, light=light) + look.wall_css(palette, light and plain)
+        )
+
+    def apply_look(self):
+        """Settings changed the look: every surface follows, at once."""
+        self.look_timer = None
+        old, self.look = self.look, look.now()
+        if self.look == old:
+            return False
+        log("look: %s" % ", ".join("%s %s" % kv for kv in self.look.items()))
+        if (self.look["palette"], self.look["light"]) != (old["palette"], old["light"]):
+            settings = Gtk.Settings.get_default()
+            if settings is not None:
+                settings.set_property("gtk-application-prefer-dark-theme", not self.look["light"])
+            self.shell_colours()
+            for keys in self.laptop_keys.values():
+                keys.recolour()
+            if self.wallpaper is not None:
+                self.wallpaper.apply()
+        if self.look["text"] != old["text"]:
+            self.shell_rules()
+        widgets.plates().set_look(self.look)
+        if self.look["dock"] != old["dock"]:
+            self.dock_mode_changed()
+        if self.look["bar"] != old["bar"]:
+            self.sync_bars()
+        return False
+
+    def dock_mode_changed(self):
+        # The mode has a list of its own from its first use on.
+        self.pins.freeze(self.look["dock"])
+        self.save_pins()
+        self.sync_docks()
+        self.refresh_docks(force=True)
+
+    def read_panel_layout(self):
+        """Where the panels are to each other (side by side, one above the
+        other), asked when duo-wc says it changed."""
+        self.panel_layout = wallpicture.layout()
+        for home in self.homes.values():
+            home.wall.set_layout(self.panel_layout)
+
     # -- panels ------------------------------------------------------------------
 
     def sync_monitors(self):
@@ -307,6 +477,8 @@ class Shell:
             name = monitor.get_connector()
             if name:
                 present[name] = monitor
+        if self.tour is not None and self.tour.monitor not in present.values():
+            self.tour.close_tour()
         for name in list(self.bars):
             if name not in present or self.bars[name].monitor is not present[name]:
                 log("panel gone: %s" % name)
@@ -319,6 +491,7 @@ class Shell:
                     self.laptop_keys,
                     self.taskbars,
                     self.desk_menus,
+                    self.app_menus,
                     self.display_prompts,
                     self.volume_osds,
                     self.ambient_views,
@@ -351,7 +524,52 @@ class Shell:
             self.ambient_for(name)
         # A display plugged in is a desk from its first frame.
         self.sync_desks()
+        self.schedule_prebuild()
         return False
+
+    def schedule_prebuild(self):
+        """Build each panel's quick menu and app grid while nothing happens:
+        built at its first opening it held up that first swipe. One a step,
+        none while one is open or the screen is dark."""
+        if self.prebuild_timer is None:
+            self.prebuild_timer = GLib.timeout_add(PREBUILD_FIRST_MS, self._prebuild)
+
+    def _prebuild(self):
+        self.prebuild_timer = None
+        missing = [
+            (make, name)
+            for table, make in ((self.quicks, self.quick_for), (self.grids, self.grid_on))
+            for name in sorted(self.bars)
+            if name not in table and not deskmodel.is_desk(self.wc_state or {}, name)
+        ]
+        if not self.lit:
+            return False  # screen_state comes back to it
+        locked = (self.wc_state or {}).get("locked")  # nothing is drawn: at the unlocking
+        cold = (
+            []
+            if locked
+            else [
+                grid
+                for name, grid in self.grids.items()
+                if not grid.warmed and not deskmodel.is_desk(self.wc_state or {}, name)
+            ]
+        )
+        if not missing and (not cold or self.warm_tries >= WARM_TRIES):
+            return False
+        surfaces = [*self.quicks.values(), *self.grids.values()]
+        if not any(s.get_visible() for s in surfaces):
+            if missing:
+                make, name = missing[0]
+                make(name)
+            else:
+                self.warm_tries += 1
+                cold[0].warm()
+        self.prebuild_timer = GLib.timeout_add(PREBUILD_EVERY_MS, self._prebuild)
+        return False
+
+    def grid_on(self, name):
+        monitor = self.monitor_named(name)
+        return self.grid_for(monitor) if monitor is not None else None
 
     # -- the home screen -------------------------------------------------------------
 
@@ -396,22 +614,24 @@ class Shell:
         if bar is None:
             return
         grid = self.grid_for(bar.monitor)
-        if not grid.get_visible() or grid.has_css_class("closing"):
+        if not grid.is_open() or grid.closing:
             grid.open_grid()
 
     def grid_changed(self):
-        open_on = [n for n, g in self.grids.items() if g.get_visible()]
-        self.state["grid_open_on"] = open_on[0] if open_on else None
+        open_on = [n for n, g in self.grids.items() if g.is_open()]
+        self.state["grids_open"] = open_on
         self.refresh()
         self.sync_docks()
 
     def apps_changed(self):
         self._app_index = None
+        widgets.plates().refresh()  # an app may have brought another icon
         for grid in self.grids.values():
             grid.populate()
         self.refresh_docks(force=True)
         for home in self.homes.values():
             home.populate()
+        self.close_app_menus()
 
     def question_sheet(self):
         """The question sheet on the panel the user looks at, for a question
@@ -479,6 +699,21 @@ class Shell:
         if quick is not None and (not quick.get_visible() or quick.closing is not None):
             quick.open_menu()
 
+    def pull_quick(self, name):
+        """The quick menu of a panel under the finger that pulls its bar
+        down (bar.py moves it); None without one."""
+        quick = self.quick_for(name)
+        if quick is not None:
+            quick.pull_begin()
+        return quick
+
+    def quick_opens(self, opening):
+        """One quick menu at a time: the other display's goes as this one
+        comes (two of them would not follow each other)."""
+        for quick in self.quicks.values():
+            if quick is not opening:
+                quick.close_menu()
+
     def close_quicks(self):
         for quick in self.quicks.values():
             quick.close_menu()
@@ -491,27 +726,205 @@ class Shell:
     def quick_changed(self):
         pass
 
+    def lock_from_menu(self):
+        """The quick menu's Lock: with a PIN the lock screen comes first (the
+        menu then turns the panels dark); without one there is only that."""
+        if lockstore.has_pin(lockstore.read_policy()):
+            self.lock_now("quick menu")
+
+    def volume_changed(self):
+        for quick in self.quicks.values():
+            if quick.get_visible():
+                quick.refresh_volume()
+
+    def recording_changed(self):
+        """A screen recording began, ended, or is a second longer."""
+        for bar in self.bars.values():
+            bar.show_recording(self.recording.seconds())
+        for quick in self.quicks.values():
+            if quick.get_visible():
+                quick.refresh_recording()
+
     def location_use_changed(self):
         self.state["location_in_use"] = bool(self.location is not None and self.location.in_use)
         self.refresh()
 
     def refresh_quicks(self):
         for quick in self.quicks.values():
-            if quick.get_visible():
-                quick.refresh()
+            quick.update_soon()
 
     def notifications_changed(self):
         self.state["notifications"] = self.notifications.store.bar_icons()
         self.refresh()
-        for quick in self.quicks.values():
-            if quick.get_visible():
-                quick.refresh_notifications()
 
     def toggle_overview(self):
         try:
             wc.request("overview", action="toggle")
         except (OSError, RuntimeError, ValueError) as e:
             log("overview: %s" % e)
+
+    # -- the app menu -----------------------------------------------------------------
+
+    def open_app_menu(self, output, desktop_id, app_id, anchor, **more):
+        """The menu of an app held on `output` (appmenu.AppMenu.open_menu)."""
+        monitor = self.monitor_named(output)
+        if monitor is None:
+            return
+        self.close_app_menus()
+        menu = self.app_menus.get(output)
+        if menu is None:
+            menu = self.app_menus[output] = appmenu.AppMenu(self.app, self, monitor)
+        _index, infos = self.app_index()
+        menu.open_menu(desktop_id, infos.get(desktop_id), app_id, anchor, **more)
+
+    def close_app_menu(self, output):
+        menu = self.app_menus.get(output)
+        if menu is not None and menu.get_visible():
+            menu.close_menu()
+
+    def close_app_menus(self):
+        for output in list(self.app_menus):
+            self.close_app_menu(output)
+
+    def dock_target(self, tapped, item, app_id=None):
+        """The panel for an app tapped in the dock (dockmodel.target)."""
+        app_id = app_id or item.app_id
+        last = self.app_places.get(app_id)
+        if last is None and item is not None and item.desktop_id:
+            index = self.app_index()[0]
+            for app, panel in self.app_places.items():
+                if dockmodel.match_app(app, index) == item.desktop_id:
+                    last = panel
+        look_ = self.look
+        return dockmodel.target(look_["open"], look_["dock"], tapped, self.wc_state, app_id, last)
+
+    def launch_on(self, output, info, action=None, how=None):
+        """Start an app (or one of its desktop file's actions) with its
+        window on `output`; `how`: "span" (across both panels), "small", or the
+        panel it has to be on whatever else opens meanwhile (a pair's)."""
+        if info is None:
+            return
+        desktop_id = info.get_id()
+        if pairmodel.is_pair(desktop_id):
+            self.open_pair(output, info)
+            return
+        wait_ms = self.expect_window(output, desktop_id)
+        if how:
+            self.spreads.add(
+                appmenumodel.Spread(
+                    desktop_id,
+                    self.wc_state,
+                    self.app_index()[0],
+                    GLib.get_monotonic_time() / 1e6,
+                    (wait_ms or 10000) / 1000.0,
+                    how,
+                )
+            )
+        context = Gdk.Display.get_default().get_app_launch_context()
+        try:
+            if action:
+                info.launch_action(action, context)
+            else:
+                info.launch([], context)
+            log("launched %s%s on %s" % (desktop_id, " (%s)" % action if action else "", output))
+        except GLib.Error as e:
+            log("launching %s failed: %s" % (desktop_id, e.message))
+
+    def spread_window(self):
+        """The window of an app started across both panels, small or as one of
+        a pair has come: duo-wc's launch hint knows one output only."""
+        now = GLib.get_monotonic_time() / 1e6
+        for window, how in self.spreads.arrived(self.wc_state, self.app_index()[0], now):
+            if how == "small":
+                self.ask_wc("small_window", window=window)
+            else:
+                self.ask_wc("move_window", window=window, target=how)
+
+    def ask_wc(self, name, **args):
+        try:
+            wc.request(name, **args)
+        except (OSError, RuntimeError, ValueError) as e:
+            log("%s: %s" % (name, e))
+
+    # -- app pairs (pairs.py) ----------------------------------------------------------
+
+    def open_pair(self, output, info):
+        """Both apps, each to the front on its display; with one display in
+        use, or on a desk, both on that one."""
+        index, infos = self.app_index()
+        ids = pairs.members(info) or ()
+        panels = dockmodel.order(self.panel_layout)[:2]
+        both = all(p in dockmodel.in_view(self.wc_state) for p in panels) and output in panels
+        for desktop_id, panel in zip(ids, panels):
+            windows = appmenumodel.windows_of(
+                (self.wc_state or {}).get("windows"), desktop_id, None, index
+            )
+            if desktop_id not in infos:
+                log("pair: %s is not installed" % desktop_id)
+            elif not windows:
+                self.launch_on(
+                    panel if both else output, infos[desktop_id], how=panel if both else None
+                )
+            else:
+                window = windows[0]
+                if both and window.get("small"):
+                    self.ask_wc("small_window", window=window["id"], small=False)
+                if both and window.get("placement") != {"output": panel}:
+                    self.ask_wc("move_window", window=window["id"], target=panel)
+                self.ask_wc("activate_window", window=window["id"])
+
+    def pick_pair(self, output, desktop_id):
+        """The app grid on `output`, for the app that goes with this one."""
+        monitor = self.monitor_named(output)
+        if monitor is None:
+            return
+
+        def picked(other):
+            first = dockmodel.order(self.panel_layout)[0]
+            self.make_pair(pairmodel.arranged(desktop_id, other, output, first), output)
+
+        self.grid_for(monitor).open_grid(
+            (desktop_id, picked), _("Pick the app for the other display")
+        )
+
+    def make_pair(self, ids, output):
+        infos = self.app_index()[1]
+        try:
+            pair = pairs.make(ids, [infos[i] for i in ids])
+        except (OSError, KeyError, GLib.Error) as e:
+            log("pair: %s" % e)
+            return
+        log("pair %s: %s" % (pair, " + ".join(ids)))
+        self.add_to_home(pair, output)
+
+        def back():
+            pairs.take(pair)
+            self.set_home_layout(homemodel.remove(self.home_layout, pair))
+
+        self.undo.offer(output, _("Pair added to the home screen"), back)
+
+    def swap_pair(self, desktop_id):
+        infos = self.app_index()[1]
+        ids = pairs.members(infos.get(desktop_id))
+        if ids is None or any(i not in infos for i in ids):
+            return
+        ids = ids[::-1]
+        try:
+            pairs.write(desktop_id, ids, [infos[i] for i in ids])
+        except (OSError, GLib.Error) as e:
+            log("pair: %s" % e)
+
+    def delete_pair(self, desktop_id, output):
+        kept, before = pairs.take(desktop_id), self.home_layout
+        after = homemodel.remove(before, desktop_id)
+        self.set_home_layout(after)
+
+        def back():
+            pairs.put_back(kept)
+            if self.home_layout is after:
+                self.set_home_layout(before)
+
+        self.undo.offer(output, _("Pair deleted"), back)
 
     # -- dock ------------------------------------------------------------------------
 
@@ -530,14 +943,33 @@ class Shell:
             self.docks[name] = dock
         return dock
 
-    def toggle_pin(self, desktop_id):
-        self.pinned = dockmodel.toggle_pin(self.pinned, desktop_id)
+    def pinned_on(self, output):
+        """The apps the dock on `output` pins, in the mode the user picked."""
+        return self.pins.of(self.look["dock"], output, set(self.app_index()[0]))
+
+    def toggle_pin(self, desktop_id, output):
+        mode = self.look["dock"]
+        before = self.pins.of(mode, output)
+        pinned = self.pins.toggle(mode, output, desktop_id)
+        after = self.pins.of(mode, output)
+        self.save_pins()
+        self.refresh_docks()
+
+        def back():
+            if self.pins.of(mode, output) == after:
+                self.pins.put(mode, output, before)
+                self.save_pins()
+                self.refresh_docks()
+
+        if not pinned:
+            self.undo.offer(output, _("Icon removed from the dock"), back)
+        return pinned
+
+    def save_pins(self):
         try:
-            dockmodel.save_pinned(dockmodel.config_path(), self.pinned)
+            dockmodel.save_lists(dockmodel.config_path(), self.pins)
         except OSError as e:
             log("dock: cannot save the pinned apps: %s" % e)
-        self.refresh_docks()
-        return desktop_id in self.pinned
 
     def refresh_docks(self, force=False):
         for dock in self.docks.values():
@@ -552,16 +984,29 @@ class Shell:
             dock.hide_dock()
 
     def sync_docks(self):
-        """Which docks show, from duo-wc's state (dockmodel.wanted): the dock
+        """Which docks show, and what the bars over the home screens look
+        like, from duo-wc's state (dockmodel.wanted): the dock
         on every panel the overview is on; a peeking dock goes when its
         panel goes dark or a fullscreen window (a video) comes to its front."""
         st = self.wc_state or {}
-        for name in self.bars:
-            dock = self.docks.get(name)
-            want = dockmodel.wanted(st, name)
+        self.sync_bars()
+        wants = {name: dockmodel.wanted(st, name) for name in self.bars}
+        sides = dockmodel.place(
+            self.look["dock"],
+            wants,
+            self.panel_layout,
+            st.get("active_output"),
+            dockmodel.in_view(st),
+        )
+        for name, bar in self.bars.items():
             grid = self.grids.get(name)
-            if want == "home" and grid is not None and grid.get_visible():
-                want = None  # the app grid covers the home screen
+            bar.set_home(wants[name] == "home" and not (grid is not None and grid.is_open()))
+            dock = self.docks.get(name)
+            side = sides[name]
+            want = wants[name] if side is not None else None
+            if want == "home" and grid is not None and grid.is_open():
+                if dock is None or dock.mode != "home":
+                    want = None  # the app grid covers the home screen (and a dock there)
             sim = self.sim_dialogs.get(name)
             if sim is not None and sim.get_visible():
                 want = None  # the SIM PIN dialog is over everything
@@ -585,8 +1030,8 @@ class Shell:
                     menu.close_menu()
             if want is not None:
                 dock = self.dock_for(name)
-                if dock.mode != want:
-                    dock.show_dock(want)
+                if (dock.mode, dock.side) != (want, side):
+                    dock.show_dock(want, side)
             elif dock is not None and dock.mode in ("taskbar", "overview", "home"):
                 dock.hide_dock()
             elif dock is not None and dock.mode == "peek" and not dockmodel.may_peek(st, name):
@@ -639,28 +1084,37 @@ class Shell:
         no status bar; a panel that stops being a desk gets its home screen
         and bar back as they were."""
         st = self.wc_state or {}
-        for name, bar in self.bars.items():
+        for name in self.bars:
             desk = deskmodel.is_desk(st, name)
             home = self.homes.get(name)
             if home is not None:
                 home.set_desk(desk)
-            if deskmodel.shows_bar(st, name):
-                if not bar.get_visible():
-                    log("status bar on %s: back" % name)
-                    bar.update(self.state)
-                    bar.present()
-            elif bar.get_visible():
-                log("status bar on %s: away (a desk)" % name)
-                bar.set_visible(False)
             if desk:
                 grid = self.grids.get(name)
-                if grid is not None and grid.get_visible():
+                if grid is not None and grid.is_open():
                     grid.close_grid()
             else:
                 menu = self.desk_menus.get(name)
                 if menu is not None:
                     menu.close_menu()
         self.sync_docks()
+
+    def sync_bars(self):
+        """Which panels have a status bar and what it carries."""
+        st = self.wc_state or {}
+        parts = barmodel.parts(self.look["bar"], st, self.panel_layout, list(self.bars))
+        for name, bar in self.bars.items():
+            bar.windows.set_visible(st.get("edge_swipe") is False)
+            shows = deskmodel.shows_bar(st, name) and parts[name] is not None
+            if shows:
+                bar.set_part(parts[name])
+            if shows and not bar.get_visible():
+                log("status bar on %s: back" % name)
+                bar.update(self.state)
+                bar.present()
+            elif not shows and bar.get_visible():
+                log("status bar on %s: away" % name)
+                bar.set_visible(False)
 
     def taskbar_for(self, name):
         monitor = self.monitor_named(name)
@@ -696,7 +1150,8 @@ class Shell:
 
     def expect_window(self, output, desktop_id=None):
         """Tell duo-wc that the window of the app about to be launched
-        (`desktop_id`) opens on `output`. An Android app launched while
+        (`desktop_id`) opens on `output`; how long the hint waits when not as
+        long as always (ms). An Android app launched while
         Android is not running gets the "Starting Android apps" notice there
         and a hint that waits for Android to start (androidstart)."""
         args = {}
@@ -707,18 +1162,12 @@ class Shell:
             wc.request("expect_window", output=output, **args)
         except (OSError, RuntimeError, ValueError) as e:
             log("expect_window: %s" % e)
+        return ms
 
-    def desk_launch(self, name, info, display):
+    def desk_launch(self, name, info, _display):
         """An app started from a desk (its taskbar, its app menu): its
         window opens on that desk."""
-        if info is None:
-            return
-        self.expect_window(name, info.get_id())
-        try:
-            info.launch([], display.get_app_launch_context())
-            log("desk %s launched %s" % (name, info.get_id()))
-        except GLib.Error as e:
-            log("launching %s failed: %s" % (info.get_id(), e.message))
+        self.launch_on(name, info)
 
     def desk_settings(self, name, action, display):
         """Duo Settings on a desk, at a page (`action`: the desktop file's
@@ -941,12 +1390,30 @@ class Shell:
 
     @keep_running
     def read_wifi(self):
-        self.state["wifi"] = status.read_wifi(self.wifi_iface)
-        self.refresh()
+        """Asked beside the main loop: wpa_supplicant may take up to a second
+        for each of two answers (a scan, the chip waking with the screen)."""
+        if not self.wifi_asked:
+            self.wifi_asked = True
+            threading.Thread(target=self._ask_wifi, name="wifi", daemon=True).start()
         return True
+
+    def _ask_wifi(self):
+        wifi = None
+        try:
+            wifi = status.read_wifi(self.wifi_iface)
+        finally:
+            GLib.idle_add(self._got_wifi, wifi)
+
+    def _got_wifi(self, wifi):
+        self.wifi_asked = False
+        if wifi is not None and wifi != self.state.get("wifi"):
+            self.state["wifi"] = wifi
+            self.refresh()
+        return False
 
     def tick_clock(self):
         try:
+            self.agenda.tick()
             self.refresh()
         finally:
             # Again at the start of the next minute, whatever refresh did:
@@ -1054,9 +1521,12 @@ class Shell:
                 # The home is encrypted and its key not given yet (homecrypt/):
                 # the first unlock is the lock screen's PIN.
                 self.lock_now("the encrypted home waits for its PIN")
+            else:
+                self.tour_later()  # no unlocking will come first
             self.screen_state(st)
             self.osk_state(st)
             self.state["overview"] = bool(st.get("overview"))
+            self.read_panel_layout()
             self.sync_desks()
             self.sync_display_prompt()
             self.sync_overview_labels()
@@ -1073,7 +1543,11 @@ class Shell:
         if event == "state":
             st = message["state"]
             self.wc_state = st
+            self.app_places = dockmodel.remember(self.app_places, st)
             changed = message.get("changed", [])
+            overview = bool(st.get("overview")) != self.state["overview"]
+            if overview or any(c in changed for c in APP_MENU_ENDS):
+                self.close_app_menus()
             if self.screensaver is not None and ("power" in changed or "locked" in changed):
                 self.screensaver.wc_state(st)
             # The peek / glance strip first: the phone is being opened, the
@@ -1082,12 +1556,17 @@ class Shell:
             if any(c in changed for c in ("ambient", "power", "rotation")):
                 self.sync_ambient()
             if "locked" in changed and not st.get("locked"):
+                self.schedule_prebuild()
                 self.lock_ended()
+                self.tour_later()
                 self.sim_prompt_check()
+            if "locked" in changed and st.get("locked") and self.tour is not None:
+                self.tour.close_tour()  # not seen to its end: again after the unlocking
             if "locked" in changed and st.get("locked"):
                 # duo-wc locked by the rules itself (a fold, a blank: it
                 # does not wait for us): duo-lock takes the lock over.
                 self.restore_lock()
+                self.recording.stop()  # the picture is black, the sound would go on
             if "power" in changed or "ambient" in changed:
                 self.screen_state(st)
             if "osk" in changed:
@@ -1110,8 +1589,14 @@ class Shell:
                     for menu in self.desk_menus.values():
                         menu.close_menu()
                 self.refresh()
-            if any(
-                c in changed for c in ("pose", "power", "overview", "fullscreen", "home", "laptop")
+            if any(c in changed for c in ("pose", "hinge_gap", "rotation")):
+                # The home screens cut their part of the picture as they
+                # draw: the layout is all they need (and a new size fetches
+                # it by itself, before its first frame).
+                self.read_panel_layout()
+            docks = ("pose", "power", "overview", "fullscreen", "home", "laptop", "rotation")
+            if any(c in changed for c in docks) or (
+                "active_output" in changed and self.look["dock"] == "shared"
             ):
                 self.sync_docks()
             if "laptop" in changed:
@@ -1121,19 +1606,21 @@ class Shell:
             if "displays" in changed:
                 # A display plugged, unplugged, or switched (desk / mirror).
                 self.sync_desks()
+                for taskbar in self.taskbars.values():
+                    taskbar.keep_clear()
                 self.sync_display_prompt()
                 self.refresh_quicks()
             if any(c in changed for c in ("overview", "windows", "power")):
                 self.sync_overview_labels()
             if "windows" in changed:
                 self.refresh_docks()
+                self.spread_window()
+                for menu in self.app_menus.values():
+                    menu.update()
+            if "home" in changed and st.get("home"):
+                self.agenda.refresh()  # the calendar app may just have been closed
             if any(c in changed for c in ("pose", "hinge_gap", "overview")):
                 self.refresh_quicks()
-            if any(c in changed for c in ("pose", "hinge_gap", "rotation")) and self.wallpaper:
-                # The home screens cut their part of the picture as they
-                # draw: the layout is all they need (and a new size fetches
-                # it by itself, before its first frame).
-                self.wallpaper.layout_changed()
             if "posture" in changed:
                 self.posture_changed(st)
             if self.proximity is not None and any(
@@ -1144,6 +1631,10 @@ class Shell:
             self.edge_swipe(message)
         elif event == "window_front":
             self.window_front(message)
+        elif event == "drop_target":
+            # A carried window is over a new place to be put down.
+            if self.haptics is not None:
+                self.haptics.tick()
         elif event == "force_close_request":
             self.ask_force_close(message)
         elif event == "confirm_request":
@@ -1161,6 +1652,14 @@ class Shell:
                     self.calls.silence("volume key")
                 return
             self.volume_keys.key_event(key, pressed, message.get("output"))
+        elif event == "screenshot_keys":
+            # The power key and volume down together; where volume down came
+            # first its step is taken back.
+            if message.get("volume_stepped"):
+                self.volume_keys.take_back()
+            for osd in self.volume_osds.values():
+                osd.hide_osd()
+            self.screenshots.take(message.get("output"), shots.CLEAR_MS)
         elif event == "pen_button":
             # The pen's top button (Bluetooth): never an app's key. What it
             # does is Duo Settings > Pen's (pen.conf, penmodel.py).
@@ -1173,11 +1672,40 @@ class Shell:
             if self.calls is not None:
                 self.calls.silence("power key")
 
+    def dock_follows(self, output, up):
+        """A slow swipe up brings the dock while the finger is down; it goes
+        again when that comes to nothing."""
+        dock = self.dock_for(output)
+        if dock is None:
+            return
+        if not up:
+            if dock.mode == "peek":
+                dock.hide_dock()
+            return
+        covers = (self.grids, self.quicks, self.app_menus, self.desk_menus)
+        if (
+            dock.mode is None
+            and dockmodel.may_peek(self.wc_state, output)
+            and not any(c.get(output) is not None and c[output].get_visible() for c in covers)
+        ):
+            log("swipe up on %s: dock" % output)
+            dock.show_dock("peek")
+
     def edge_swipe(self, message):
         """duo-wc's edge gestures (see the README's gesture map)."""
         edge = message.get("edge")
         kind = message.get("kind", "long")
         output = message.get("output")
+        if self.tour is not None:
+            self.tour.swiped(edge, kind)
+        if kind in ("peek", "cancel"):
+            self.dock_follows(output, kind == "peek")
+            return
+        menu = self.app_menus.get(output)
+        if menu is not None and menu.get_visible():
+            menu.close_menu()
+            if edge in ("left", "right"):
+                return  # back closed it, nothing else
         quick = self.quicks.get(output)
         shade = quick is not None and quick.get_visible()
         if edge == "top":
@@ -1197,11 +1725,24 @@ class Shell:
             return
         if kind == "hold":
             return  # duo-wc opened its task overview (the docks follow its state)
+        grid = self.grids.get(output)
+        if grid is not None and grid.is_open():
+            # What a swipe up opened, the next one closes. On its way out
+            # already: a long one brings it back, the others leave it going.
+            if grid.closing and kind == "long":
+                log("swipe up (%s) on %s: app grid comes back" % (kind, output))
+                grid.open_grid()
+            else:
+                log("swipe up (%s) on %s: app grid closes" % (kind, output))
+                grid.close_grid()
+            return
+        menu = self.desk_menus.get(output)
+        if menu is not None and menu.get_visible():
+            log("swipe up (%s) on %s: the desk's app menu closes" % (kind, output))
+            menu.close_menu()
+            return
         if kind == "home":
             # duo-wc set the panel's windows aside: the home screen shows.
-            grid = self.grids.get(output)
-            if grid is not None:
-                grid.close_grid()
             log("swipe up (long) on %s: home" % output)
             return
         if kind == "short":
@@ -1209,7 +1750,9 @@ class Shell:
                 log("swipe up (short) on %s: no dock over a fullscreen window" % output)
                 return
             dock = self.dock_for(output)
-            if dock is not None and dock.mode is None:
+            if dock is not None and dock.mode == "peek":
+                dock.keep()  # it came up with the finger
+            elif dock is not None and dock.mode is None:
                 log("swipe up (short) on %s: dock" % output)
                 dock.show_dock("peek")
             return
@@ -1229,12 +1772,13 @@ class Shell:
         opened on a panel with the grid open sat under it (the owner,
         2026-11-12: Text Editor under the app grid)."""
         for output in launchermodel.front_outputs(message):
+            self.close_app_menu(output)
             menu = self.desk_menus.get(output)
             if menu is not None and menu.get_visible():
                 log("window %s in front on %s: app menu closes" % (message.get("window"), output))
                 menu.close_menu()
             grid = self.grids.get(output)
-            if grid is not None and grid.get_visible():
+            if grid is not None and grid.is_open():
                 log("window %s in front on %s: app grid closes" % (message.get("window"), output))
                 grid.close_grid()
             quick = self.quicks.get(output)
@@ -1287,7 +1831,7 @@ class Shell:
             quick.close_menu()
             return
         grid = self.grids.get(output)
-        if grid is not None and grid.get_visible():
+        if grid is not None and grid.is_open():
             grid.close_grid()
             return
         self.end_home_editing(output)
@@ -1310,22 +1854,33 @@ class Shell:
         """The call the lock screen shows changed (or the speaker did), or
         the emergency numbers it may dial."""
         if self.lock_channel is not None and self.calls is not None:
-            from . import emergencymodel
+            from . import emergencymodel, mediamodel
 
             message = dict(self.calls.message())
             message["emergency"] = emergencymodel.offer(self.emergency_context())
+            message["media"] = mediamodel.lock_message(self.media and self.media.front)
             self.lock_channel.send(message)
+
+    def media_changed(self):
+        """Another track, another player, paused, gone."""
+        self.refresh_quicks()
+        self.call_card_changed()
 
     def lock_action(self, line):
         """A button on the lock screen's call card, or its emergency keypad
         (calls.LockChannel)."""
         if self.calls is None:
             return
-        from . import callsmodel, emergencymodel
+        from . import callsmodel, emergencymodel, mediamodel
 
         number = emergencymodel.parse_request(line, self.emergency_context())
         if number is not None:
             self.dial_emergency(number, "lock screen")
+            return
+        button = mediamodel.parse_action(line)
+        if button is not None:
+            if self.media is not None:
+                self.media.act(button)
             return
         parsed = callsmodel.parse_action(line, set(self.calls.calls))
         if parsed is not None:
@@ -1467,14 +2022,17 @@ class Shell:
             self.bluetooth.refresh()
             self.start_timers()
             self.weather.refresh()
+            self.agenda.refresh()
             self.notifications.screen_lit()
             self.sim_later = False
             self.sim_prompt_check()
+            self.schedule_prebuild()
         else:
             log("screen off: timers stopped")
             self.stop_timers()
+            self.close_app_menus()
             for quick in self.quicks.values():
-                quick.close_menu()
+                quick.close_now()
             for dock in self.docks.values():
                 if dock.mode == "peek":
                     dock.hide_dock()
@@ -1484,6 +2042,8 @@ class Shell:
                 osd.hide_osd()
             self.android_start.hide_all()
             self.volume_keys.screen_off()
+            self.recording.stop()
+            self.undo.settle()
             for dialog in self.sim_dialogs.values():
                 dialog.hide_dialog()
             self.lock_if_wanted()

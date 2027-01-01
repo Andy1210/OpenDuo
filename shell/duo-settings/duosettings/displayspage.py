@@ -10,10 +10,25 @@ Display tile to switch one that is connected."""
 from gi.repository import Adw, Gtk
 
 from . import system
-from .main import Page, _, run_async
+from .main import Page, _, combo_row, run_async, select_quietly, set_quietly, switch_row
 
 ON_CONNECT = (("ask", _("Ask")), ("desk", _("Desktop")), ("mirror", _("Mirror")))
+SCALES = ("auto", "1", "1.25", "1.5", "1.75", "2", "2.5", "3")
+MARGINS = (0, 2, 3, 5, 7, 10)
+SIDES = (
+    ("left", _("Left")),
+    ("above", _("Above")),
+    ("below", _("Below")),
+    ("right", _("Right")),
+)
 MIRROR = (("active", _("The screen in use")), ("both", _("Both screens")))
+
+
+def mode_text(mode):
+    """ "1920x1080@60" as it is shown: "1920 × 1080, 60 Hz"."""
+    size, _at, hz = mode.partition("@")
+    text = size.replace("x", " × ")
+    return "%s, %s Hz" % (text, hz) if hz else text
 
 
 class ExternalDisplayPage(Page):
@@ -32,9 +47,42 @@ class ExternalDisplayPage(Page):
         self.on_connect = self._choices(g, ON_CONNECT, "on_connect")
         g = self.group(_("A mirror shows"), _("The screen in use follows your finger."))
         self.mirror = self._choices(g, MIRROR, "mirror")
-        g = self.group(None)
+        g = self.group(_("Picture"))
         self.now = Adw.ActionRow(title=_("Now"))
         g.add(self.now)
+        self.scale = combo_row(
+            _("Size"),
+            [_("Automatic")] + ["%d %%" % (float(s) * 100) for s in SCALES[1:]],
+            on_select=lambda i: self.helper(["scale", SCALES[i]]),
+            subtitle=_("How large the text and the apps are on the display"),
+        )
+        g.add(self.scale)
+        self.modes = ["auto"]
+        self.mode = combo_row(
+            _("Resolution"),
+            [_("Automatic")],
+            on_select=lambda i: self.helper(["mode", self.modes[i]]),
+        )
+        g.add(self.mode)
+        self.margin = combo_row(
+            _("Free edge"),
+            [_("None")] + ["%d %%" % m for m in MARGINS[1:]],
+            on_select=lambda i: self.helper(["margin", str(MARGINS[i])]),
+            subtitle=_("For a TV that cuts off the edges"),
+        )
+        g.add(self.margin)
+        g = self.group(
+            _("Where it stands"), _("Seen from the phone: the pointer goes over that edge.")
+        )
+        self.side = self._choices(g, SIDES, "side")
+        g = self.group(None)
+        self.phone = switch_row(
+            _("The phone as keyboard and touchpad"),
+            _("On a desktop without a mouse"),
+            on_toggle=lambda on: self.helper(["input", "on" if on else "off"]),
+        )
+        g.add(self.phone)
+        self.new_rows = (self.scale, self.mode, self.margin, self.phone)
 
     def _choices(self, group, choices, key):
         row = Adw.PreferencesRow()
@@ -71,8 +119,10 @@ class ExternalDisplayPage(Page):
         self._quiet = True
         self.on_connect.get(d.get("on_connect"), self.on_connect["ask"]).set_active(True)
         self.mirror.get(d.get("mirror"), self.mirror["active"]).set_active(True)
+        self.side.get(d.get("side"), self.side["right"]).set_active(True)
         self._quiet = False
         connected = [c for c in d.get("connected") or [] if isinstance(c, dict)]
+        self._picture(d, connected)
         if not connected:
             self.now.set_subtitle(_("No display is connected"))
             return
@@ -86,6 +136,29 @@ class ExternalDisplayPage(Page):
                 else _("%(name)s: mirror") % {"name": name}
             )
         self.now.set_subtitle(", ".join(lines))
+
+    def _picture(self, d, connected):
+        """The rows from duo-wc's state (an older one has none of them)."""
+        for row in self.new_rows:
+            row.set_sensitive("margin" in d)
+        scale = d.get("scale")
+        near = min(SCALES[1:], key=lambda s: abs(float(s) - scale)) if scale else "auto"
+        select_quietly(self.scale, SCALES.index(near))
+        modes = ["auto"] + list((connected[0].get("modes") or []) if connected else [])
+        wanted = d.get("mode") or "auto"
+        if wanted not in modes:
+            modes.append(wanted)
+        if modes != self.modes:
+            self.modes = modes
+            self.mode._quiet = True
+            names = [_("Automatic")] + [mode_text(m) for m in modes[1:]]
+            self.mode.set_model(Gtk.StringList.new(names))
+            self.mode._quiet = False
+        select_quietly(self.mode, modes.index(wanted))
+        margin = d.get("margin") or 0
+        near = min(MARGINS, key=lambda m: abs(m - margin))
+        select_quietly(self.margin, MARGINS.index(near))
+        set_quietly(self.phone, bool(d.get("input")))
 
     def helper(self, args):
         def done(ok, _o):

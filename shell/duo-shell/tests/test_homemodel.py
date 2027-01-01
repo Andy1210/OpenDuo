@@ -14,6 +14,21 @@ class TestPages(unittest.TestCase):
         self.assertLess(hm.capacity(0), hm.capacity(1))
         self.assertEqual(hm.capacity(1), hm.capacity(5))
 
+    def test_the_right_panel_has_icons_only(self):
+        right, left = "DSI-2", "DSI-1"
+        many = apps(hm.capacity(0, right))
+        self.assertGreater(len(many), hm.capacity(0, left))
+        for landscape in (False, True):
+            cols, rows = hm.grid_shape(0, landscape, right)
+            self.assertGreaterEqual(cols * rows, len(many))
+        layout = {left: [["x"]], right: [many[:-1]]}
+        self.assertEqual(hm.add(layout, right, "y")[right], [many[:-1] + ["y"]])
+        # A change on the one does not lay the other out again.
+        out = hm.move(layout, "y", left, 0, 0)
+        self.assertEqual((out[left], out[right]), ([["y", "x"]], [many[:-1]]))
+        self.assertEqual(hm.remove(layout, "x")[right], [many[:-1]])
+        self.assertEqual(len(hm.move({left: [many[:12]], right: [[]]}, "y", left, 0, 0)[left]), 2)
+
     def test_normalize_spills_and_drops(self):
         many = apps(hm.capacity(0) + 3)
         pages = hm.normalize([many])

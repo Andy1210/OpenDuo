@@ -14,7 +14,7 @@ cd "$here"
 L=/usr/local/lib/duo-screencast
 
 install -d -m 0755 "$L" "$L/bin" "$L/duoscreencast"
-install -m 0755 portal chooser notify "$L/"
+install -m 0755 portal chooser notify record "$L/"
 install -m 0644 xdpw.conf "$L/xdpw.conf"
 install -m 0644 duoscreencast/*.py "$L/duoscreencast/"
 # The screenshot gate: first in the portal's PATH, under grim's own name.

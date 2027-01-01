@@ -14,17 +14,18 @@ import cairo  # noqa: E402
 from gi.repository import Gtk  # noqa: E402
 from gi.repository import Gtk4LayerShell as LayerShell  # noqa: E402
 
-from . import laptopmodel  # noqa: E402
+from . import laptopmodel, look  # noqa: E402
 
 NAMESPACE = "duo-laptop-keys"
 
-# Label colours: the main text nearly white, the corner ones dimmed, the
-# layout key a little blue (duo-wc tints its cap); in the list of layouts
-# the configured ones white, the others dimmed.
-MAIN = (0.93, 0.94, 0.96)
-CORNER = (0.60, 0.63, 0.68)
-ACCENT = (0.80, 0.88, 1.0)
-COLOURS = {"layout": ACCENT, "menu-active": (1.0, 1.0, 1.0), "menu": MAIN, "menu-add": CORNER}
+# The small signs' distance from the cap's sides: clear of its round corners
+# (duo-wc's caps have a radius of 9).
+INSET = (7, 3)
+
+# Label colours, roles of the palette (look.py): the corner labels dimmed, the
+# layout key in the accent (duo-wc tints its cap); in the list of layouts the
+# configured ones stand out, the others are dimmed.
+COLOURS = {"layout": "accent", "menu-active": "accent", "menu-add": "dim"}
 
 
 class LaptopKeys(Gtk.Window):
@@ -56,6 +57,9 @@ class LaptopKeys(Gtk.Window):
         self.area.set_can_target(False)
         self.area.set_draw_func(self._draw)
         self.set_child(self.area)
+
+    def recolour(self):
+        self.area.queue_draw()
 
     def _see_through(self, *_args):
         surface = self.get_surface()
@@ -93,6 +97,11 @@ class LaptopKeys(Gtk.Window):
             layout.set_text(text, -1)
             return layout
 
+        roles = look.colours(look.load()["palette"], look.is_light())
+
+        def ink(role):
+            ctx.set_source_rgb(*look.rgb(roles[role]))
+
         for label in self.labels:
             if label.main:
                 px = label.h * label.size
@@ -103,7 +112,7 @@ class LaptopKeys(Gtk.Window):
                 if logical.width > room > 0:
                     layout = layout_of(label.main, px * room / logical.width)
                     _ink, logical = layout.get_pixel_extents()
-                ctx.set_source_rgb(*COLOURS.get(label.kind, MAIN))
+                ink(COLOURS.get(label.kind, "text"))
                 ctx.move_to(
                     label.x + (label.w - logical.width) / 2,
                     label.y + (label.h - logical.height) / 2,
@@ -111,16 +120,17 @@ class LaptopKeys(Gtk.Window):
                 PangoCairo.show_layout(ctx, layout)
             if label.corner:
                 layout = layout_of(label.corner, label.h * 0.24, bold=False)
-                ctx.set_source_rgb(*CORNER)
-                ctx.move_to(label.x + 4, label.y + 1)
+                ink("dim")
+                ctx.move_to(label.x + INSET[0], label.y + INSET[1])
                 PangoCairo.show_layout(ctx, layout)
             if label.third:
                 # What AltGr types: small at the bottom right.
                 layout = layout_of(label.third, label.h * 0.24, bold=False)
                 _ink, logical = layout.get_pixel_extents()
-                ctx.set_source_rgb(*ACCENT)
+                ink("accent")
                 ctx.move_to(
-                    label.x + label.w - logical.width - 4, label.y + label.h - logical.height - 1
+                    label.x + label.w - logical.width - INSET[0],
+                    label.y + label.h - logical.height - INSET[1],
                 )
                 PangoCairo.show_layout(ctx, layout)
 

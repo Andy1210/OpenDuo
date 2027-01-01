@@ -47,6 +47,8 @@ KEYS = [
     "panels",
     "laptop",
     "windows",
+    "screenshot",
+    "record",
 ]
 
 # (icon, English title, its status lines), in the quick menu's order.
@@ -102,6 +104,8 @@ EN = [
     ("video-display-symbolic", "Panels", ["Both", "Left only", "Right only", "No duo-posed"]),
     ("duo-laptop-symbolic", "Laptop mode", ["Not available", "Needs both panels", "On", "Off"]),
     ("focus-windows-symbolic", "Windows", ["Overview"]),
+    ("applets-screenshooter-symbolic", "Screenshot", [""]),
+    ("media-record-symbolic", "Record screen", ["1:02:03", "On", "Off"]),
 ]
 
 HU = [
@@ -142,6 +146,8 @@ HU = [
     ("Panelek", ["Mindkettő", "Csak a bal", "Csak a jobb", "Nincs duo-posed"]),
     ("Laptop mód", ["Nem érhető el", "Mindkét panel kell", "Be", "Ki"]),
     ("Ablakok", ["Áttekintés"]),
+    ("Képernyőkép", [""]),
+    ("Képernyőfelvétel", ["1:02:03", "Be", "Ki"]),
 ]
 
 
@@ -179,7 +185,7 @@ def render(widget, path):
         w, h = widget.get_width(), widget.get_height()
         snap = Gtk.Snapshot()
         bg = Gdk.RGBA()
-        bg.parse("#0b0d11")
+        bg.parse("#11211d")
         snap.append_color(bg, Graphene.Rect().init(0, 0, w, h))
         Gtk.WidgetPaintable.new(widget).snapshot(snap, w, h)
         node = snap.to_node()
@@ -256,13 +262,21 @@ def long_press(quickmenu, grid, tiles, taps):
 
 
 def main():
-    from duoshell import quickmenu, torchmodel
+    from duoshell import quickmenu, quickpages, torchmodel
 
     Gtk.init()
     display = Gdk.Display.get_default()
-    css = Gtk.CssProvider()
-    css.load_from_path(os.path.join(os.path.dirname(HERE), "duoshell", "style.css"))
-    Gtk.StyleContext.add_provider_for_display(display, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    from duoshell import look
+
+    for text in (look.css("green"), None):
+        css = Gtk.CssProvider()
+        if text:
+            css.load_from_string(text)
+        else:
+            css.load_from_path(os.path.join(os.path.dirname(HERE), "duoshell", "style.css"))
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
     theme = Gtk.IconTheme.get_for_display(display)
     theme.add_search_path(os.path.join(os.path.dirname(HERE), "icons"))
     failures = []
@@ -272,9 +286,6 @@ def main():
         icon = theme.lookup_icon(name, None, 22, 1, Gtk.TextDirection.NONE, 0)
         if icon.get_file() is None or not icon.is_symbolic():
             failures.append("icon %s not found as a symbolic icon" % name)
-    if quickmenu.tile_cells(14) != [(i % 3, i // 3) for i in range(14)]:
-        failures.append("tile_cells: %r" % quickmenu.tile_cells(14))
-
     win = Gtk.Window()
     win.add_css_class("duo-quick")
     win.set_default_size(WIDTH, 700)
@@ -282,10 +293,12 @@ def main():
     content.add_css_class("content")
     taps = []
     tiles = [
-        quickmenu.Tile(icon, title, lambda t=title: taps.append(t), key)
+        quickmenu.Tile(
+            icon, title, lambda t=title: taps.append(t), key, wide=key in quickpages.WIDE
+        )
         for (icon, title, _subs), key in zip(EN, KEYS)
     ]
-    grid = quickmenu.tile_grid(tiles)
+    grid = quickmenu.tile_grid([t for t in tiles if t.wide], [t for t in tiles if not t.wide])
     content.append(grid)
     win.set_child(content)
     win.present()
@@ -307,6 +320,8 @@ def main():
                 failures.append("%s: the tiles never settled (pass %d)" % (lang, longest))
             for tile, (title, _subs) in zip(tiles, table):
                 for label, what in ((tile.title, "title"), (tile.sub, "status")):
+                    if not label.get_visible():
+                        continue  # a small tile says neither On nor Off
                     problems = label_problems(label, "%s %s %s" % (lang, title, what))
                     failures.extend(p for p in problems if p not in failures)
                     if shown_layout(label).get_line_count() == 2:
@@ -315,7 +330,7 @@ def main():
                             wrapped.append(w)
                 if tile.get_height() < 48:
                     failures.append("%s %s: %d px tall" % (lang, title, tile.get_height()))
-            if grid.get_width() > WIDTH - 32:
+            if grid.get_width() > WIDTH - 40:
                 failures.append("%s: the grid is %d px wide" % (lang, grid.get_width()))
             if not more:
                 break

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Measure how smooth the desktop is: scripts/ui-smooth.py on the phone, about
+# a minute and a half, nobody touching it. Its head says what it does and
+# reads; nothing is installed.
+#
+#   scripts/duo2-ui-smooth [--panel DSI-1|DSI-2]
+#
+# Before: the phone upright, unlocked, a panel with no window on it, Settings
+# closed. The table goes to the terminal, everything to out/ui-smooth/TIME.json.
+# The measurement is a unit of its own on the phone (at most 1 GB, 240 s): it
+# ends and puts everything back even when the connection drops.
+set -eu
+. "$(dirname "$0")/lib/remote.sh"
+panel=
+case ${1:-} in
+"") ;;
+--panel)
+    case ${2:-} in
+    DSI-1 | DSI-2) panel="--panel $2" ;;
+    *) echo "duo2-ui-smooth: --panel DSI-1 or DSI-2" >&2; exit 2 ;;
+    esac
+    ;;
+*) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac
+
+stage=$(duo2_stage ui-smooth)
+duo2_ssh "mkdir -p '$stage'"
+trap 'duo2_ssh "rm -rf \"$stage\""' EXIT
+duo2_scp "$R/scripts/ui-smooth.py" "$R/compositor/duo-wc/tools/touch.py" "$DUO2_HOST:$stage/"
+code=0
+duo2_ssh "sudo systemd-run --quiet --collect --pipe --wait --unit=duo2-ui-smooth \
+    -p MemoryMax=1G -p RuntimeMaxSec=240 -p TimeoutStopSec=30 \
+    python3 -I -B '$stage/ui-smooth.py' $panel --json '$stage/result.json'" || code=$?
+out=$R/out/ui-smooth
+mkdir -p "$out"
+file=$out/$(date +%Y%m%d-%H%M%S).json
+if duo2_scp "$DUO2_HOST:$stage/result.json" "$file" 2>/dev/null; then
+    echo "everything: $file"
+fi
+exit "$code"

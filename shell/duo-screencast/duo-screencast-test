@@ -31,68 +31,15 @@ import time
 import gi
 
 gi.require_version("Gio", "2.0")
-from gi.repository import Gio, GLib  # noqa: E402
+from gi.repository import GLib  # noqa: E402
 
-PORTAL = "org.freedesktop.portal.Desktop"
-OBJECT = "/org/freedesktop/portal/desktop"
-SCREENCAST = "org.freedesktop.portal.ScreenCast"
+# The repository's, or the installed one's.
+here = os.path.dirname(os.path.realpath(__file__))
+installed = "/usr/local/lib/duo-screencast"
+sys.path.insert(0, here if os.path.isdir(os.path.join(here, "duoscreencast")) else installed)
+from duoscreencast.cast import Cast, Portal, Refused  # noqa: E402
+
 SCREENSHOT = "org.freedesktop.portal.Screenshot"
-REQUEST = "org.freedesktop.portal.Request"
-
-
-class Portal:
-    def __init__(self):
-        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        self.sender = self.bus.get_unique_name()[1:].replace(".", "_")
-        self.n = 0
-
-    def token(self):
-        self.n += 1
-        return "duo_screencast_test_%d_%d" % (os.getpid(), self.n)
-
-    def call(self, iface, method, args_fn, timeout_s=180):
-        """Call a portal method that answers with a Request's Response
-        signal; returns (response code, results dict)."""
-        token = self.token()
-        path = "/org/freedesktop/portal/desktop/request/%s/%s" % (self.sender, token)
-        loop = GLib.MainLoop()
-        got = {}
-
-        def on_response(_conn, _sender, _path, _iface, _signal, params):
-            code, results = params.unpack()
-            got["code"], got["results"] = code, results
-            loop.quit()
-
-        # Subscribed before the call (the path is known from the token), so
-        # a quick Response is not missed.
-        sub = self.bus.signal_subscribe(
-            PORTAL, REQUEST, "Response", path, None, Gio.DBusSignalFlags.NONE, on_response
-        )
-        self.bus.call_sync(
-            PORTAL, OBJECT, iface, method, args_fn(token), None, Gio.DBusCallFlags.NONE, -1, None
-        )
-        GLib.timeout_add_seconds(timeout_s, loop.quit)
-        loop.run()
-        self.bus.signal_unsubscribe(sub)
-        if "code" not in got:
-            raise RuntimeError("%s.%s: no answer in %d s" % (iface, method, timeout_s))
-        return got["code"], got["results"]
-
-
-def pipewire(p, session):
-    reply, fds = p.bus.call_with_unix_fd_list_sync(
-        PORTAL,
-        OBJECT,
-        SCREENCAST,
-        "OpenPipeWireRemote",
-        GLib.Variant("(oa{sv})", (session, {})),
-        GLib.VariantType("(h)"),
-        Gio.DBusCallFlags.NONE,
-        -1,
-        None,
-        None,
-    )
-    return fds.get(reply.unpack()[0])
 
 
 def start(pipeline, fd, out=None):
@@ -116,69 +63,15 @@ def start(pipeline, fd, out=None):
 
 
 def record(seconds, out, dmabuf=False, encoder=None):
-    p = Portal()
-    code, res = p.call(
-        SCREENCAST,
-        "CreateSession",
-        lambda t: GLib.Variant(
-            "(a{sv})",
-            (
-                {
-                    "handle_token": GLib.Variant("s", t),
-                    "session_handle_token": GLib.Variant("s", t + "_s"),
-                },
-            ),
-        ),
-    )
-    if code != 0:
-        print("CreateSession: response %d" % code)
-        return 1
-    session = res["session_handle"]
-    print("session", session)
-    code, _ = p.call(
-        SCREENCAST,
-        "SelectSources",
-        lambda t: GLib.Variant(
-            "(oa{sv})",
-            (
-                session,
-                {
-                    "handle_token": GLib.Variant("s", t),
-                    "types": GLib.Variant("u", 1),  # monitor
-                    "multiple": GLib.Variant("b", False),
-                    "cursor_mode": GLib.Variant("u", 1),  # hidden
-                },
-            ),
-        ),
-    )
-    if code != 0:
-        print("SelectSources: response %d" % code)
-        return 1
     print("pick a panel on the phone...")
-    code, res = p.call(
-        SCREENCAST,
-        "Start",
-        lambda t: GLib.Variant(
-            "(osa{sv})",
-            (
-                session,
-                "",
-                {
-                    "handle_token": GLib.Variant("s", t),
-                },
-            ),
-        ),
-    )
-    if code != 0:
-        print("Start: response %d (1 = cancelled by the user)" % code)
+    try:
+        cast = Cast()
+    except (Refused, RuntimeError) as e:
+        print("%s (1 = cancelled by the user)" % e)
         return 1
-    streams = res.get("streams") or []
-    if not streams:
-        print("Start: no stream")
-        return 1
-    node, props = streams[0]
+    node, props = cast.node, cast.props
     print("stream: PipeWire node %d %s" % (node, props))
-    fd = pipewire(p, session)
+    fd = cast.remote()
     size = props.get("size")
     if dmabuf:
         pipeline = (
@@ -214,7 +107,7 @@ def record(seconds, out, dmabuf=False, encoder=None):
         if proc:
             break
         print("stood still at the first picture (known), again")
-        again = pipewire(p, session)
+        again = cast.remote()
         pipeline = pipeline.replace("fd=%d " % fd, "fd=%d " % again)
         os.close(fd)
         fd, started = again, time.monotonic()
@@ -232,17 +125,7 @@ def record(seconds, out, dmabuf=False, encoder=None):
             proc.kill()
             proc.wait()
     took = time.monotonic() - started
-    p.bus.call_sync(
-        PORTAL,
-        session,
-        "org.freedesktop.portal.Session",
-        "Close",
-        None,
-        None,
-        Gio.DBusCallFlags.NONE,
-        -1,
-        None,
-    )
+    cast.close()
     if dmabuf:
         print("streamed %.1f s (gst-launch exit %s)" % (took, proc.returncode))
         return 0 if proc.returncode == 0 else 1

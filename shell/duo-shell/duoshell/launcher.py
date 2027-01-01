@@ -3,8 +3,8 @@ as a grid of icons or as an alphabetical list with letter headers and an
 A-Z index down the right edge (launchermodel.py; the toggle in the header,
 or Duo Settings).
 
-Touch and hold an app: add it to this panel's home screen, or pin it to
-the dock (or unpin it).
+Touch and hold an app: its menu (appmenu.py), with "Add to home screen" for
+this panel's home screen.
 
 A wlr-layer-shell surface on the top layer of one panel, anchored to all four
 edges (it covers the panel below its status bar), keyboard on demand (the
@@ -14,32 +14,36 @@ a swipe up from that panel's bottom edge); tapping an app tells duo-wc to put
 the next window on this panel (`expect_window`) and starts the app.
 """
 
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango
-from gi.repository import Gtk4LayerShell as LayerShell
+import cairo
+import gi
 
-from . import apps as applist
-from . import launchermodel, penscroll
-from .i18n import _
+gi.require_foreign("cairo")  # python3-gi-cairo: Gdk.Surface.set_input_region
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Gtk4LayerShell as LayerShell  # noqa: E402
 
-# The A-Z index keeps this far from the panel's right edge: a touch that
-# starts in duo-wc's edge strip (20 px) would be held back as a possible
-# back swipe.
+from . import appmenu, launchermodel, pairmodel, penscroll  # noqa: E402
+from . import apps as applist  # noqa: E402
+from .i18n import _  # noqa: E402
+from .slide import Slide, follow_push, room_above  # noqa: E402
+from .widgets import plates  # noqa: E402
+
+# The index's letters are drawn this far from the panel's right edge; it takes
+# a touch up to the edge itself (style.css: padding, not a margin), where a
+# thumb lands. duo-wc holds a touch in its edge strip (20 px) back as a
+# possible back swipe, but a tap and a scrub there still arrive.
 INDEX_EDGE_GAP = 22
+WARM_LATE_MS = 1500  # AppGrid.warm gives up without frames
 
 
 class Tile(Gtk.FlowBoxChild):
-    def __init__(self, app, on_launch, on_hold=None):
+    def __init__(self, app, on_launch, on_hold):
         super().__init__()
         self.app = app
         button = Gtk.Button()
         button.add_css_class("tile")
         button.set_can_focus(False)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        image = Gtk.Image()
-        if app.icon is not None:
-            image.set_from_gicon(app.icon)
-        else:
-            image.set_from_icon_name("application-x-executable")
+        image = plates().app(app.icon, 62)
         label = Gtk.Label(label=app.short)
         label.set_wrap(True)
         label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
@@ -51,34 +55,17 @@ class Tile(Gtk.FlowBoxChild):
         box.append(label)
         button.set_child(box)
         button.update_property([Gtk.AccessibleProperty.LABEL], [app.name])
-        self.held = False
-        button.connect("clicked", lambda _b: self._clicked(on_launch))
-        if on_hold is not None:
-            # Touch and hold: the app's menu (add to home, pin to the dock).
-            hold = Gtk.GestureLongPress()
-            hold.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-            hold.connect("pressed", lambda g, _x, _y: self._held(g, on_hold))
-            button.add_controller(hold)
+        button.connect("clicked", lambda _b: on_launch(app))
+        appmenu.on_hold(button, lambda: on_hold(self))
         self.button = button
         self.set_child(button)
-
-    def _clicked(self, on_launch):
-        if self.held:
-            self.held = False
-            return
-        on_launch(self.app)
-
-    def _held(self, gesture, on_hold):
-        self.held = True
-        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-        on_hold(self)
 
 
 class ListRow(Gtk.ListBoxRow):
     """One app in the list view: icon and name; tap launches, hold opens
     the app's menu (like a grid tile)."""
 
-    def __init__(self, app, on_launch, on_hold=None):
+    def __init__(self, app, on_launch, on_hold):
         super().__init__()
         self.app = app
         self.letter = launchermodel.letter_of(app.short)
@@ -88,12 +75,7 @@ class ListRow(Gtk.ListBoxRow):
         button.add_css_class("list-app")
         button.set_can_focus(False)
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
-        image = Gtk.Image()
-        if app.icon is not None:
-            image.set_from_gicon(app.icon)
-        else:
-            image.set_from_icon_name("application-x-executable")
-        image.set_pixel_size(36)
+        image = plates().app(app.icon, 40)
         label = Gtk.Label(label=app.name, xalign=0)
         label.set_ellipsize(Pango.EllipsizeMode.END)
         label.set_hexpand(True)
@@ -101,26 +83,10 @@ class ListRow(Gtk.ListBoxRow):
         row.append(label)
         button.set_child(row)
         button.update_property([Gtk.AccessibleProperty.LABEL], [app.name])
-        self.held = False
-        button.connect("clicked", lambda _b: self._clicked(on_launch))
-        if on_hold is not None:
-            hold = Gtk.GestureLongPress()
-            hold.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-            hold.connect("pressed", lambda g, _x, _y: self._held(g, on_hold))
-            button.add_controller(hold)
+        button.connect("clicked", lambda _b: on_launch(app))
+        appmenu.on_hold(button, lambda: on_hold(self))
         self.button = button
         self.set_child(button)
-
-    def _clicked(self, on_launch):
-        if self.held:
-            self.held = False
-            return
-        on_launch(self.app)
-
-    def _held(self, gesture, on_hold):
-        self.held = True
-        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-        on_hold(self)
 
 
 class HeaderRow(Gtk.ListBoxRow):
@@ -229,10 +195,23 @@ class AppGrid(Gtk.Window):
         self.stack.add_named(scroll, "grid")
         self.stack.add_named(self._list_view(), "list")
 
+        # It comes up and goes as one sheet (slide.py), nothing restyled.
+        self.closing = False
+        self.slide = Slide("bottom")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.add_css_class("sheet")
+        box.set_hexpand(True)
+        box.set_vexpand(True)
+        self.pick_title = Gtk.Label(xalign=0, visible=False)
+        self.pick_title.add_css_class("pick-title")
+        self.pick_title.set_wrap(True)
+        box.append(self.pick_title)
         box.append(row)
         box.append(self.stack)
-        self.set_child(box)
+        self.slide.append(box)
+        self.set_child(self.slide)
+        # A swipe down from the top of its list closes it.
+        follow_push(self.slide, self._room, self._caught, self.close_grid, self._come_in)
         self.view = None
         self.set_view(launchermodel.read_view())
 
@@ -241,7 +220,10 @@ class AppGrid(Gtk.Window):
         self.add_controller(keys)
 
         self.query = ""
+        self.picking = None  # (who is not offered, callback): open_grid's `pick`
+        self.warmed, self.warming, self.warm_tick = False, None, None
         self.populate()
+        self.realize()  # the surface and its renderer, not at the first swipe
 
     def connector(self):
         return self.monitor.get_connector()
@@ -259,6 +241,9 @@ class AppGrid(Gtk.Window):
         self.list_scroll.set_hexpand(True)
         self.list_scroll.set_kinetic_scrolling(True)
         self.list_scroll.set_child(self.listbox)
+        # Laid out anew (other apps, the keyboard up, the panel turned).
+        self.room_timer = None
+        self.list_scroll.get_vadjustment().connect("changed", lambda _a: self._room_later())
         self.list_headers, self.list_order, self.list_letters = {}, [], set()
         self.list_empty = Gtk.Label(label=_("No apps found"))
         self.list_empty.add_css_class("empty")
@@ -268,12 +253,12 @@ class AppGrid(Gtk.Window):
         # The A-Z index: tap or scrub, the list jumps to the letter.
         self.index = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, homogeneous=True)
         self.index.add_css_class("az-index")
-        self.index.set_margin_end(INDEX_EDGE_GAP)
         self.index_labels = {}
         for letter in launchermodel.INDEX:
             label = Gtk.Label(label=letter)
             label.add_css_class("az-letter")
             label.set_vexpand(True)
+            label.set_margin_end(INDEX_EDGE_GAP)
             self.index.append(label)
             self.index_labels[letter] = label
         scrub = Gtk.GestureDrag()
@@ -331,7 +316,7 @@ class AppGrid(Gtk.Window):
         if row.app is None:
             # Letters only while not searching (the matches are few).
             return not self.query.strip() and row.letter in self.list_letters
-        return applist.matches(self.query, row.app.fields)
+        return self._offered(row.app) and applist.matches(self.query, row.app.fields)
 
     def _scrub_begin(self, gesture, _x, y):
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
@@ -346,10 +331,41 @@ class AppGrid(Gtk.Window):
         for label in self.index_labels.values():
             label.remove_css_class("active")
 
+    def _room_later(self):
+        if self.room_timer is None:
+            self.room_timer = GLib.idle_add(self._room_below)
+
+    def _room_below(self):
+        """Room under the last app, so that every letter's section can stand
+        at the top: without it the last few letters all showed the same end
+        of the list."""
+        self.room_timer = None
+        room = 0
+        header = self.list_headers.get(self.list_order[-1]) if self.list_order else None
+        if header is not None and not self.query.strip():
+            ok, bounds = header.compute_bounds(self.listbox)
+            if ok:
+                room = launchermodel.room_below(
+                    self.list_scroll.get_vadjustment().get_page_size(),
+                    self.listbox.get_height(),
+                    bounds.get_y(),
+                )
+        if room != self.listbox.get_margin_bottom():
+            self.listbox.set_margin_bottom(room)
+        return False
+
+    def _letter_under(self, y):
+        """The letter drawn nearest to `y` on the index."""
+        middles = []
+        for letter in self.list_order:
+            ok, bounds = self.index_labels[letter].compute_bounds(self.index)
+            if ok:
+                middles.append((letter, bounds.get_y() + bounds.get_height() / 2))
+        return launchermodel.letter_at(y, middles)
+
     def _scrub_to(self, y):
         height = self.index.get_height()
-        letter = launchermodel.letter_at(y, height)
-        target = launchermodel.section_for(letter, self.list_order)
+        target = letter = self._letter_under(y)
         for name, label in self.index_labels.items():
             if name == letter:
                 label.add_css_class("active")
@@ -401,15 +417,32 @@ class AppGrid(Gtk.Window):
                 seen.add(name)
                 for app in by_short.get(name, []):
                     self.listbox.append(ListRow(app, self.launch, self.app_menu))
+        # The rows were filtered as they were added, before their letters were
+        # known: without this every header stays hidden, and a letter on the
+        # index has nowhere to jump to.
         self.list_letters = set(self.list_order)
+        self.listbox.invalidate_filter()
         for letter, label in self.index_labels.items():
-            if letter in self.list_letters:
-                label.remove_css_class("dim")
-            else:
-                label.add_css_class("dim")
+            label.set_visible(letter in self.list_letters)
+        self._room_later()
+
+    def _offered(self, app):
+        """Not itself and no other pair, while an app is picked for a pair."""
+        return self.picking is None or (
+            app.app_id != self.picking[0] and pairmodel.can_pair(app.app_id)
+        )
+
+    def _pick_mode(self, pick, title=""):
+        if (pick is None) == (self.picking is None) and pick is None:
+            return
+        self.picking = pick
+        self.pick_title.set_label(title)
+        self.pick_title.set_visible(pick is not None)
+        self.flow.invalidate_filter()
+        self.listbox.invalidate_filter()
 
     def _filter(self, child):
-        return applist.matches(self.query, child.app.fields)
+        return self._offered(child.app) and applist.matches(self.query, child.app.fields)
 
     def _sort(self, a, b):
         ka = (applist.rank(self.query, a.app.name), applist.sort_key(a.app.name))
@@ -448,16 +481,78 @@ class AppGrid(Gtk.Window):
             return True
         return False
 
-    def open_grid(self):
-        self.remove_css_class("closing")
+    # -- the first opening, done ahead ------------------------------------------------
+
+    def is_open(self):
+        return self.get_visible() and self.warming is None
+
+    def warm(self):
+        """On its panel once for two frames, too faint to see, without the
+        keyboard and without touches: the surface, the styles, the layout, the
+        shaders and the pictures of a first opening, while nothing happens.
+        (Building and realizing it ahead leaves all of those for the swipe.)"""
+        if self.warmed or self.get_visible():
+            return
+        LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.NONE)
+        self.slide.place(0.0)
+        self.slide.faint, self.slide.faint_frames = True, 0
+        self._unfocus()
+        self.warming = GLib.timeout_add(WARM_LATE_MS, self._warm_late)
+        self.present()
+        surface = self.get_surface()
+        if surface is not None:
+            surface.set_input_region(cairo.Region())
+        self.warm_tick = self.slide.add_tick_callback(self._warm_step)
+
+    def _warm_step(self, _widget, _clock):
+        if self.slide.faint_frames < 2:
+            self.slide.queue_draw()
+            return GLib.SOURCE_CONTINUE
+        self.warm_tick = None
+        self.warmed = True
+        self.warm_end()
+        return GLib.SOURCE_REMOVE
+
+    def _warm_late(self):
+        """No frames came (a dark or a locked panel): another time."""
+        self.warming = None
+        self.warm_end()
+        return False
+
+    def warm_end(self):
+        if not self.slide.faint:
+            return
+        self.slide.faint = False
+        if self.warm_tick is not None:
+            self.slide.remove_tick_callback(self.warm_tick)
+            self.warm_tick = None
+        if self.warming is not None:
+            GLib.source_remove(self.warming)
+            self.warming = None
+        self.set_visible(False)
+        surface = self.get_surface()
+        if surface is not None:
+            surface.set_input_region(cairo.Region(cairo.RectangleInt(0, 0, 1 << 14, 1 << 14)))
+        LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.ON_DEMAND)
+
+    def open_grid(self, pick=None, title=""):
+        """`pick`: (an app not offered, callback(app)): the app tapped is
+        told to the callback instead of started, under the `title`."""
+        self.warm_end()
+        self._pick_mode(pick, title)
+        self.warmed = True
+        self.closing = False
         self.set_view(launchermodel.read_view())
-        self.search.set_text("")
-        self.query = ""
-        self.flow.invalidate_filter()
-        self.listbox.invalidate_filter()
-        self.empty.set_visible(False)
-        self.list_empty.set_visible(False)
-        self.index.set_visible(True)
+        if self.query or self.search.get_text():
+            # Only after a search: filtering lays every app out again.
+            self.search.set_text("")
+            self.query = ""
+            self.flow.invalidate_filter()
+            self.flow.invalidate_sort()
+            self.listbox.invalidate_filter()
+            self.empty.set_visible(False)
+            self.list_empty.set_visible(False)
+            self.index.set_visible(True)
         self.scroll.get_vadjustment().set_value(0)
         self.list_scroll.get_vadjustment().set_value(0)
         # Nothing focused: the keyboard comes up only when the search field
@@ -467,7 +562,23 @@ class AppGrid(Gtk.Window):
         self._unfocus()
         self.present()
         GLib.idle_add(self._unfocus)
-        self.shell.grid_changed()
+        # The rest of the shell hears of it when the sheet stands: the dock
+        # under it, the bar's button.
+        self._come_in()
+
+    def _come_in(self, speed=0.0):
+        if self.get_visible():  # not dark meanwhile
+            self.slide.run(1.0, self.shell.grid_changed, speed)
+
+    def _caught(self):
+        self.closing = False
+
+    def _room(self, x, _y):
+        ok, index = self.index.compute_bounds(self.slide)
+        if self.view == "list" and ok and self.index.get_mapped() and x >= index.get_x():
+            return float("inf")  # the A-Z index scrubs up and down
+        scroll = self.list_scroll if self.view == "list" else self.scroll
+        return room_above(scroll.get_vadjustment())
 
     def _unfocus(self):
         """The search field loses the focus and takes none until tapped.
@@ -489,65 +600,45 @@ class AppGrid(Gtk.Window):
         delegate = self.search.get_delegate()
         (delegate or self.search).grab_focus()
 
-    def close_grid(self):
-        """Sinks away (CSS, 160 ms), then goes."""
-        if self.get_visible() and not self.has_css_class("closing"):
-            self.add_css_class("closing")
+    def close_grid(self, speed=0.0):
+        """Sinks away, then goes."""
+        if self.is_open() and not self.closing:
+            self.closing = True
+            self.shell.close_app_menu(self.connector())
             # The keyboard goes with the grid, and the field stays unfocused
             # for the next open.
             self._unfocus()
-            GLib.timeout_add(160, self._closed)
+            self.slide.run(0.0, self._closed, speed)
 
     def _closed(self):
-        self.remove_css_class("closing")
+        self.closing = False
         if self.get_visible():
-            self._unfocus()
             self.set_visible(False)
+            self._pick_mode(None)
             self.shell.grid_changed()
-        return False
 
     def toggle(self):
-        if self.get_visible() and not self.has_css_class("closing"):
+        if self.is_open() and not self.closing:
             self.close_grid()
         else:
             self.open_grid()
 
     def app_menu(self, tile):
-        """An app held in the grid: add it to this panel's home screen, pin
-        or unpin it in the dock."""
-        app = tile.app
-        popover = Gtk.Popover()
-        popover.add_css_class("duo-menu")
-        popover.set_has_arrow(False)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        on_home = any(
-            app.app_id in page for page in self.shell.home_layout.get(self.connector(), [])
+        """An app held in the grid or the list."""
+        if self.picking is not None:
+            return
+        app, here = tile.app, self.connector()
+        extra = {}
+        if not any(app.app_id in page for page in self.shell.home_layout.get(here, [])):
+            extra["add-home"] = lambda: self._add_home(app)
+        self.shell.open_app_menu(
+            here,
+            app.app_id,
+            None,
+            appmenu.anchor_of(tile.button),
+            extra=extra,
+            used=self.close_grid,
         )
-
-        def done(action):
-            popover.popdown()
-            action()
-
-        if not on_home:
-            box.append(
-                _menu_button(
-                    _("Add to home screen"),
-                    "go-home-symbolic",
-                    lambda: done(lambda: self._add_home(app)),
-                )
-            )
-        pinned = app.app_id in self.shell.pinned
-        box.append(
-            _menu_button(
-                _("Unpin from the dock") if pinned else _("Pin to the dock"),
-                "view-pin-symbolic",
-                lambda: done(lambda: self.shell.toggle_pin(app.app_id)),
-            )
-        )
-        popover.set_child(box)
-        popover.set_parent(tile.button)
-        popover.connect("closed", lambda p: GLib.idle_add(p.unparent))
-        popover.popup()
 
     def _add_home(self, app):
         self.shell.add_to_home(app.app_id, self.connector())
@@ -557,30 +648,13 @@ class AppGrid(Gtk.Window):
         )
 
     def launch(self, app):
-        output = self.connector()
-        if output:
-            self.shell.expect_window(output, app.app_id)
-        context = self.get_display().get_app_launch_context()
-        try:
-            app.info.launch([], context)
-            print("duo-shell: launched %s on %s" % (app.app_id, output), flush=True)
-        except GLib.Error as e:
-            print("duo-shell: launching %s failed: %s" % (app.app_id, e.message), flush=True)
+        if self.closing:
+            return  # a second tap on a grid that is going
+        if self.picking is not None:
+            self.picking[1](app.app_id)
+        else:
+            self.shell.launch_on(self.connector(), app.info)
         self.close_grid()
-
-
-def _menu_button(label, icon, callback):
-    button = Gtk.Button()
-    button.add_css_class("menu-item")
-    button.set_can_focus(False)
-    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-    image = Gtk.Image.new_from_icon_name(icon)
-    image.set_pixel_size(20)
-    row.append(image)
-    row.append(Gtk.Label(label=label, xalign=0))
-    button.set_child(row)
-    button.connect("clicked", lambda _b: callback())
-    return button
 
 
 def watch_apps(callback):

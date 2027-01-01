@@ -1,5 +1,6 @@
 #!/usr/bin/python3
-"""Write po/duo-shell.pot from the _("...") calls in duoshell/*.py.
+"""Write po/duo-shell.pot from the _("...") and ngettext("...", "...", n)
+calls in duoshell/*.py.
 
 No gettext tools needed (the build host has none): Python's ast finds the
 calls, a "# Translators:" comment on the line above is kept for translators.
@@ -32,17 +33,21 @@ def main():
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id == "_"
+                and node.func.id in ("_", "ngettext")
                 and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, str)
+                and all(
+                    isinstance(a, ast.Constant) and isinstance(a.value, str)
+                    for a in node.args[: 2 if node.func.id == "ngettext" else 1]
+                )
             ):
                 msg = node.args[0].value
                 note = None
                 prev = lines[node.lineno - 2].strip() if node.lineno >= 2 else ""
                 if prev.startswith("# Translators:"):
                     note = prev[2:]
-                entry = found.setdefault(msg, {"refs": [], "notes": []})
+                entry = found.setdefault(msg, {"refs": [], "notes": [], "plural": None})
+                if node.func.id == "ngettext":
+                    entry["plural"] = node.args[1].value
                 entry["refs"].append("duoshell/%s:%d" % (name, node.lineno))
                 if note and note not in entry["notes"]:
                     entry["notes"].append(note)
@@ -66,10 +71,15 @@ def main():
         for note in entry["notes"]:
             out.append("#. " + note)
         out.append("#: " + " ".join(entry["refs"]))
-        if "%" in msg:
+        if "%" in msg + (entry["plural"] or ""):
             out.append("#, python-format")
         out.append('msgid "%s"' % escape(msg))
-        out.append('msgstr ""')
+        if entry["plural"] is not None:
+            out.append('msgid_plural "%s"' % escape(entry["plural"]))
+            out.append('msgstr[0] ""')
+            out.append('msgstr[1] ""')
+        else:
+            out.append('msgstr ""')
         out.append("")
     with open(os.path.join(here, "duo-shell.pot"), "w") as f:
         f.write("\n".join(out))

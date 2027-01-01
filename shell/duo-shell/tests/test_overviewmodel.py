@@ -88,6 +88,22 @@ class Labels(unittest.TestCase):
         self.assertEqual(a, om.signature(om.labels(state(), INDEX, NAMES)))
         self.assertNotEqual(a, om.signature(om.labels(state(dragged=1), INDEX, NAMES)))
 
+    def test_close_all_needs_more_than_one(self):
+        labels = om.labels(state(), INDEX, NAMES)["DSI-1"]
+        self.assertEqual(om.to_close(labels[:1]), [])
+        self.assertEqual(om.to_close(None), [])
+        two = [labels[0], om.Label(9, 0, 0, 1, 1, None, "x")]
+        self.assertEqual(om.to_close(two), [labels[0].window, 9])
+        two[1].state = "closing"
+        self.assertEqual(om.to_close(two), [labels[0].window])
+
+    def test_the_bands_are_duo_wcs(self):
+        path = os.path.join(os.path.dirname(__file__), "../../../compositor/duo-wc/src/overview.rs")
+        with open(path) as f:
+            source = f.read()
+        for name in ("DOCK_RESERVE", "FOOT"):
+            self.assertIn("pub const %s: f64 = %.1f;" % (name, getattr(om, name)), source)
+
 
 if __name__ == "__main__":
     unittest.main()

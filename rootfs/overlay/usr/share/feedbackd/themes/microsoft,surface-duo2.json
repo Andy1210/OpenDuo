@@ -15,7 +15,7 @@
       "feedbacks": [
         {"event-name": "button-pressed", "type": "VibraPattern", "magnitudes": [0.6], "durations": [15]},
         {"event-name": "button-released", "type": "VibraPattern", "magnitudes": [0.0], "durations": [1]},
-        {"event-name": "window-close", "type": "VibraPattern", "magnitudes": [0.45], "durations": [15]},
+        {"event-name": "window-close", "type": "VibraPattern", "magnitudes": [0.65], "durations": [20]},
         {"event-name": "bell-terminal", "type": "VibraPattern", "magnitudes": [0.5], "durations": [20]},
         {"event-name": "message-sent-instant", "type": "VibraPattern", "magnitudes": [0.5], "durations": [18]},
         {"event-name": "notification-new-generic", "type": "VibraPattern", "magnitudes": [0.65, 0.0, 0.65], "durations": [25, 90, 25]},

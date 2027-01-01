@@ -73,6 +73,13 @@ def commands(before, after):
     return out
 
 
+def slid(value):
+    """The (volume, muted) for the quick menu's slider at `value` per cent:
+    all the way down is muted, as the down key's last step is."""
+    volume = round(min(100, max(0, value)) / 100.0, 2)
+    return volume, volume <= 0.0
+
+
 def icon_name(volume, muted):
     """The symbolic icon for a level."""
     if muted or volume <= 0:

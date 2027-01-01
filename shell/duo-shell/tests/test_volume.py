@@ -73,5 +73,16 @@ class Commands(unittest.TestCase):
         self.assertEqual(volume.percent(0.35), 35)
 
 
+class Slider(unittest.TestCase):
+    def test_the_slider(self):
+        self.assertEqual(volume.slid(38), (0.38, False))
+        self.assertEqual(volume.slid(0), (0.0, True))
+        self.assertEqual(volume.slid(0.4), (0.0, True))
+        self.assertEqual(volume.slid(140), (1.0, False))
+        # from muted at 30 %: one call for the level, one to be heard again
+        calls = volume.commands((0.3, True), volume.slid(50))
+        self.assertEqual([c[1] for c in calls], ["set-volume", "set-mute"])
+
+
 if __name__ == "__main__":
     unittest.main()

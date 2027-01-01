@@ -90,21 +90,6 @@ class Notes(unittest.TestCase):
         self.assertIsNone(penmodel.running_window(None, "com.github.flxzt.rnote.desktop"))
 
 
-class Screenshot(unittest.TestCase):
-    def test_named_like_gnome_and_never_over_another(self):
-        os.environ["TZ"] = "UTC"
-        import time
-
-        time.tzset()
-        taken = set()
-        first = penmodel.screenshot_path("/p", now=0, exists=lambda p: p in taken)
-        self.assertEqual(first, "/p/Screenshot from 1970-01-01 00-00-00.png")
-        taken.add(first)
-        second = penmodel.screenshot_path("/p", now=0, exists=lambda p: p in taken)
-        self.assertEqual(second, "/p/Screenshot from 1970-01-01 00-00-00 (2).png")
-        self.assertEqual(penmodel.screenshot_dir("/home/x"), "/home/x/Pictures/Screenshots")
-
-
 class Pens(unittest.TestCase):
     def test_which_devices_are_surface_pens(self):
         self.assertTrue(penmodel.is_surface_pen({"Name": "Surface Slim Pen 2"}))

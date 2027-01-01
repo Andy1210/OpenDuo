@@ -106,11 +106,14 @@ class VolumeOsd(Gtk.Window):
 class VolumeKeys:
     """The keys' state: the shell's copy of the volume, the repeat timer,
     the one wpctl call in flight. `osd_for(name)` gives a panel's display
-    (None for an unknown panel)."""
+    (None for an unknown panel); `changed()` is told of a new level (the
+    quick menu's slider)."""
 
-    def __init__(self, osd_for):
+    def __init__(self, osd_for, changed=None):
         self.osd_for = osd_for
+        self.changed = changed
         self.level = None  # (volume, muted)
+        self.stepped = None  # the last press's (before, after)
         self.read_at = 0.0
         self.repeat = None
         self.repeats = 0
@@ -155,12 +158,59 @@ class VolumeKeys:
         before = self.level
         after = volume.step(before[0], before[1], self.key)
         self.level = after
+        self.stepped = (before, after)
         self.read_at = time.monotonic()
         self.apply(before, after)
+        self._tell()
         if self.output is not None:
             osd = self.osd_for(self.output)
             if osd is not None:
                 osd.show_level(*after)
+
+    def _tell(self):
+        if self.changed is not None:
+            self.changed()
+
+    # -- the quick menu's slider ----------------------------------------------------
+
+    def ask(self):
+        """Read the level again without holding the main loop; changed() when
+        it is another one."""
+        if self.busy is not None:
+            return  # a change is on its way: the shell's copy is the newer one
+        try:
+            proc = Gio.Subprocess.new(
+                ["wpctl", "get-volume", volume.SINK],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE,
+            )
+        except GLib.Error as e:
+            log("volume: wpctl: %s" % e.message)
+            return
+        asked = time.monotonic()
+
+        def answered(p, result):
+            try:
+                _ok, out, _err = p.communicate_utf8_finish(result)
+            except GLib.Error:
+                return
+            level = volume.parse_get_volume(out)
+            if self.busy is not None or self.read_at > asked:
+                return  # changed meanwhile
+            self.read_at = time.monotonic()
+            if level != self.level:
+                self.level = level
+                self._tell()
+
+        proc.communicate_utf8_async(None, None, answered)
+
+    def slide(self, value):
+        """The slider's: `value` per cent, as the finger moves (one wpctl at a
+        time, then the newest value)."""
+        if self.level is None:
+            return
+        before, self.level = self.level, volume.slid(value)
+        self.read_at = time.monotonic()
+        self.apply(before, self.level)
 
     def _first_repeat(self):
         self.repeat = GLib.timeout_add(volume.REPEAT_EVERY_MS, self._again)
@@ -175,6 +225,17 @@ class VolumeKeys:
             return False
         self.press()
         return True
+
+    def take_back(self):
+        """The press that came last was meant for something else (the
+        screenshot keys): its step is undone."""
+        self.stop_repeat()
+        if self.stepped is not None and self.level == self.stepped[1]:
+            before, after = self.stepped
+            self.level = before
+            self.apply(after, before)
+            self._tell()
+        self.stepped = None
 
     def stop_repeat(self):
         if self.repeat is not None:

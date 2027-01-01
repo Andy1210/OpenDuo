@@ -15,9 +15,10 @@ notification's default action. The list is in the quick menu
 from gi.repository import Gio, GLib, Gtk, Pango
 from gi.repository import Gtk4LayerShell as LayerShell
 
-from . import notifystore, timefmt
-from .i18n import _
-from .widgets import Swipeable, icon_image
+from . import notifystore
+from .i18n import _, ngettext
+from .undo import OVER_MENU
+from .widgets import Swipeable, icon_plate
 
 BUS_NAME = "org.freedesktop.Notifications"
 PATH = "/org/freedesktop/Notifications"
@@ -65,6 +66,7 @@ INTROSPECTION = """
 </node>
 """
 
+SIDE = 8  # px beside a banner
 CAPABILITIES = ["actions", "body", "icon-static", "persistence"]
 
 
@@ -72,33 +74,58 @@ def log(*args):
     print("duo-shell:", *args, flush=True)
 
 
+def age_text(at, now=None):
+    """When a notification came: "now", "5 min", "3 h", then the day."""
+    kind, count = notifystore.age(at, GLib.get_real_time() / 1e6 if now is None else now)
+    if kind == "now":
+        return _("now")
+    if kind == "min":
+        # Translators: a notification came this many minutes ago (short).
+        return _("%d min") % count
+    if kind == "h":
+        # Translators: a notification came this many hours ago (short).
+        return _("%d h") % count
+    # Translators: the day a notification came, a GLib.DateTime format.
+    return GLib.DateTime.new_from_unix_local(int(at)).format(_("%-d %b")) or ""
+
+
+def when_text(n):
+    """The card's right corner: the time, after the app's name for one that
+    brought no icon to know it by."""
+    age = age_text(n.at)
+    return "%s, %s" % (n.app_name, age) if n.app_name and n.icon() is None else age
+
+
 def card(n, on_dismiss, on_tap, on_action, up=False, css="notification"):
-    """A notification as a swipeable card (banner and list alike)."""
-    box = Swipeable(on_dismiss, on_tap, up=up, orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    """A notification as a swipeable card (banner and list alike): the app's
+    icon, what it says, when it came, its buttons. `box.when` is the time's
+    label, for the list to bring up to date."""
+    box = Swipeable(on_dismiss, on_tap, up=up, orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
     box.add_css_class(css)
     if n.urgency == notifystore.URGENCY_CRITICAL:
         box.add_css_class("critical")
-    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-    row.append(icon_image(n.icon(), 32))
+    app = n.app_name or _("Notification")
+    icon = icon_plate(n.icon(), 36)
+    icon.set_valign(Gtk.Align.START)
+    icon.set_tooltip_text(app)
+    icon.update_property([Gtk.AccessibleProperty.LABEL], [app])
+    box.append(icon)
     text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
     text.set_hexpand(True)
-    head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-    app = Gtk.Label(label=n.app_name or _("Notification"), xalign=0)
-    app.add_css_class("app")
-    app.set_ellipsize(Pango.EllipsizeMode.END)
-    app.set_hexpand(True)
-    when = Gtk.Label(label=GLib.DateTime.new_from_unix_local(int(n.at)).format(timefmt.hm()) or "")
-    when.add_css_class("when")
-    head.append(app)
-    head.append(when)
+    text.set_valign(Gtk.Align.CENTER)
+    head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    summary = Gtk.Label(label=n.summary or app, xalign=0)
+    summary.add_css_class("summary")
+    summary.set_wrap(True)
+    summary.set_lines(2)
+    summary.set_ellipsize(Pango.EllipsizeMode.END)
+    summary.set_hexpand(True)
+    box.when = Gtk.Label(label=when_text(n))
+    box.when.add_css_class("when")
+    box.when.set_valign(Gtk.Align.START)
+    head.append(summary)
+    head.append(box.when)
     text.append(head)
-    if n.summary:
-        summary = Gtk.Label(label=n.summary, xalign=0)
-        summary.add_css_class("summary")
-        summary.set_wrap(True)
-        summary.set_lines(2)
-        summary.set_ellipsize(Pango.EllipsizeMode.END)
-        text.append(summary)
     if n.body:
         body = Gtk.Label(label=n.body, xalign=0)
         body.add_css_class("body")
@@ -106,18 +133,18 @@ def card(n, on_dismiss, on_tap, on_action, up=False, css="notification"):
         body.set_lines(3)
         body.set_ellipsize(Pango.EllipsizeMode.END)
         text.append(body)
-    row.append(text)
-    box.append(row)
+    box.append(text)
     buttons = [(k, label) for k, label in n.actions if k != "default"][:3]
     if buttons:
-        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, homogeneous=True)
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         actions.add_css_class("actions")
         for key, label in buttons:
             b = Gtk.Button(label=label)
+            b.get_child().set_ellipsize(Pango.EllipsizeMode.END)
             b.set_can_focus(False)
             b.connect("clicked", lambda _b, k=key: on_action(k))
             actions.append(b)
-        box.append(actions)
+        text.append(actions)
     return box
 
 
@@ -155,8 +182,8 @@ class Banner(Gtk.Window):
         for edge in (LayerShell.Edge.TOP, LayerShell.Edge.LEFT, LayerShell.Edge.RIGHT):
             LayerShell.set_anchor(self, edge, True)
         LayerShell.set_margin(self, LayerShell.Edge.TOP, 52)
-        LayerShell.set_margin(self, LayerShell.Edge.LEFT, 8)
-        LayerShell.set_margin(self, LayerShell.Edge.RIGHT, 8)
+        LayerShell.set_margin(self, LayerShell.Edge.LEFT, SIDE)
+        LayerShell.set_margin(self, LayerShell.Edge.RIGHT, SIDE)
         LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.NONE)
         LayerShell.set_exclusive_zone(self, -1)
 
@@ -172,6 +199,10 @@ class Banner(Gtk.Window):
                 css="banner-card",
             )
         )
+        # The panel's width and this card's height at it: GTK would keep the
+        # height the last one had, and a long line's width.
+        width = self.monitor.get_geometry().width - 2 * SIDE
+        self.set_default_size(width, self.measure(Gtk.Orientation.VERTICAL, width)[1])
         self.present()
         if self.timer is not None:
             GLib.source_remove(self.timer)
@@ -206,6 +237,7 @@ class NotificationCenter:
         self.on_change = on_change
         self.store = notifystore.Store()
         self.banners = {}
+        self.held = {}  # nid -> one closed a moment ago, while it can be taken back
         self.local_actions = {}  # nid -> callback(key): the shell's own notifications
         self.conn = None
         self.node = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION)
@@ -261,6 +293,8 @@ class NotificationCenter:
     def notify(
         self, app_name, replaces_id, app_icon, summary, body, actions, hints, expire_timeout
     ):
+        if replaces_id in self.held:
+            self.store.put_back(self.held.pop(replaces_id))  # the app goes on with it
         n, replaced = self.store.notify(
             app_name,
             replaces_id,
@@ -304,22 +338,60 @@ class NotificationCenter:
         return nid
 
     def close(self, nid, reason):
+        if self._remove(nid, reason):
+            self.on_change()
+
+    def _remove(self, nid, reason):
         self.local_actions.pop(nid, None)
-        n = self.store.remove(nid)
+        n = self.store.remove(nid) or self.held.pop(nid, None)
         if n is None:
-            return
+            return False
+        self._hide_banner_of(nid)
+        self._signal("NotificationClosed", GLib.Variant("(uu)", (nid, reason)))
+        return True
+
+    def _hide_banner_of(self, nid):
         for banner in self.banners.values():
             if banner.nid == nid:
                 banner.hide_banner()
-        self._signal("NotificationClosed", GLib.Variant("(uu)", (nid, reason)))
+
+    def dismiss(self, nid, output):
+        """Closed by the user in the list on `output`."""
+        self._put_away([nid], output)
+
+    def clear(self, output):
+        """All of them, told once: a change draws every open list again."""
+        self._put_away([n.id for n in self.store.items], output)
+
+    def _put_away(self, ids, output):
+        """Out of the list, but the apps hear of it only once it can no
+        longer be taken back."""
+        gone = [n for n in map(self.store.remove, ids) if n is not None]
+        if not gone:
+            return
+        for n in gone:
+            self._hide_banner_of(n.id)
+
+        def back():
+            mine = [n for n in gone if self.held.get(n.id) is n]
+            for n in mine:
+                del self.held[n.id]
+                self.store.put_back(n)
+            if mine:
+                self.on_change()
+
+        def settled():
+            for n in gone:
+                if self.held.get(n.id) is n:
+                    self._remove(n.id, notifystore.DISMISSED)
+
+        text = ngettext("Notification closed", "%d notifications closed", len(gone))
+        if len(gone) > 1:
+            text = text % len(gone)
+        # Held first: without a panel to ask on, offer() settles it at once.
+        self.held.update({n.id: n for n in gone})
+        self.shell.undo.offer(output, text, back, settled, OVER_MENU)
         self.on_change()
-
-    def dismiss(self, nid):
-        self.close(nid, notifystore.DISMISSED)
-
-    def clear(self):
-        for n in list(self.store.items):
-            self.close(n.id, notifystore.DISMISSED)
 
     def invoke(self, nid, key):
         n = self.store.get(nid)

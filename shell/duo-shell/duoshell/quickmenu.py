@@ -1,32 +1,41 @@
 """The quick menu: pulled down from a panel's status bar.
 
 A wlr-layer-shell surface on the overlay layer covering its panel (status bar
-included: it has its own header), keyboard none (nothing to type, the
-window's text field keeps the focus). Top to bottom:
+included: its own top row says the same), keyboard none (nothing to type, the
+window's text field keeps the focus). One solid sheet (slide.py: it comes down
+with the finger or by itself, and only moves). Top to bottom:
 
-- tiles, three to a row (two took half a portrait panel; a label too long
-  for its tile wraps to a second line, ellipsized only past that): WiFi
-  (the radio), Mobile data (duo2-wwan), Hotspot (hotspot/:
-  shares mobile data over WiFi; the devices on it), Bluetooth (BlueZ; a
-  radio rfkill-blocked by airplane mode is freed first), Airplane mode
-  (WiFi, Bluetooth and the modem off; WiFi and Bluetooth can come back on
-  one by one), Location (location.py: geoclue's agent), Sound (haptics.py:
-  a tap goes to the next of the four sound modes, sound and vibration /
-  sound only / vibration only / silent; feedbackd's profile and strength),
-  Do not disturb (dnd.py: no banners, notifications and calls silent but
-  for the exceptions, alarms ring), Flashlight (torchmodel.py: the camera's
-  flash LED as a torch; read again every second while the menu shows, so
-  it follows a switch-off from elsewhere), Auto-rotate
-  (duo-posed's auto_rotate; shown as "sensors off" while duo-posed only logs), Keyboard (sm.puri.OSK0), Hinge gap (duo-wc),
-  Panels, Laptop mode (duo-wc's set_laptop: one panel a desk, the other a
-  keyboard and a touchpad; laptopmodel.tile), Windows (duo-wc's task overview);
-- brightness (both panels), only where /sys/class/backlight has the panels;
-- Settings (Duo Settings), Screen off, Restart, Power off (the last two ask
-  first). There is no pose switch: the two panels are one canvas, a window
-  is carried to one panel, a half or both, and the poses come from the
-  sensors;
+- the day and the date, and three round buttons: Settings, Lock, Power (it
+  shows Screen off, Restart and Power off; the last two ask first);
+- four wide tiles with their state: WiFi (the radio), Mobile data
+  (duo2-wwan), Bluetooth (BlueZ; a radio rfkill-blocked by airplane mode is
+  freed first), Sound (haptics.py: a tap goes to the next of the four sound
+  modes, sound and vibration / sound only / vibration only / silent;
+  feedbackd's profile and strength);
+- four small ones: Airplane mode (WiFi, Bluetooth and the modem off; WiFi and
+  Bluetooth can come back on one by one), Flashlight (torchmodel.py: the
+  camera's flash LED as a torch; read again every second while the menu
+  shows, so it follows a switch-off from elsewhere), Location (location.py:
+  geoclue's agent), Do not disturb (dnd.py: no banners, notifications and
+  calls silent but for the exceptions, alarms ring);
+- "More": Screenshot (of this panel, once the menu is away) and Record screen
+  (shots.py); Hotspot (hotspot/: shares mobile data over WiFi; the devices on
+  it), Auto-rotate (duo-posed's auto_rotate; shown as "sensors off" while
+  duo-posed only logs), Keyboard (sm.puri.OSK0), Hinge gap (duo-wc), Panels,
+  Laptop mode (duo-wc's set_laptop: one panel a desk, the other a keyboard
+  and a touchpad; laptopmodel.tile), Windows (duo-wc's task overview) and,
+  with a display plugged in, Display. The button names those that are on;
+- brightness (both panels), only where /sys/class/backlight has the panels,
+  and the volume (volumeosd.VolumeKeys: the keys' own level);
+- what plays (mediacard.py), while something does or is paused;
 - the notifications, newest first: swipe one sideways to dismiss it, tap it
   for its default action; "Clear all".
+
+A tile that is on is a full pill in the accent; one that is off is dark with
+tighter corners, so its state shows without the colour. A small tile says a
+state only when it is neither on nor off. There is no pose switch: the two
+panels are one canvas, a window is carried to one panel, a half or both, and
+the poses come from the sensors.
 
 A long press on a tile with a Settings page (quickpages.py: WiFi, Bluetooth,
 Hotspot, Mobile data -> SIM card ...) closes the menu and opens Duo Settings
@@ -36,9 +45,13 @@ press is the tile's toggle.
 Opened by a swipe down from the top edge (duo-wc's gesture, also over a
 fullscreen app), dragging down on the status bar or tapping its status
 icons, or by root's OpenQuickMenu on the system bus (shellbus.py: tests and
-screenshots without a touch); it slides down on a spring. Closed by the arrow at the top, the
-handle at the bottom, a swipe up from the bottom edge, Back (a side swipe),
-or the screen going off; it slides back up.
+screenshots without a touch). Closed by the handle at the bottom (a tap, or
+pushed up, as the top line can be), a swipe up from the bottom edge, Back (a
+side swipe), or the screen going off.
+
+Opening it does as little as it can: the menu is kept up to date while it is
+hidden (main.Shell.refresh_quicks, when nothing else happens), and what is
+read from the system anew comes after the motion.
 """
 
 from gi.repository import Gio, GLib, Gtk, Pango
@@ -54,30 +67,35 @@ from . import (
     mobilemodel,
     penscroll,
     quickpages,
+    shots,
+    shotsmodel,
     system,
     timefmt,
     torchmodel,
+    volume,
     wc,
 )
+from .bar import StatusIcons
 from .i18n import _, ngettext
-from .notifications import card
+from .latest import Latest
+from .mediacard import MediaCard
+from .notifications import card, when_text
+from .slide import Slide, finger_taken, follow_push, room_below
+from .slidemodel import opens
+from .slider import ThickSlider
+from .widgets import icon_button, set_icon
 
-CLOSE_MS = 170
-COLUMNS = 3  # tiles in a row
+GAP = 10  # px between tiles
 TORCH_POLL_MS = 1000
 
 
-def tile_cells(count, columns=COLUMNS):
-    """(column, row) of each of `count` tiles, filled row by row."""
-    return [(i % columns, i // columns) for i in range(count)]
-
-
-def tile_grid(tiles, columns=COLUMNS):
+def tile_grid(wide, small):
     """The tiles in equal columns (tests/gtk_quick_tiles.py lays this out at
     a panel's width)."""
-    grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True)
-    for tile, (col, row) in zip(tiles, tile_cells(len(tiles), columns)):
-        grid.attach(tile, col, row, 1, 1)
+    grid = Gtk.Grid(column_spacing=GAP, row_spacing=GAP, column_homogeneous=True)
+    cells = quickpages.cells(len(wide), len(small))
+    for tile, (col, row, span) in zip([*wide, *small], cells):
+        grid.attach(tile, col, row, span, 1)
     return grid
 
 
@@ -108,6 +126,7 @@ def hold_opens_pages(grid, on_hold):
             gesture.set_state(Gtk.EventSequenceState.DENIED)
             return
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        finger_taken(grid)
         tile.held_at = GLib.get_monotonic_time() / 1e6
         on_hold(tile, page)
 
@@ -126,37 +145,49 @@ def _wrapping(label):
 
 
 class Tile(Gtk.Button):
-    def __init__(self, icon, title, callback, key=None):
+    """`wide`: the icon beside the name and its state; else the icon over the
+    name, with a state only when it is neither on nor off."""
+
+    def __init__(self, icon, title, callback, key=None, wide=False):
         super().__init__()
         self.key = key  # quickpages.TILE_PAGES
+        self.wide = wide
         self.held_at = None
+        self.said = None
         self.add_css_class("tile")
+        self.add_css_class("wide" if wide else "small")
         self.set_can_focus(False)
         self.set_focus_on_click(False)
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.image = Gtk.Image.new_from_icon_name(icon)
         self.image.set_pixel_size(22)
-        # The labels sit on the icon's centre line: the text column is
-        # centred in the tile (GtkButton gives its child the tile's whole
-        # height, and the column used to start at its top), and an empty
-        # second line takes no room.
-        box.set_valign(Gtk.Align.CENTER)
-        self.image.set_valign(Gtk.Align.CENTER)
-        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        text.set_valign(Gtk.Align.CENTER)
-        # the rest of the tile: a line wraps only where the tile is too narrow
-        text.set_hexpand(True)
-        self.title = Gtk.Label(label=title, xalign=0)
+        self.title = Gtk.Label(label=title)
         self.title.add_css_class("title")
-        _wrapping(self.title)
-        self.sub = Gtk.Label(label="", xalign=0)
+        self.sub = Gtk.Label(label="")
         self.sub.add_css_class("sub")
-        _wrapping(self.sub)
         self.sub.set_visible(False)
-        text.append(self.title)
-        text.append(self.sub)
-        box.append(self.image)
-        box.append(text)
+        for label in (self.title, self.sub):
+            _wrapping(label)
+        if wide:
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            text.set_valign(Gtk.Align.CENTER)
+            # the rest of the tile: a line wraps only where the tile is too narrow
+            text.set_hexpand(True)
+            for label in (self.title, self.sub):
+                label.set_xalign(0)
+                text.append(label)
+            box.append(self.image)
+            box.append(text)
+        else:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            self.image.set_margin_bottom(4)
+            for label in (self.title, self.sub):
+                label.set_justify(Gtk.Justification.CENTER)
+            box.append(self.image)
+            box.append(self.title)
+            box.append(self.sub)
+        # GtkButton gives its child the tile's whole height: centre it.
+        box.set_valign(Gtk.Align.CENTER)
         self.set_child(box)
         self.update_property([Gtk.AccessibleProperty.LABEL], [title])
         self.connect("clicked", lambda _b: self._clicked(callback))
@@ -169,14 +200,15 @@ class Tile(Gtk.Button):
         callback()
 
     def show(self, on, sub, icon=None):
-        if on:
-            self.add_css_class("on")
-        else:
-            self.remove_css_class("on")
-        self.sub.set_label(sub)
-        self.sub.set_visible(bool(sub))
+        if on != self.has_css_class("on"):
+            (self.add_css_class if on else self.remove_css_class)("on")
+        if sub != self.said:
+            self.said = sub
+            self.update_property([Gtk.AccessibleProperty.DESCRIPTION], [sub])
+            self.sub.set_label(sub)
+            self.sub.set_visible(bool(sub) and (self.wide or sub not in (_("On"), _("Off"))))
         if icon:
-            self.image.set_from_icon_name(icon)
+            set_icon(self.image, icon)
 
 
 class QuickMenu(Gtk.Window):
@@ -201,37 +233,59 @@ class QuickMenu(Gtk.Window):
         LayerShell.set_exclusive_zone(self, -1)
         LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.NONE)
 
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        outer.add_css_class("sheet")
-        self.sheet = outer
-        self.closing = None
+        self.slide = Slide("top")
+        sheet = self.sheet = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        sheet.add_css_class("sheet")
+        sheet.set_hexpand(True)
+        sheet.set_vexpand(True)
+        self.slide.append(sheet)
+        self.closing = None  # True on its way out
+        self.stale = False  # something changed during the motion
+        self.idle = None  # the update of a hidden menu, waiting for a quiet moment
+        self.brightness_writes = Latest(
+            lambda v, done: system.helper("brightness", v, done=lambda _ok: done())
+        )
 
-        # Header: time and date, the close arrow. Dragging it up closes.
-        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        header.add_css_class("header")
+        # The bar's own line, on the sheet: the menu covers the bar.
+        line = Gtk.CenterBox()
+        line.add_css_class("status-line")
         self.time = Gtk.Label(xalign=0)
-        self.time.add_css_class("time")
-        self.date = Gtk.Label(xalign=0)
-        self.date.add_css_class("date")
-        self.date.set_hexpand(True)
-        close = Gtk.Button()
-        close.set_child(Gtk.Image.new_from_icon_name("pan-up-symbolic"))
-        close.add_css_class("round")
-        close.set_can_focus(False)
-        close.set_tooltip_text(_("Close"))
-        close.update_property([Gtk.AccessibleProperty.LABEL], [_("Close")])
-        close.connect("clicked", lambda _b: self.close_menu())
-        header.append(self.time)
-        header.append(self.date)
-        header.append(close)
-        self._drag_closes(header)
-        outer.append(header)
+        self.time.add_css_class("clock")
+        self.icons = StatusIcons()
+        line.set_start_widget(self.time)
+        line.set_end_widget(self.icons)
+        sheet.append(line)
 
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content.add_css_class("content")
 
-        self.wifi = Tile("network-wireless-symbolic", _("WiFi"), self.toggle_wifi, "wifi")
-        self.bt = Tile("bluetooth-active-symbolic", _("Bluetooth"), self.toggle_bt, "bluetooth")
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=GAP)
+        header.add_css_class("header")
+        day = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        day.set_hexpand(True)
+        day.set_valign(Gtk.Align.CENTER)
+        self.day = Gtk.Label(xalign=0)
+        self.day.add_css_class("day")
+        self.date = Gtk.Label(xalign=0)
+        self.date.add_css_class("date")
+        day.append(self.day)
+        day.append(self.date)
+        header.append(day)
+        for icon, label, action in (
+            ("emblem-system-symbolic", _("Settings"), self.open_settings),
+            ("system-lock-screen-symbolic", _("Lock"), self.lock),
+            ("system-shutdown-symbolic", _("Power"), self.toggle_power),
+        ):
+            header.append(icon_button(icon, label, action, "round"))
+        content.append(header)
+        content.append(self._power_choices())
+
+        self.wifi = Tile(
+            "network-wireless-symbolic", _("WiFi"), self.toggle_wifi, "wifi", wide=True
+        )
+        self.bt = Tile(
+            "bluetooth-active-symbolic", _("Bluetooth"), self.toggle_bt, "bluetooth", wide=True
+        )
         self.rotate = Tile(
             "rotation-allowed-symbolic", _("Auto-rotate"), self.toggle_rotate, "rotate"
         )
@@ -249,7 +303,9 @@ class QuickMenu(Gtk.Window):
         self.display = Tile("video-display-symbolic", _("Display"), self.toggle_display, "display")
         self.display.set_visible(False)
         # Mobile data (duo2-wwan honours the switch; a locked SIM: its PIN).
-        self.data = Tile("network-cellular-symbolic", _("Mobile data"), self.toggle_data, "data")
+        self.data = Tile(
+            "network-cellular-symbolic", _("Mobile data"), self.toggle_data, "data", wide=True
+        )
         # The hotspot (duo2-hotspot; its state file, watched while shown).
         self.hotspot = Tile(hotspotmodel.ICON, _("Hotspot"), self.toggle_hotspot, "hotspot")
         self._hotspot_error = None
@@ -270,6 +326,7 @@ class QuickMenu(Gtk.Window):
             _("Sound"),
             self.toggle_vibration,
             "sound",
+            wide=True,
         )
         # Do not disturb (dnd.py: GNOME's show-banners, Calls' ringer).
         self.dnd = Tile(
@@ -278,19 +335,30 @@ class QuickMenu(Gtk.Window):
         # The flashlight (torchmodel.py: the camera's flash LED through the
         # kernel's LED class; read every second while the menu shows).
         self.torch = Tile(torchmodel.ICON_OFF, _("Flashlight"), self.toggle_torch, "torch")
+        # A picture of this panel, and a film of one (shots.py).
+        self.screenshot = Tile(
+            "applets-screenshooter-symbolic", _("Screenshot"), self.take_screenshot, "screenshot"
+        )
+        self.record = Tile(
+            "media-record-symbolic", _("Record screen"), self.toggle_recording, "record"
+        )
+        self.after = None  # once it is away
         self._torch_led = torchmodel.find()
         self._torch_timer = None
-        grid = tile_grid(
-            (
+        tiles = self.tiles = {
+            tile.key: tile
+            for tile in (
                 self.wifi,
                 self.data,
-                self.hotspot,
                 self.bt,
-                self.airplane,
-                self.location,
                 self.vibration,
-                self.dnd,
+                self.airplane,
                 self.torch,
+                self.location,
+                self.dnd,
+                self.screenshot,
+                self.record,
+                self.hotspot,
                 self.rotate,
                 self.keyboard,
                 self.gap,
@@ -299,81 +367,62 @@ class QuickMenu(Gtk.Window):
                 self.windows,
                 self.display,
             )
+        }
+        grids = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=GAP)
+        grids.add_css_class("tiles")
+        grids.append(
+            tile_grid([tiles[k] for k in quickpages.WIDE], [tiles[k] for k in quickpages.SMALL])
         )
+        # The seldom used ones: shown at once, nothing grows (a height that
+        # moves lays the whole menu out at every frame).
+        self.more = tile_grid([], [tiles[k] for k in quickpages.MORE])
+        self.more.set_visible(False)
+        grids.append(self.more)
         # A long press: the tile's Settings page (quickpages.py).
-        hold_opens_pages(grid, lambda _tile, page: self.open_settings(page))
-        content.append(grid)
+        hold_opens_pages(grids, lambda _tile, page: self.open_settings(page))
+        content.append(grids)
+        self.more_button = Gtk.Button()
+        self.more_button.add_css_class("more")
+        self.more_button.set_can_focus(False)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row.set_halign(Gtk.Align.CENTER)
+        self.more_label = Gtk.Label(label=_("More"))
+        self.more_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.more_arrow = Gtk.Image.new_from_icon_name("pan-down-symbolic")
+        row.append(self.more_label)
+        row.append(self.more_arrow)
+        self.more_button.set_child(row)
+        self.more_button.connect("clicked", lambda _b: self.show_more(not self.more.get_visible()))
+        content.append(self.more_button)
 
+        sliders = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=GAP)
+        sliders.add_css_class("sliders")
         self.brightness = None
         if system.has_backlight():
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            row.add_css_class("slider-row")
-            icon = Gtk.Image.new_from_icon_name("display-brightness-symbolic")
-            icon.set_pixel_size(22)
-            self.brightness = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 100, 1)
-            self.brightness.set_hexpand(True)
-            self.brightness.set_draw_value(False)
-            self.brightness.update_property([Gtk.AccessibleProperty.LABEL], [_("Brightness")])
-            self.brightness.connect("value-changed", self._brightness_changed)
-            row.append(icon)
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=GAP)
+            self.brightness = ThickSlider(
+                "display-brightness-symbolic", _("Brightness"), self._brightness_changed, lower=1
+            )
             row.append(self.brightness)
             # Automatic brightness (duo-brightness): the slider then sets
             # the user's offset on the light curve.
             self.auto_brightness = Gtk.ToggleButton(label=_("Auto"))
-            self.auto_brightness.add_css_class("flat")
+            self.auto_brightness.add_css_class("auto")
+            self.auto_brightness.set_can_focus(False)
             self.auto_brightness.set_tooltip_text(_("Automatic brightness"))
             self.auto_brightness.update_property(
                 [Gtk.AccessibleProperty.LABEL], [_("Automatic brightness")]
             )
             self.auto_brightness.connect("toggled", self._auto_brightness_toggled)
             row.append(self.auto_brightness)
-            content.append(row)
+            sliders.append(row)
         self._brightness_timer = None
         self._brightness_quiet = False
-
-        power = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, homogeneous=True)
-        power.add_css_class("power")
-        for icon, label, action in (
-            ("emblem-system-symbolic", _("Settings"), self.open_settings),
-            ("system-lock-screen-symbolic", _("Screen off"), self.screen_off),
-            ("system-reboot-symbolic", _("Restart"), lambda: self.ask("reboot")),
-            ("system-shutdown-symbolic", _("Power off"), lambda: self.ask("poweroff")),
-        ):
-            b = Gtk.Button()
-            b.set_can_focus(False)
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            # GtkButton gives its child the whole button: centre the pair.
-            box.set_valign(Gtk.Align.CENTER)
-            box.set_halign(Gtk.Align.CENTER)
-            img = Gtk.Image.new_from_icon_name(icon)
-            img.set_pixel_size(22)
-            box.append(img)
-            box.append(Gtk.Label(label=label))
-            b.set_child(box)
-            b.connect("clicked", lambda _b, a=action: a())
-            power.append(b)
-        content.append(power)
-
-        # The confirmation for restart / power off.
-        self.confirm = Gtk.Revealer()
-        confirm_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        confirm_box.add_css_class("confirm")
-        self.confirm_label = Gtk.Label(xalign=0)
-        self.confirm_label.set_hexpand(True)
-        self.confirm_label.set_wrap(True)
-        cancel = Gtk.Button(label=_("Cancel"))
-        cancel.set_can_focus(False)
-        cancel.connect("clicked", lambda _b: self.confirm.set_reveal_child(False))
-        self.confirm_go = Gtk.Button()
-        self.confirm_go.add_css_class("destructive")
-        self.confirm_go.set_can_focus(False)
-        self.confirm_go.connect("clicked", lambda _b: self.confirmed())
-        confirm_box.append(self.confirm_label)
-        confirm_box.append(cancel)
-        confirm_box.append(self.confirm_go)
-        self.confirm.set_child(confirm_box)
-        self.pending = None
-        content.append(self.confirm)
+        self.volume = ThickSlider("audio-volume-high-symbolic", _("Volume"), self._volume_changed)
+        sliders.append(self.volume)
+        content.append(sliders)
+        self.media = MediaCard(self._media, self._media_tapped)
+        content.append(self.media)
 
         # Notifications.
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
@@ -382,36 +431,80 @@ class QuickMenu(Gtk.Window):
         title.set_hexpand(True)
         self.clear = Gtk.Button(label=_("Clear all"))
         self.clear.set_can_focus(False)
-        self.clear.connect("clicked", lambda _b: self.shell.notifications.clear())
+        self.clear.connect("clicked", lambda _b: self.shell.notifications.clear(self.connector()))
         head.append(title)
         head.append(self.clear)
         content.append(head)
-        self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        self.list.add_css_class("notes")
+        self.cards = {}  # nid -> (its Notification, the card in the list)
         content.append(self.list)
         self.empty = Gtk.Label(label=_("No notifications"))
         self.empty.add_css_class("empty")
         content.append(self.empty)
 
-        scroll = Gtk.ScrolledWindow()
+        scroll = self.scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.set_vexpand(True)
         scroll.set_child(content)
-        outer.append(scroll)
+        sheet.append(scroll)
 
         handle = Gtk.Button()
         handle.add_css_class("handle")
         handle.set_can_focus(False)
-        handle.set_child(Gtk.Image.new_from_icon_name("pan-up-symbolic"))
+        grip = Gtk.Box()
+        grip.add_css_class("grip")
+        grip.set_halign(Gtk.Align.CENTER)
+        grip.set_valign(Gtk.Align.CENTER)
+        handle.set_child(grip)
         handle.set_tooltip_text(_("Close"))
+        handle.update_property([Gtk.AccessibleProperty.LABEL], [_("Close")])
         handle.connect("clicked", lambda _b: self.close_menu())
-        self._drag_closes(handle)
-        outer.append(handle)
-        self.set_child(outer)
+        sheet.append(handle)
+        # A swipe up anywhere on it, once its list has no more to scroll.
+        follow_push(
+            self.slide,
+            lambda _x, _y: room_below(scroll.get_vadjustment()),
+            self._caught,
+            self.close_menu,
+            self._come_in,
+        )
+        self.set_child(self.slide)
 
-    def _drag_closes(self, widget):
-        drag = Gtk.GestureDrag()
-        drag.connect("drag-end", lambda _g, _dx, dy: dy < -40 and self.close_menu())
-        widget.add_controller(drag)
+    def _power_choices(self):
+        """Behind the Power button: Screen off, Restart, Power off, and the
+        question before the last two."""
+        self.power = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=GAP, homogeneous=True)
+        self.power.add_css_class("power")
+        for icon, label, action in (
+            ("weather-clear-night-symbolic", _("Screen off"), self.screen_off),
+            ("system-reboot-symbolic", _("Restart"), lambda: self.ask("reboot")),
+            ("system-shutdown-symbolic", _("Power off"), lambda: self.ask("poweroff")),
+        ):
+            self.power.append(Tile(icon, label, action))
+        self.power.set_visible(False)
+
+        self.confirm = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.confirm.add_css_class("confirm")
+        self.confirm_label = Gtk.Label(xalign=0)
+        self.confirm_label.set_hexpand(True)
+        self.confirm_label.set_wrap(True)
+        cancel = Gtk.Button(label=_("Cancel"))
+        cancel.set_can_focus(False)
+        cancel.connect("clicked", lambda _b: self.confirm.set_visible(False))
+        self.confirm_go = Gtk.Button()
+        self.confirm_go.add_css_class("destructive")
+        self.confirm_go.set_can_focus(False)
+        self.confirm_go.connect("clicked", lambda _b: self.confirmed())
+        self.confirm.append(self.confirm_label)
+        self.confirm.append(cancel)
+        self.confirm.append(self.confirm_go)
+        self.confirm.set_visible(False)
+        self.pending = None
+        both = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        both.append(self.power)
+        both.append(self.confirm)
+        return both
 
     def connector(self):
         return self.monitor.get_connector()
@@ -419,17 +512,104 @@ class QuickMenu(Gtk.Window):
     # -- open / close ---------------------------------------------------------------
 
     def open_menu(self):
-        if self.closing is not None:
-            GLib.source_remove(self.closing)
-            self.closing = None
-        self.sheet.remove_css_class("closing")
-        self.confirm.set_reveal_child(False)
+        """Comes down by itself (a swipe duo-wc told, a tap, the remote)."""
+        self.shell.quick_opens(self)
+        self._appear()
+        self._come_in()
+
+    def _appear(self):
+        """On the panel, as it was kept while hidden (or as far as it is
+        still in: a menu on its way out turns back)."""
+        self.closing = self.after = None
+        if self.get_visible():
+            return
+        self.power.set_visible(False)
+        self.confirm.set_visible(False)
+        self.scroll.get_vadjustment().set_value(0)
+        self._show_time()
+        self.slide.place(0.0)
+        self.present()
+
+    def _come_in(self, speed=0.0):
+        if self.get_visible():  # not dark meanwhile
+            self.slide.run(1.0, self._opened, speed)
+
+    def _caught(self):
+        """Under a finger: neither coming nor going."""
+        self.closing = self.after = None
+
+    def _opened(self):
+        """In, and still: now what the system says."""
+        self.stale = False
         self.refresh()
         self.refresh_notifications()
-        self.present()
+        keys = getattr(self.shell, "volume_keys", None)
+        if keys is not None:
+            keys.ask()
         if self._torch_timer is None:
             self._torch_timer = GLib.timeout_add(TORCH_POLL_MS, self._torch_poll)
         self.shell.quick_changed()
+
+    def pull_begin(self):
+        """A finger pulls the bar down: the menu comes with it."""
+        self.shell.quick_opens(self)
+        self._appear()
+
+    def pull_to(self, shown):
+        self.slide.place(shown)
+
+    def pull_end(self, speed):
+        if not self.get_visible():
+            return  # the screen went dark under the finger
+        if opens(speed):
+            self._come_in(speed)
+        else:
+            self.close_menu(speed)
+
+    def show_more(self, on):
+        self.more.set_visible(on)
+        set_icon(self.more_arrow, "pan-up-symbolic" if on else "pan-down-symbolic")
+        self._name_more()
+
+    def _name_more(self):
+        """What is on behind "More", while it is closed."""
+        on = [
+            tile.title.get_label()
+            for tile in (self.record, self.hotspot, self.panels, self.laptop, self.display)
+            if tile.get_visible() and tile.has_css_class("on")
+        ]
+        if self.more.get_visible():
+            text = _("Less")
+        elif on:
+            # Translators: the button for more tiles, and those of them that are on.
+            text = _("More (on: %s)") % ", ".join(on)
+        else:
+            text = _("More")
+        if self.more_label.get_label() != text:
+            self.more_label.set_label(text)
+
+    def update_soon(self):
+        """Something it shows changed. An open menu says so at once, one that
+        moves when it stands, a hidden one when nothing else happens: so it
+        has nothing to catch up with as it opens."""
+        if self.slide.moving():
+            self.stale = True
+        elif self.get_visible():
+            self.refresh()
+            self.refresh_notifications()
+        elif self.idle is None:
+            self.idle = GLib.idle_add(self._update_hidden, priority=GLib.PRIORITY_LOW)
+
+    def _update_hidden(self):
+        self.idle = None
+        self.refresh()
+        self.refresh_notifications()
+        # The texts are measured now, not in the first frame.
+        if not self.get_realized():
+            self.realize()  # the surface and its renderer
+        width = self.monitor.get_geometry().width
+        self.sheet.measure(Gtk.Orientation.VERTICAL, width)
+        return False
 
     def open_settings(self, page=None):
         """Duo Settings (shell/duo-settings) on this panel, like the app grid
@@ -464,21 +644,41 @@ class QuickMenu(Gtk.Window):
             print("duo-shell: Settings: %s" % e.message, flush=True)
         self.close_menu()
 
-    def close_menu(self):
-        """Slides up (CSS), then goes."""
+    def close_menu(self, speed=0.0):
+        """Goes up, then away."""
         if self.get_visible() and self.closing is None:
-            self.sheet.add_css_class("closing")
-            self.closing = GLib.timeout_add(CLOSE_MS, self._closed)
+            self.closing = True
+            self.slide.run(0.0, self._closed, speed)
 
     def _closed(self):
         self.closing = None
         if self._torch_timer is not None:
             GLib.source_remove(self._torch_timer)
             self._torch_timer = None
-        self.sheet.remove_css_class("closing")
         self.set_visible(False)
+        if self.stale:
+            self.stale = False
+            self.update_soon()
         self.shell.quick_changed()
-        return False
+        after, self.after = self.after, None
+        if after is not None:
+            after()
+
+    def close_now(self):
+        """The screen went dark: away without the motion."""
+        self.after = None
+        if self.get_visible():
+            self.slide.place(0.0)
+            self._closed()
+
+    def lock(self):
+        """Locked (with a PIN set) and dark, as the power key leaves it."""
+        self.shell.lock_from_menu()
+        self.screen_off()
+
+    def toggle_power(self):
+        self.confirm.set_visible(False)
+        self.power.set_visible(not self.power.get_visible())
 
     def toggle(self):
         if self.get_visible() and self.closing is None:
@@ -488,13 +688,17 @@ class QuickMenu(Gtk.Window):
 
     # -- what it shows ----------------------------------------------------------------
 
+    def _show_time(self):
+        now = GLib.DateTime.new_now_local()
+        self.time.set_label(now.format(timefmt.hm()) or "")
+        self.day.set_label(now.format("%A") or "")
+        self.date.set_label(now.format(timefmt.day_month()) or "")
+
     def refresh(self):
         st = self.shell.state
         wcs = self.shell.wc_state or {}
-        now = GLib.DateTime.new_now_local()
-        self.time.set_label(now.format(timefmt.hm()) or "")
-        # Translators: the quick menu's date, a GLib.DateTime format.
-        self.date.set_label(now.format(timefmt.date_long()) or "")
+        self._show_time()
+        self.icons.update(st)
 
         blocked = system.rfkill_blocked("wlan")
         wifi = st.get("wifi") or {}
@@ -569,6 +773,7 @@ class QuickMenu(Gtk.Window):
             )
 
         self.refresh_torch()
+        self.refresh_recording()
 
         kb = bool(st.get("keyboard"))
         self.keyboard.show(kb, _("Shown") if kb else _("Hidden"))
@@ -576,7 +781,7 @@ class QuickMenu(Gtk.Window):
         gap = wcs.get("hinge_gap", "on") == "on"
         self.gap.show(gap, _("On") if gap else _("Off"))
 
-        self.windows.show(bool(wcs.get("overview")), _("Overview"))
+        self.windows.show(bool(wcs.get("overview")), "")
 
         sensitive, on, label = laptopmodel.tile(wcs)
         labels = {
@@ -640,15 +845,46 @@ class QuickMenu(Gtk.Window):
 
         if self.brightness is not None:
             percent = system.backlight_percent()
-            if percent is not None and self._brightness_timer is None:
-                self._brightness_quiet = True
+            if (
+                percent is not None
+                and self._brightness_timer is None
+                and not self.brightness_writes.busy
+            ):
                 self.brightness.set_value(percent)
-                self._brightness_quiet = False
             auto = system.read_auto_brightness()
             self.auto_brightness.set_visible(auto is not None)
             self._brightness_quiet = True
             self.auto_brightness.set_active(bool(auto))
             self._brightness_quiet = False
+        self.refresh_volume()
+        self.refresh_media()
+        self._name_more()
+        for n, widget in self.cards.values():
+            text = when_text(n)
+            if widget.when.get_label() != text:
+                widget.when.set_label(text)
+
+    def refresh_media(self):
+        watch = getattr(self.shell, "media", None)
+        self.media.show_player(watch.front if watch is not None else None)
+
+    def _media(self, action):
+        watch = getattr(self.shell, "media", None)
+        if watch is not None:
+            watch.act(action)
+
+    def _media_tapped(self):
+        """The player's window comes forward, on this panel."""
+        watch = getattr(self.shell, "media", None)
+        if watch is not None and watch.show_app():
+            self.close_menu()
+
+    def refresh_volume(self):
+        level = getattr(getattr(self.shell, "volume_keys", None), "level", None)
+        self.volume.set_sensitive(level is not None)
+        if level is not None:
+            self.volume.set_icon(volume.icon_name(*level))
+            self.volume.set_value(0 if level[1] else volume.percent(level[0]))
 
     def refresh_torch(self):
         if self._torch_led is None:
@@ -663,6 +899,15 @@ class QuickMenu(Gtk.Window):
         self.torch.show(on, labels[label], torchmodel.ICON_ON if on else torchmodel.ICON_OFF)
         self.torch.set_sensitive(sensitive)
 
+    def refresh_recording(self):
+        rec = getattr(self.shell, "recording", None)
+        on = rec is not None and rec.state is not None
+        seconds = rec.seconds() if on else None
+        self.record.show(
+            on, shotsmodel.clock(seconds) if seconds is not None else _("On") if on else _("Off")
+        )
+        self.record.set_sensitive(rec is not None and rec.available())
+
     def _torch_poll(self):
         if not self.get_visible():
             self._torch_timer = None
@@ -671,22 +916,32 @@ class QuickMenu(Gtk.Window):
         return True
 
     def refresh_notifications(self):
-        child = self.list.get_first_child()
-        while child is not None:
-            nxt = child.get_next_sibling()
-            self.list.remove(child)
-            child = nxt
+        """The list as the store has it. A card whose notification is still
+        the same one stays (a replaced notification is a new object); only
+        what came or went is built or removed."""
         center = self.shell.notifications
         items = center.store.newest_first()
+        shown = {n.id: n for n in items}
+        for nid, (n, widget) in list(self.cards.items()):
+            if shown.get(nid) is not n:
+                self.list.remove(widget)
+                del self.cards[nid]
+        before = None
         for n in items:
-            self.list.append(
-                card(
+            if n.id in self.cards:
+                widget = self.cards[n.id][1]
+                if widget.get_prev_sibling() is not before:
+                    self.list.reorder_child_after(widget, before)
+            else:
+                widget = card(
                     n,
-                    on_dismiss=lambda nid=n.id: center.dismiss(nid),
+                    on_dismiss=lambda nid=n.id: center.dismiss(nid, self.connector()),
                     on_tap=lambda nid=n.id: self._tap_notification(nid),
                     on_action=lambda key, nid=n.id: center.invoke(nid, key),
                 )
-            )
+                self.cards[n.id] = (n, widget)
+                self.list.insert_child_after(widget, before)
+            before = widget
         self.empty.set_visible(not items)
         self.clear.set_visible(bool(items))
 
@@ -779,6 +1034,15 @@ class QuickMenu(Gtk.Window):
             agent.set_enabled(not agent.enabled)
         self.refresh()
 
+    def take_screenshot(self):
+        """Of what is under the menu."""
+        self.after = lambda: self.shell.screenshots.take(self.connector(), shots.CLEAR_MS)
+        self.close_menu()
+
+    def toggle_recording(self):
+        self.after = self.shell.recording.toggle
+        self.close_menu()
+
     def toggle_rotate(self):
         rot = system.read_auto_rotate()
         if rot is None:
@@ -866,20 +1130,22 @@ class QuickMenu(Gtk.Window):
         else:
             self.confirm_label.set_label(_("Power off the phone now?"))
             self.confirm_go.set_label(_("Power off"))
-        self.confirm.set_reveal_child(True)
+        self.confirm.set_visible(True)
 
     def confirmed(self):
         what, self.pending = self.pending, None
-        self.confirm.set_reveal_child(False)
+        self.confirm.set_visible(False)
         if what in ("reboot", "poweroff"):
             print("duo-shell: %s (quick menu)" % what, flush=True)
             system.helper(what)
         elif what == "hotspot-wifi-off":
             self.toggle_hotspot(["on", "--wifi-off"])
 
-    def _brightness_changed(self, scale):
-        if self._brightness_quiet:
-            return
+    def _volume_changed(self, value):
+        self.shell.volume_keys.slide(value)
+        self.volume.set_icon(volume.icon_name(*volume.slid(value)))
+
+    def _brightness_changed(self, _value):
         # At most a few writes a second while the finger moves.
         if self._brightness_timer is None:
             self._brightness_timer = GLib.timeout_add(120, self._brightness_write)
@@ -891,5 +1157,5 @@ class QuickMenu(Gtk.Window):
 
     def _brightness_write(self):
         self._brightness_timer = None
-        system.helper("brightness", int(self.brightness.get_value()))
+        self.brightness_writes.set(int(self.brightness.get_value()))
         return False

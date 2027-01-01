@@ -8,15 +8,16 @@ card closes it. Keyboard on demand, and the search field has the focus at
 once: laptop mode's keys (or a plugged keyboard) type into it as soon as
 it opens. The list is every app (apps.installed_apps, the app grid's),
 filtered and ordered as the search says (deskmodel.menu_apps); Enter starts
-the first, Down goes into the list, Escape closes. Below the list:
+the first, Down goes into the list, Escape closes. A right click or a long
+press on an app opens its menu (appmenu.py). Below the list:
 Settings, and Leave laptop mode on laptop mode's desk.
 """
 
 from gi.repository import Gdk, Gtk, Pango
 from gi.repository import Gtk4LayerShell as LayerShell
 
+from . import appmenu, deskmodel, displaymodel, penscroll
 from . import apps as applist
-from . import deskmodel, penscroll
 from .i18n import _
 
 CARD_WIDTH = 380
@@ -25,7 +26,10 @@ MARGIN = 8
 
 
 class Row(Gtk.ListBoxRow):
-    def __init__(self, app):
+    """A button in the row takes the touch: the list's own click gesture
+    loses the first tap after a hold. Enter activates the row."""
+
+    def __init__(self, app, on_launch, on_hold):
         super().__init__()
         self.app = app
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -40,7 +44,12 @@ class Row(Gtk.ListBoxRow):
         label.set_hexpand(True)
         box.append(image)
         box.append(label)
-        self.set_child(box)
+        button = Gtk.Button()
+        button.set_child(box)
+        button.set_can_focus(False)
+        button.connect("clicked", lambda _b: on_launch(app))
+        appmenu.on_hold(button, lambda: on_hold(self))
+        self.set_child(button)
         self.update_property([Gtk.AccessibleProperty.LABEL], [app.name])
 
 
@@ -147,7 +156,8 @@ class DeskMenu(Gtk.Window):
         geometry = self.monitor.get_geometry()
         # The taskbar's room is the desk's own (its exclusive zone).
         width = min(CARD_WIDTH, max(200, geometry.width - 2 * MARGIN))
-        height = min(CARD_HEIGHT, max(240, geometry.height - 48 - 2 * MARGIN))
+        _x, y = displaymodel.margin(self.shell.wc_state, self.connector())
+        height = min(CARD_HEIGHT, max(240, geometry.height - 48 - 2 * (MARGIN + y)))
         self.card.set_size_request(width, height)
 
     def populate(self):
@@ -162,7 +172,7 @@ class DeskMenu(Gtk.Window):
             child = nxt
         found = deskmodel.menu_apps(self.apps, self.query)
         for app in found:
-            self.list.append(Row(app))
+            self.list.append(Row(app, self.launch, self.app_menu))
         self.empty.set_visible(not found)
         first = self.list.get_row_at_index(0)
         if first is not None:
@@ -192,6 +202,15 @@ class DeskMenu(Gtk.Window):
         self.shell.desk_launch(self.connector(), app.info, self.get_display())
         self.close_menu()
 
+    def app_menu(self, row):
+        self.shell.open_app_menu(
+            self.connector(),
+            row.app.app_id,
+            None,
+            appmenu.anchor_of(row),
+            used=self.close_menu,
+        )
+
     def open_settings(self):
         self.close_menu()
         self.shell.desk_settings(self.connector(), None, self.get_display())
@@ -207,6 +226,8 @@ class DeskMenu(Gtk.Window):
         )
         self.query = ""
         self.search.set_text("")
+        x, _y = displaymodel.margin(st, self.connector())
+        self.card.set_margin_start(MARGIN + x)
         self._size()
         self.populate()
         self.present()
@@ -215,6 +236,7 @@ class DeskMenu(Gtk.Window):
     def close_menu(self):
         if self.get_visible():
             self.set_visible(False)
+            self.shell.close_app_menu(self.connector())
             self.shell.desk_menu_changed()
 
     def toggle(self):

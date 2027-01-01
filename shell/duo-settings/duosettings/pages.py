@@ -7,6 +7,7 @@ import time
 from gi.repository import Adw, Gio, GLib, Gtk
 
 from . import bluetooth, bterrors, conf, pen, pinpad, region, sim, system, touchcal, wallpaper, wifi
+from .latest import Latest
 from .main import (
     Page,
     SliderRow,
@@ -63,6 +64,7 @@ class WifiPage(Page):
     def build(self):
         self.ctrl = wifi.WpaCtrl()
         self.connecting = None
+        self.showing = None  # what the rows were made from (show)
         scan = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=_("Search again"))
         scan.connect("clicked", lambda _b: self.scan())
         self.header.pack_end(scan)
@@ -129,10 +131,24 @@ class WifiPage(Page):
         return True
 
     def show(self, scan, status, saved):
-        clear_group(self.current_group, self.current_rows)
-        clear_group(self.nets_group, self.net_rows)
         by_ssid = {n["ssid"]: n for n in saved}
         current = status.get("ssid") if status.get("wpa_state") == "COMPLETED" else None
+        # Every 4 s: the rows are made again only when they would differ
+        # (the list may be scrolling, a finger on a row).
+        sig = status.get("_signal")
+        showing = (
+            current,
+            status.get("ip_address"),
+            wifi.bars(sig) if sig else None,
+            [(n["ssid"], n["security"], wifi.bars(n["signal"])) for n in scan],
+            saved,
+            self.connecting,
+        )
+        if showing == self.showing:
+            return
+        self.showing = showing
+        clear_group(self.current_group, self.current_rows)
+        clear_group(self.nets_group, self.net_rows)
         self.current_group.set_visible(bool(current))
         if current:
             row = Adw.ActionRow(
@@ -141,7 +157,6 @@ class WifiPage(Page):
                 subtitle=_("Connected")
                 + (" · %s" % status.get("ip_address") if status.get("ip_address") else ""),
             )
-            sig = status.get("_signal")
             row.add_prefix(
                 Gtk.Image.new_from_icon_name(
                     SIGNAL_ICONS[wifi.bars(sig)] if sig else SIGNAL_ICONS[4]
@@ -315,6 +330,7 @@ class BluetoothPage(Page):
     def build(self):
         self.bt = None
         self.dialog = None
+        self.showing = None  # what the rows were made from (update)
         g = self.group()
         self.power = switch_row(_("Bluetooth"), on_toggle=self.set_power)
         g.add(self.power)
@@ -387,11 +403,29 @@ class BluetoothPage(Page):
         self.power.set_sensitive(avail)
         set_quietly(self.power, powered)
         self.spinner.set_visible(powered and self.bt.discovering())
-        clear_group(self.paired_group, self.paired_rows)
-        clear_group(self.near_group, self.near_rows)
         devices = self.bt.devices() if powered else []
         paired = [d for d in devices if d["paired"]]
         near = [d for d in devices if not d["paired"] and d["named"]]
+        self.empty.set_visible(not near)
+        self.empty.set_title(
+            _("Bluetooth is off")
+            if avail and not powered
+            else _("No Bluetooth adapter")
+            if not avail
+            else _("Searching...")
+        )
+        # A search tells every device's signal strength several times a
+        # second: the rows are made again only when they would differ.
+        showing = [
+            [pen.device_subtitle(d) if d["paired"] else None]
+            + [d[k] for k in ("path", "alias", "icon", "paired", "connected", "address")]
+            for d in paired + near
+        ]
+        if showing == self.showing:
+            return
+        self.showing = showing
+        clear_group(self.paired_group, self.paired_rows)
+        clear_group(self.near_group, self.near_rows)
         self.paired_group.set_visible(bool(paired))
         for d in paired:
             row = Adw.ActionRow(use_markup=False, title=d["alias"], subtitle=pen.device_subtitle(d))
@@ -408,14 +442,6 @@ class BluetoothPage(Page):
             row.connect("activated", lambda _r, dev=d: self.pair(dev))
             self.near_group.add(row)
             self.near_rows.append(row)
-        self.empty.set_visible(not near)
-        self.empty.set_title(
-            _("Bluetooth is off")
-            if avail and not powered
-            else _("No Bluetooth adapter")
-            if not avail
-            else _("Searching...")
-        )
 
     def pair(self, dev):
         self.toast(_("Pairing with %s...") % dev["alias"])
@@ -567,6 +593,11 @@ class DisplayPage(Page):
             100,
         )
         g.add(self.brightness)
+        self.brightness_writes = Latest(
+            lambda v, done: run_async(
+                ["sudo", "-n", system.SHELL_HELPER, "brightness", str(v)], lambda _ok, _o: done()
+            )
+        )
         # duo-brightness: the slider then sets the user's offset on the light curve.
         self.auto_brightness = switch_row(
             _("Automatic brightness"),
@@ -643,7 +674,7 @@ class DisplayPage(Page):
             self.applied = (rate, scale)
 
     def set_brightness(self, v):
-        run_async(["sudo", "-n", system.SHELL_HELPER, "brightness", str(v)])
+        self.brightness_writes.set(v)
 
     def set_auto_brightness(self, on):
         run_async(["sudo", "-n", system.SHELL_HELPER, "auto-brightness", "on" if on else "off"])
@@ -703,10 +734,16 @@ class SoundPage(Page):
             _("Volume"), "audio-volume-low-symbolic", "audio-volume-high-symbolic", self.set_volume
         )
         g.add(self.volume)
-        self.mute = switch_row(_("Mute"), on_toggle=lambda on: system.set_mute(on))
+        self.mute = switch_row(_("Mute"), on_toggle=self.set_mute)
         g.add(self.mute)
         g = self.group(_("Output"))
         self.outputs = []
+        # What the user changed here since a reading began makes it stale.
+        self.changes = 0
+        self.reading = False
+        self.writes = Latest(
+            lambda v, done: run_async(system.set_volume_command(v), lambda _ok, _o: done())
+        )
         self.output_row = combo_row(_("Play sound through"), [], on_select=self.set_output)
         g.add(self.output_row)
         from .ringtonegroup import RingtoneGroup
@@ -726,29 +763,56 @@ class SoundPage(Page):
         super().hidden()
 
     def refresh(self):
-        vol, muted = system.volume()
-        if vol is not None and self.volume._pending is None:
-            self.volume.set_value(vol)
-        set_quietly(self.mute, muted)
-        sinks = system.sinks()
-        if [s[0] for s in sinks] != [s[0] for s in self.outputs]:
+        """The volume, then the outputs, then the one in use: read one after
+        another, the window never waiting."""
+        if self.reading or self.writes.busy:
+            return True
+        self.reading = True
+        changes = self.changes
+
+        def got_volume(ok, out):
+            vol, muted = system.parse_wpctl_volume(out) if ok else (None, False)
+            if self.changes == changes:
+                if vol is not None and self.volume._pending is None:
+                    self.volume.set_value(vol)
+                set_quietly(self.mute, muted)
+            run_async(system.LIST_SINKS, got_sinks)
+
+        def got_sinks(ok, out):
+            sinks = system.parse_sinks(out) if ok else []
+            run_async(system.GET_DEFAULT_SINK, lambda ok, out: got_default(sinks, ok, out))
+
+        def got_default(sinks, ok, out):
+            self.reading = False
+            if self.changes == changes:
+                self.show_outputs(sinks, out.strip() if ok else None)
+
+        run_async(system.GET_VOLUME, got_volume)
+        return True
+
+    def show_outputs(self, sinks, default):
+        if sinks != self.outputs:
             self.outputs = sinks
             self.output_row._quiet = True
             self.output_row.set_model(Gtk.StringList.new([s[1] for s in sinks]))
             self.output_row._quiet = False
-        default = system.default_sink()
         for i, (name, _d) in enumerate(self.outputs):
             if name == default:
                 select_quietly(self.output_row, i)
         self.output_row.set_sensitive(len(self.outputs) > 1)
-        return True
 
     def set_volume(self, v):
-        system.set_volume(v)
+        self.changes += 1
+        self.writes.set(v)
+
+    def set_mute(self, on):
+        self.changes += 1
+        run_async(system.set_mute_command(on))
 
     def set_output(self, i):
         if 0 <= i < len(self.outputs):
-            system.set_default_sink(self.outputs[i][0])
+            self.changes += 1
+            run_async(system.set_default_sink_command(self.outputs[i][0]))
 
 
 # -- Notifications ------------------------------------------------------------------
@@ -1583,10 +1647,17 @@ class DateTimePage(Page):
         self.every(15, self.refresh)
 
     def refresh(self):
-        td = system.timedate()
         dt = GLib.DateTime.new_now_local()
         self.now.set_title(dt.format("%A, %d %B %Y"))
         self.now.set_subtitle(dt.format("%H:%M"))
+        # timedated may have to be started first (it leaves when idle).
+        run_async(
+            system.GET_TIMEDATE,
+            lambda ok, out: self.show_timedate(system.parse_timedate(out) if ok else {}),
+        )
+        return True
+
+    def show_timedate(self, td):
         set_quietly(self.ntp, td.get("NTP") is True)
         self.ntp.set_sensitive(td.get("CanNTP", True) is not False)
         self.ntp.set_subtitle(
@@ -1595,7 +1666,6 @@ class DateTimePage(Page):
             else _("From the network")
         )
         self.zone.set_subtitle(td.get("Timezone", ""))
-        return True
 
     def set_ntp(self, on):
         run_async(
@@ -1948,6 +2018,7 @@ class WallpaperPage(Page):
         )
         g.add(self.flow)
         self.add_tile("default", _("Default"), None)
+        self.add_tile("black", _("Black"), None)
         self.own_tile = None
         for path, title in wallpaper.builtin():
             self.add_tile(path, title, path)
@@ -1993,7 +2064,7 @@ class WallpaperPage(Page):
         pic = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True)
         pic.set_size_request(TILE_W, TILE_H)
         if path is None:
-            pic.add_css_class("wp-default")
+            pic.add_css_class("wp-" + key)
         else:
             self.load_thumb(pic, path)
         label = Gtk.Label(label=title, ellipsize=3)
@@ -2025,8 +2096,8 @@ class WallpaperPage(Page):
         self._threading.Thread(target=work, daemon=True).start()
 
     def pick(self, key):
-        if key == "default":
-            self.write({"source": "default"})
+        if key in ("default", "black"):
+            self.write({"source": key})
         elif key == "file":
             return
         else:

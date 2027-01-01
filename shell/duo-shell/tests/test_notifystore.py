@@ -80,6 +80,10 @@ class Notification(unittest.TestCase):
         )
         self.assertEqual(add(s, hints={"desktop-entry": "foot"})[0].icon(), ("desktop", "foot"))
         self.assertIsNone(add(s)[0].icon())
+        shot = add(s, hints={"image-path": "/tmp/c.png"}, icon="camera-photo-symbolic")[0]
+        self.assertEqual(shot.small_icon(), ("name", "camera-photo-symbolic"))
+        photo = add(s, hints={"image-path": "/tmp/c.png"})[0]
+        self.assertEqual(photo.small_icon(), ("file", "/tmp/c.png"))
 
     def test_flags(self):
         s = ns.Store()
@@ -87,6 +91,19 @@ class Notification(unittest.TestCase):
         self.assertTrue(n.transient)
         self.assertEqual(n.urgency, ns.URGENCY_LOW)
         self.assertEqual(add(s, hints={"urgency": "bogus"})[0].urgency, ns.URGENCY_NORMAL)
+
+
+class Age(unittest.TestCase):
+    def test_how_long_ago(self):
+        from duoshell.notifystore import age
+
+        self.assertEqual(age(1000, 1059), ("now", 0))
+        self.assertEqual(age(1000, 990), ("now", 0))  # the clock was set back
+        self.assertEqual(age(1000, 1120), ("min", 2))
+        self.assertEqual(age(0, 3599), ("min", 59))
+        self.assertEqual(age(0, 3600), ("h", 1))
+        self.assertEqual(age(0, 86399), ("h", 23))
+        self.assertEqual(age(0, 86400), ("date", 0))
 
 
 if __name__ == "__main__":

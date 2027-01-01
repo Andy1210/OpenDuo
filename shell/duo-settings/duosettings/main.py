@@ -10,7 +10,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
-from . import penscroll, pinpad  # noqa: E402
+from . import look, pagelist, penscroll, pinpad, theme  # noqa: E402
 
 APP_ID = "org.duo2os.Settings"
 gettext.textdomain("duo-settings")
@@ -369,7 +369,11 @@ class Window(Adw.ApplicationWindow):
         from . import pages
 
         # A page for hardware this phone lacks is not listed (available()).
-        self.pages = [cls(self) for cls in pages.PAGES if cls.available()]
+        placed = pagelist.ordered([cls for cls in pages.PAGES if cls.available()])
+        self.page_classes = [cls for cls, _group, _about, _words in placed]
+        # class -> its page, built when it is first opened: every page at the
+        # start is a wait before the list shows.
+        self.built = {}
         self.current = None
 
         self.toasts = Adw.ToastOverlay()
@@ -384,29 +388,56 @@ class Window(Adw.ApplicationWindow):
         penscroll.install(self)  # the pen scrolls the pages like a finger (GTK: touch only)
 
         side = Adw.ToolbarView()
-        side.add_top_bar(Adw.HeaderBar())
+        header = Adw.HeaderBar(show_title=False)
+        big = Gtk.Label(label=_("Settings"), margin_start=14)
+        big.add_css_class("big-title")
+        header.pack_start(big)
+        side.add_top_bar(header)
+        self.search = Gtk.SearchEntry(placeholder_text=_("Search settings"))
+        self.search.add_css_class("page-search")
+        self.search.connect("search-changed", lambda _e: self._searched())
+        self.search.connect("activate", self._open_first)
+        self.search.connect("stop-search", lambda _e: self._stop_search())
+        # Not focusable until it is tapped: GTK focuses the first widget it
+        # can as the window opens, and the on-screen keyboard would come up.
+        self._search_focusable(False)
+        tap = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        tap.connect("pressed", lambda *_a: self._search_tapped())
+        self.search.add_controller(tap)
         self.list = Gtk.ListBox()
-        self.list.add_css_class("navigation-sidebar")
+        self.list.add_css_class("page-list")
         self.list.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        for page in self.pages:
+        self.list.set_filter_func(lambda row: self._found(row))
+        for page, group, about, words in placed:
             row = Adw.ActionRow(use_markup=False)
             row.set_title(page.title)  # after use_markup=False: a "&" is then no markup
-            if page.subtitle:
-                row.set_subtitle(page.subtitle)
+            if page.subtitle or about:
+                row.set_subtitle(page.subtitle or about)
+                row.set_subtitle_lines(1)
             icon = Gtk.Image.new_from_icon_name(page.icon)
             icon.add_css_class("settings-icon")
+            icon.set_valign(Gtk.Align.CENTER)
             row.add_prefix(icon)
             row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
             row.set_activatable(True)
             row._page = page
+            row._group = group
+            row._words = (page.title, about, words)
             self.list.append(row)
-        self.list.connect("row-activated", lambda _l, row: self.open(row._page))
+        self._round_ends()
+        nothing = Gtk.Label(label=_("Nothing found"), margin_top=24)
+        nothing.add_css_class("dim-label")
+        self.list.set_placeholder(nothing)
+        self.list.connect("row-activated", lambda _l, row: self.open(self.page(row._page)))
         scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-        scroller.set_child(self.list)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        content.append(self.search)
+        content.append(self.list)
+        scroller.set_child(content)
         side.set_content(scroller)
         self.sidebar = Adw.NavigationPage(title=_("Settings"), child=side)
         self.split.set_sidebar(self.sidebar)
-        self.split.set_content(self.pages[0])
+        self.split.set_content(self.page(self.page_classes[0]))
         self.split.connect("notify::show-content", self._show_content)
         self.split.connect("notify::collapsed", self._collapsed)
 
@@ -414,6 +445,61 @@ class Window(Adw.ApplicationWindow):
         bp.add_setter(self.split, "collapsed", True)
         self.add_breakpoint(bp)
         self.connect("close-request", self._closing)
+
+    # -- the search ----------------------------------------------------------------
+
+    def _rows(self):
+        rows, i = [], 0
+        while (row := self.list.get_row_at_index(i)) is not None:
+            rows.append(row)
+            i += 1
+        return rows
+
+    def _found(self, row):
+        return pagelist.matches(self.search.get_text(), *row._words)
+
+    def _searched(self):
+        self.list.invalidate_filter()
+        self._round_ends()
+
+    def _round_ends(self):
+        """The groups' first and last rows, of those the search leaves."""
+        rows = [r for r in self._rows() if self._found(r)]
+        for row, ends in zip(rows, pagelist.ends([r._group for r in rows])):
+            for name, on in zip(("first", "last"), ends):
+                (row.add_css_class if on else row.remove_css_class)(name)
+
+    def _open_first(self, _entry):
+        row = next((r for r in self._rows() if self._found(r)), None)
+        if row is not None and self.search.get_text().strip():
+            self.open(self.page(row._page))
+
+    def _search_focusable(self, on):
+        self.search.set_focusable(on)
+        delegate = self.search.get_delegate()
+        if delegate is not None:
+            delegate.set_focusable(on)
+
+    def _search_tapped(self):
+        self._search_focusable(True)
+        self.search.grab_focus()
+
+    def _stop_search(self):
+        self.search.set_text("")
+        self._search_focusable(False)
+        self.set_focus(None)
+
+    def page(self, cls):
+        """The page of a class in `page_classes`, built at the first call."""
+        page = self.built.get(cls)
+        if page is None:
+            page = self.built[cls] = cls(self)
+        return page
+
+    @property
+    def pages(self):
+        """Every page, built (the tests walk them all; the app never does)."""
+        return [self.page(cls) for cls in self.page_classes]
 
     def open(self, page):
         if self.current is not None and self.current is not page:
@@ -425,13 +511,10 @@ class Window(Adw.ApplicationWindow):
             page.shown()
 
     def open_tag(self, tag):
-        for i, page in enumerate(self.pages):
-            if (
-                page.get_tag().lower() == tag.lower()
-                or page.get_tag().lower() == tag.lower() + "page"
-            ):
+        for i, cls in enumerate(self.page_classes):
+            if cls.__name__.lower() in (tag.lower(), tag.lower() + "page"):
                 self.list.select_row(self.list.get_row_at_index(i))
-                self.open(page)
+                self.open(self.page(cls))
                 return True
         return False
 
@@ -442,6 +525,13 @@ class Window(Adw.ApplicationWindow):
             self.current = None
             self.list.unselect_all()
             self.clear_highlight()
+
+    def look_changed(self):
+        """The palette or the icons' shape: the pages that draw them."""
+        for page in self.built.values():
+            changed = getattr(page, "look_changed", None)
+            if changed is not None:
+                changed()
 
     def clear_highlight(self):
         """After a page closes on a phone no row may stay lit: the pointer a
@@ -465,12 +555,28 @@ class Window(Adw.ApplicationWindow):
         self.toasts.add_toast(toast)
 
     def _closing(self, _w):
-        for page in self.pages:
+        for page in self.built.values():
             page.hidden()
             close = getattr(page, "close", None)
             if close:
                 close()
         return False
+
+
+def dress(prefs, light=None):
+    """The stylesheet and the palette's colours on the display; the providers
+    of both, to load another palette or text size into."""
+    colours = Gtk.CssProvider()
+    if light is None:
+        light = not Adw.StyleManager.get_default().get_dark()
+    colours.load_from_string(theme.colours_css(prefs["palette"], light))
+    rules = Gtk.CssProvider()
+    rules.load_from_string(look.scaled(CSS, prefs.get("text", "normal")))
+    for i, css in enumerate((colours, rules)):
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1 + i
+        )
+    return colours, rules
 
 
 class App(Adw.Application):
@@ -482,11 +588,20 @@ class App(Adw.Application):
     def do_startup(self):
         Adw.Application.do_startup(self)
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.PREFER_DARK)
-        css = Gtk.CssProvider()
-        css.load_from_string(CSS)
-        Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        self.colours, self.rules = dress(look.load())
+        self.style = Adw.StyleManager.get_default()
+        self.style.connect("notify::dark", lambda *_a: self.recolour())
+
+    def recolour(self):
+        """The palette picked, in the dark or the light style."""
+        self.colours.load_from_string(
+            theme.colours_css(look.load()["palette"], not self.style.get_dark())
         )
+        if self.window is not None:
+            self.window.look_changed()
+
+    def resize_text(self):
+        self.rules.load_from_string(look.scaled(CSS, look.load()["text"]))
 
     def do_command_line(self, cmd):
         args = cmd.get_arguments()[1:]
@@ -503,21 +618,7 @@ class App(Adw.Application):
         self.window.present()
 
 
-CSS = (
-    """
-.touch-layout row.activatable:hover:not(:active) { background-color: transparent; }
-.touch-layout row.activatable:focus:not(:focus-visible) { background-color: transparent; }
-.settings-icon { -gtk-icon-size: 20px; margin-right: 4px; }
-.navigation-sidebar row { min-height: 52px; }
-.wp-frame { border-radius: 14px; border: 2px solid transparent; }
-.wp-default { background-image: radial-gradient(ellipse at 50% -10%, rgba(53, 132, 228, 0.55) 0%, rgba(53, 132, 228, 0.12) 45%, transparent 75%); background-color: #0d0f14; }
-.wp-tile.selected .wp-frame { border-color: @accent_bg_color; }
-.wp-tile { padding: 4px; }
-.big-status { font-size: 1.6em; font-weight: 800; }
-.code-label { font-size: 2.2em; font-weight: 800; letter-spacing: 4px; }
-"""
-    + pinpad.CSS
-)
+CSS = theme.RULES + pinpad.CSS
 
 
 def main():

@@ -31,6 +31,11 @@ install -d "$L.new/icons/hicolor/symbolic/apps"
 install -m 0644 icons/hicolor/symbolic/apps/*.svg "$L.new/icons/hicolor/symbolic/apps/"
 python3 -I gen-protocols.py "$L.new/protocols"
 find "$L.new" -name __pycache__ -prune -exec rm -rf {} +
+# Compiled here, as root: the desktop user cannot write a __pycache__ in this
+# directory, so without it every start compiles every module again. The
+# modules' hashes, not their times, say whether it is current.
+python3 -I -m compileall -q --invalidation-mode checked-hash -s "$L.new" -p "$L" "$L.new/duoshell" "$L.new/protocols" ||
+    echo "duo-shell: no compiled modules (a slower start)" >&2
 rm -rf "$L.old"
 [ -d "$L" ] && mv "$L" "$L.old"
 mv "$L.new" "$L"

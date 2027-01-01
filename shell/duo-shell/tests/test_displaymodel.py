@@ -78,6 +78,24 @@ class Asking(unittest.TestCase):
         with self.assertRaises(ValueError):
             dm.answer("DP-1", "span", False)
 
+    def test_the_phone_as_keyboard_goes_first(self):
+        self.assertEqual(
+            dm.answer("DP-1", "desk", False, True),
+            [
+                ("set_external", {"input": "on"}),
+                ("set_display", {"output": "DP-1", "mode": "desk"}),
+            ],
+        )
+        # A mirror needs none.
+        self.assertEqual(len(dm.answer("DP-1", "mirror", False, False)), 1)
+        self.assertIsNone(dm.phone_input(state("desk")))
+
+    def test_the_edge_a_tv_cuts_off(self):
+        self.assertEqual(dm.margin(state("desk"), "DP-1"), (0, 0))
+        st = {"displays": {"connected": [{"output": "DP-1", "margin": [64, 36]}]}}
+        self.assertEqual(dm.margin(st, "DP-1"), (64, 36))
+        self.assertEqual(dm.margin(st, "DSI-1"), (0, 0))
+
     def test_the_signature_follows_the_question(self):
         self.assertIsNone(dm.signature(state(asking=False)))
         self.assertNotEqual(

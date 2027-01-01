@@ -65,10 +65,10 @@ def main(argv):
             page.set_description("An app asks for a picture of the screen. Pick what it gets.")
         else:
             page.set_icon_name("video-display-symbolic")
-            page.set_title("Share the screen?")
+            page.set_title("Share or record the screen?")
             page.set_description(
-                "An app asks to see the screen. It sees only the panel you pick, "
-                "until it stops sharing. Nothing is shared while the phone is locked."
+                "Pick what the recording, or the app that asks, gets to see, until it "
+                "is stopped. Nothing is shared while the phone is locked."
             )
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)

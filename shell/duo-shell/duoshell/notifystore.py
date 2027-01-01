@@ -32,6 +32,19 @@ def plain(text):
     return html.unescape(_TAG.sub("", text)).strip()
 
 
+def age(at, now):
+    """How long ago, as the list says it: ("now", 0), ("min", 5), ("h", 3), or
+    ("date", 0) from a day on. A clock set back says "now"."""
+    minutes = int(max(0, now - at) // 60)
+    if minutes < 1:
+        return ("now", 0)
+    if minutes < 60:
+        return ("min", minutes)
+    if minutes < 24 * 60:
+        return ("h", minutes // 60)
+    return ("date", 0)
+
+
 class Notification:
     def __init__(self, nid, app_name, app_icon, summary, body, actions, hints, expire_timeout, at):
         self.id = nid
@@ -87,6 +100,14 @@ class Notification:
             return ("desktop", self.desktop_entry)
         return None
 
+    def small_icon(self):
+        """The same for the status bar, where a picture (a screenshot, a
+        photo) is a smudge: the app's own icon, if there is one."""
+        for value in (self.app_icon, self.hints.get("image-path"), self.hints.get("image_path")):
+            if isinstance(value, str) and value and not value.startswith(("/", "file://")):
+                return ("name", value)
+        return ("desktop", self.desktop_entry) if self.desktop_entry else self.icon()
+
     def key(self):
         """What makes two notifications 'the same app' for the bar's icons."""
         return self.desktop_entry or self.app_name or self.app_icon or str(self.id)
@@ -121,6 +142,11 @@ class Store:
             if n.id == nid:
                 return n
         return None
+
+    def put_back(self, n):
+        """One taken out by remove(), in its old place."""
+        later = [i for i, other in enumerate(self.items) if other.at > n.at]
+        self.items.insert(later[0] if later else len(self.items), n)
 
     def remove(self, nid):
         n = self.get(nid)

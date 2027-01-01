@@ -9,7 +9,7 @@ import re
 import shlex
 
 # tile key (quickmenu.QuickMenu) -> duo-settings PAGE; a tile not here has
-# no page (Airplane mode, Flashlight, Windows): a long press is a tap.
+# no page (Airplane mode, Flashlight, Windows, Screenshot, Record screen): a long press is a tap.
 TILE_PAGES = {
     "wifi": "wifi",
     "data": "sim",  # SIM card: mobile data, the SIM PIN, the mailbox
@@ -25,6 +25,26 @@ TILE_PAGES = {
     "laptop": "laptop",
     "display": "externaldisplay",
 }
+
+# The tiles' order: the wide ones (name and state), the small ones, and what
+# is behind "More". Two wide or four small ones to a row.
+WIDE = ("wifi", "data", "bluetooth", "sound")
+SMALL = ("airplane", "torch", "location", "dnd")
+MORE = (
+    "screenshot", "record", "hotspot", "rotate",
+    "keyboard", "gap", "panels", "laptop",
+    "windows", "display",
+)  # fmt: skip
+COLUMNS = 4
+
+
+def cells(wide, small, columns=COLUMNS):
+    """(column, row, columns it takes) of each tile: the wide ones, two
+    columns each, then the small ones from a new row on."""
+    out = [(2 * i % columns, 2 * i // columns, 2) for i in range(wide)]
+    first = (2 * wide + columns - 1) // columns
+    return out + [(i % columns, first + i // columns, 1) for i in range(small)]
+
 
 # A click that arrives this soon after a long press is the end of that
 # press, not a tap of its own.
