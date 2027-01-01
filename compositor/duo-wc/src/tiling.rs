@@ -29,9 +29,8 @@ use crate::state::{window_data, DuoWc, Placement};
 
 /// The gap between the halves: black, as the panels are AMOLED (black is off).
 const GAP_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
-/// The divider's handle: light grey at rest, the accent blue while dragged.
+/// The divider's handle at rest: light grey (in the accent while dragged).
 const HANDLE_REST: [u8; 3] = [196, 199, 205];
-const HANDLE_DRAG: [u8; 3] = [54, 133, 227];
 /// The handle's size along and across the divider (logical px).
 const HANDLE_LONG: f64 = 48.0;
 const HANDLE_SHORT: f64 = 4.0;
@@ -49,7 +48,7 @@ pub struct DividerTouch {
 #[derive(Default)]
 pub struct SplitGfx {
     gaps: HashMap<String, Id>,
-    handles: HashMap<(i32, i32, bool), MemoryRenderBuffer>,
+    handles: HashMap<(i32, i32, [u8; 3]), MemoryRenderBuffer>,
 }
 
 /// A panel's split as it is drawn this frame, in the panel's logical frame.
@@ -125,8 +124,8 @@ pub fn elements(
     };
     let handle = to_phys(cx - hw / 2.0, cy - hh / 2.0, hw, hh);
     let (pw, ph) = (handle.size.w.max(1), handle.size.h.max(1));
-    let buffer = gfx.handles.entry((pw, ph, plan.dragging)).or_insert_with(|| {
-        let color = if plan.dragging { HANDLE_DRAG } else { HANDLE_REST };
+    let color = if plan.dragging { crate::look::accent_rgb() } else { HANDLE_REST };
+    let buffer = gfx.handles.entry((pw, ph, color)).or_insert_with(|| {
         let pixels = crate::icons::pill(pw as usize, ph as usize, color);
         MemoryRenderBuffer::from_slice(&pixels, Fourcc::Argb8888, (pw, ph), 1, Transform::Normal, None)
     });
@@ -213,7 +212,7 @@ impl DuoWc {
             .space
             .elements()
             .rev()
-            .filter(|w| self.is_on(w, output) && !self.is_minimized(w))
+            .filter(|w| self.is_on(w, output) && !self.is_minimized(w) && !self.is_small(w))
             .take(2)
             .cloned()
             .collect();
@@ -232,7 +231,16 @@ impl DuoWc {
     pub fn split_plan(&self, output: &Output) -> Option<SplitPlan> {
         let split = self.active_split(output)?;
         let tiles = self.local_tiles(output, &split);
-        let front = self.front_split(output).is_some() && !self.overview_on(output);
+        // Not while one of the two is on its way (its half is empty).
+        let moving = [split.first, split.second].iter().any(|id| {
+            self.carry.anims.contains_key(id)
+                || self
+                    .carry
+                    .drag
+                    .as_ref()
+                    .is_some_and(|d| d.members.iter().any(|m| window_data(&m.window).id == *id))
+        });
+        let front = !moving && self.front_split(output).is_some() && !self.overview_on(output);
         Some(SplitPlan {
             tiles: [(tiles.first.0, rect(tiles.first.1)), (tiles.second.0, rect(tiles.second.1))],
             divider: rect(tiles.divider),
@@ -259,6 +267,9 @@ impl DuoWc {
             self.space.raise_element(&partner, false);
         }
         self.space.raise_element(window, activate);
+        if activate {
+            self.small_raised(Some(window));
+        }
         // Android's keyboard stays in front of the app typed in.
         self.follow_android_ime();
     }
@@ -292,6 +303,45 @@ impl DuoWc {
         true
     }
 
+    /// The window a half of `output` is shared with when `window` takes its
+    /// `side`: the other one of its own pair, the one of a pair there that
+    /// keeps its half, else the frontmost.
+    pub(crate) fn split_partner(&self, window: &Window, output: &Output, side: Side) -> Option<Window> {
+        let id = window_data(window).id;
+        let name = output.name();
+        let rotation = self.rotation_of(output);
+        match self.active_split(output) {
+            Some(split) if split.has(id) => split.partner(id).and_then(|p| self.window_by_id(p)),
+            Some(split) => {
+                let across = if split.axis(rotation) == side.axis() {
+                    let (a, b, _) = split.reading_order(rotation);
+                    if side.is_first() {
+                        b
+                    } else {
+                        a
+                    }
+                } else {
+                    // The pair's front window.
+                    self.space
+                        .elements()
+                        .rev()
+                        .map(|w| window_data(w).id)
+                        .find(|w| split.has(*w))
+                        .unwrap_or(split.first)
+                };
+                self.window_by_id(across)
+            }
+            None => self
+                .space
+                .elements()
+                .rev()
+                .find(|w| {
+                    *w != window && *window_data(w).placement.borrow() == Placement::Output(name.clone())
+                })
+                .cloned(),
+        }
+    }
+
     /// Put `window` on the `side` half of `output` and another window on
     /// the other half.
     ///
@@ -317,41 +367,10 @@ impl DuoWc {
         let id = window_data(window).id;
         let rotation = self.rotation_of(output);
         let active = self.active_split(output);
-        let partner = match with {
-            Some(partner) => Some(partner),
-            None => match &active {
-                Some(split) if split.has(id) => split.partner(id).and_then(|p| self.window_by_id(p)),
-                Some(split) => {
-                    let across = if split.axis(rotation) == side.axis() {
-                        let (a, b, _) = split.reading_order(rotation);
-                        if side.is_first() {
-                            b
-                        } else {
-                            a
-                        }
-                    } else {
-                        // The pair's front window.
-                        self.space
-                            .elements()
-                            .rev()
-                            .map(|w| window_data(w).id)
-                            .find(|w| split.has(*w))
-                            .unwrap_or(split.first)
-                    };
-                    self.window_by_id(across)
-                }
-                None => self
-                    .space
-                    .elements()
-                    .rev()
-                    .find(|w| {
-                        *w != window && *window_data(w).placement.borrow() == Placement::Output(name.clone())
-                    })
-                    .cloned(),
-            },
-        }
-        .or(fallback)
-        .ok_or_else(|| anyhow::anyhow!("no other window on {name} to share it with"))?;
+        let partner = with
+            .or_else(|| self.split_partner(window, output, side))
+            .or(fallback)
+            .ok_or_else(|| anyhow::anyhow!("no other window on {name} to share it with"))?;
         let partner_id = window_data(&partner).id;
         if partner_id == id {
             anyhow::bail!("a window cannot share a panel with itself");

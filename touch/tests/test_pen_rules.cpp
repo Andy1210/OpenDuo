@@ -67,6 +67,17 @@ static void pressure_and_tilt() {
     CHECK(tilt(-12000) == -9000);
 }
 
+static void a_contact_changes_panels_well_past_the_hinge() {
+    // Left panel 0..8521, right from 8935.
+    CHECK(!crosses(8500, 0, 8521, 8935));
+    CHECK(!crosses(8800, 0, 8521, 8935));   // in the gap: stays
+    CHECK(!crosses(8940, 0, 8521, 8935));
+    CHECK(crosses(8935 + kCrossed, 0, 8521, 8935));
+    CHECK(!crosses(8935 + kCrossed, 1, 8521, 8935));   // and does not go back
+    CHECK(!crosses(8700, 1, 8521, 8935));
+    CHECK(crosses(8521 - kCrossed - 1, 1, 8521, 8935));
+}
+
 static void to_panel_maps_and_clamps() {
     const double identity[6] = { 1, 0, 0, 0, 1, 0 };
     int x, y;
@@ -255,6 +266,7 @@ int main() {
     flags();
     pressure_and_tilt();
     to_panel_maps_and_clamps();
+    a_contact_changes_panels_well_past_the_hinge();
     palm_rules();
     settings();
     keepalive();

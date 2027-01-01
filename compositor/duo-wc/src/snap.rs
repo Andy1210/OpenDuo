@@ -14,9 +14,11 @@
 //!   its new panel until it has left the band once;
 //! - **on the span pad** ([`span_pad`]: a stretch of the hinge, both bands
 //!   and the gap, from [`Config::pad_from`] to [`Config::pad_to`] of the
-//!   panels' length along it, drawn while something is carried): both
-//!   panels (span). The only way to span by carrying: explicit, visible,
-//!   and away from the straight path across;
+//!   panels' length along it, a short one at the top, drawn while something
+//!   is carried): both panels (span). The only way to span by carrying:
+//!   explicit, visible, and away from the straight path across. A window
+//!   carried by its top starts at that height: for it the pad is there once
+//!   the finger has been lower ([`beside_pad`], [`Config::without_pad`]);
 //! - **near a panel's outer edges** (within [`Config::half_share`] of its
 //!   width or height): that half of the panel, when there is another window
 //!   there to share it with; the band on the hinge side that is not the
@@ -55,7 +57,15 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { hinge_band: 40.0, half_share: 0.22, pad_from: 0.58, pad_to: 0.80 }
+        Config { hinge_band: 40.0, half_share: 0.22, pad_from: 0.02, pad_to: 0.16 }
+    }
+}
+
+impl Config {
+    /// The same with no span pad anywhere: at its place too, the hinge is
+    /// the other panel.
+    pub fn without_pad(self) -> Self {
+        Config { pad_from: -2.0, pad_to: -1.0, ..self }
     }
 }
 
@@ -94,6 +104,8 @@ pub enum Target {
     Half(String, Side),
     /// Both panels.
     Span,
+    /// A small window over this panel's others ([`small_pad`]).
+    Small(String),
 }
 
 impl Target {
@@ -103,7 +115,31 @@ impl Target {
             Target::Panel(name) => name.clone(),
             Target::Half(name, side) => format!("{name} {}", side.name()),
             Target::Span => "span".to_owned(),
+            Target::Small(name) => format!("{name} small"),
         }
+    }
+
+    /// Whether coming over it is worth telling the hand (the shell's short
+    /// vibration): not the panel `home` the window is on anyway.
+    pub fn is_news(&self, home: Option<&str>) -> bool {
+        !matches!(self, Target::Panel(name) if Some(name.as_str()) == home)
+    }
+
+    /// The `drop_target` event for the window `id`.
+    pub fn event(&self, id: u64) -> serde_json::Value {
+        let (kind, output) = match self {
+            Target::Panel(name) => ("panel", Some(name)),
+            Target::Half(name, _) => ("half", Some(name)),
+            Target::Span => ("span", None),
+            Target::Small(name) => ("small", Some(name)),
+        };
+        serde_json::json!({
+            "event": "drop_target",
+            "window": id,
+            "kind": kind,
+            "output": output,
+            "target": self.describe(),
+        })
     }
 }
 
@@ -252,6 +288,34 @@ pub fn span_pad(panels: &[Rect], cfg: &Config) -> Option<Rect> {
     })
 }
 
+/// The small window's pad on a panel (`panel`, global): a wide one in the
+/// middle of its top, clear of the span pad at the hinge. Let go there, what
+/// is carried becomes a small window.
+pub fn small_pad(panel: Rect) -> Rect {
+    let (w, h) = (panel.w * 0.36, (panel.h * 0.11).min(84.0));
+    Rect::new(panel.x + (panel.w - w) / 2.0, panel.y + panel.h * 0.02, w, h)
+}
+
+/// Whether a finger at `y` is clear of that pad's height: one that took a
+/// window by its top starts there and does not mean it yet.
+pub fn below_small_pad(panel: Rect, y: f64) -> bool {
+    let p = small_pad(panel);
+    y > p.y + p.h + PAD_CLEAR
+}
+
+/// How far past the pad's ends a finger is clear of its height.
+const PAD_CLEAR: f64 = 24.0;
+
+/// Whether a finger at `(x, y)` is clear of the pad's stretch along the
+/// hinge, however far from the hinge it is.
+pub fn beside_pad(panels: &[Rect], x: f64, y: f64, cfg: &Config) -> bool {
+    match (hinge(panels), span_pad(panels, cfg)) {
+        (Some(Hinge::Vertical { .. }), Some(p)) => y < p.y - PAD_CLEAR || y > p.y + p.h + PAD_CLEAR,
+        (Some(Hinge::Horizontal { .. }), Some(p)) => x < p.x - PAD_CLEAR || x > p.x + p.w + PAD_CLEAR,
+        _ => false,
+    }
+}
+
 /// Whether `(x, y)` is in the hinge band (the gap, or within
 /// [`Config::hinge_band`] of a hinge-side edge).
 pub fn in_hinge_band(panels: &[Rect], x: f64, y: f64, cfg: &Config) -> bool {
@@ -317,6 +381,31 @@ pub fn lead_across(panels: &[Rect], from: usize, ghost: Rect, margin: f64) -> Re
     }
 }
 
+/// How much of its new place a window shown there ahead of the lift fills.
+pub const LAND_SCALE: f64 = 0.8;
+/// How much of the finger's way along the hinge the picture goes with it.
+const LAND_LEAN: f64 = 0.12;
+
+/// Where the picture of a carried window (`size` at its own size) is while
+/// its target is `zone`, the room on the panel across the hinge from the
+/// finger `at` or the room on both: in the middle of the place it would get, a little smaller than that, and
+/// leaning with the finger. One size whatever the finger's height, so it
+/// neither hangs in the corner by the hinge nor grows as the finger goes
+/// down.
+pub fn land_across(panels: &[Rect], zone: Rect, size: (f64, f64), at: (f64, f64)) -> Rect {
+    let z = zone;
+    let s = LAND_SCALE * (z.w / size.0.max(1.0)).min(z.h / size.1.max(1.0));
+    let (w, h) = (size.0 * s, size.1 * s);
+    let (cx, cy) = z.center();
+    let lean = |v: f64, c: f64, room: f64| ((v - c) * LAND_LEAN).clamp(-room.max(0.0), room.max(0.0));
+    let (dx, dy) = match hinge(panels) {
+        Some(Hinge::Vertical { .. }) => (0.0, lean(at.1, cy, (z.h - h) / 2.0)),
+        Some(Hinge::Horizontal { .. }) => (lean(at.0, cx, (z.w - w) / 2.0), 0.0),
+        None => (0.0, 0.0),
+    };
+    Rect::new(cx + dx - w / 2.0, cy + dy - h / 2.0, w, h)
+}
+
 /// The rectangle a target covers (global): the panel's room, its half
 /// (with the divider's gap), or `span` (both panels' room, as the window
 /// would get it).
@@ -329,12 +418,27 @@ pub fn preview(panels: &[Panel], target: &Target, span: Option<Rect>) -> Option<
             Rect::new(x, y, w, h)
         }),
         Target::Span => span,
+        // Its frame depends on the small windows there are (crate::smallwin).
+        Target::Small(_) => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_small_windows_pad_is_clear_of_the_span_pad() {
+        let (l, r) = (Rect::new(0.0, 0.0, 538.0, 757.0), Rect::new(564.0, 0.0, 538.0, 757.0));
+        let span = span_pad(&[l, r], &Config::default()).unwrap();
+        for panel in [l, r, Rect::new(0.0, 0.0, 757.0, 538.0)] {
+            let p = small_pad(panel);
+            assert!(!p.overlaps(span) || panel.w > 700.0);
+            assert!(p.x > panel.x && p.y >= panel.y && p.x + p.w < panel.x + panel.w);
+            assert!(!below_small_pad(panel, p.y + p.h));
+            assert!(below_small_pad(panel, panel.y + panel.h / 2.0));
+        }
+    }
 
     fn side_by_side(split: bool) -> Vec<Panel> {
         vec![
@@ -401,7 +505,7 @@ mod tests {
             assert_eq!(target(&p, x, 300.0, CARRIED, &cfg), Some(Target::Panel("DSI-1".into())), "x = {x}");
         }
         // Higher up and lower down along the hinge alike (outside the pad).
-        assert_eq!(target(&p, 530.0, 60.0, CARRIED, &cfg), Some(Target::Panel("DSI-2".into())));
+        assert_eq!(target(&p, 530.0, 150.0, CARRIED, &cfg), Some(Target::Panel("DSI-2".into())));
         assert_eq!(target(&p, 530.0, 740.0, CARRIED, &cfg), Some(Target::Panel("DSI-2".into())));
         assert_eq!(target(&p, 570.0, 700.0, LIFTED, &cfg), Some(Target::Panel("DSI-1".into())));
         // Just past the band: the inner half (there is a partner) ...
@@ -433,17 +537,25 @@ mod tests {
         let cfg = Config::default();
         let rects: Vec<Rect> = p.iter().map(|p| p.rect).collect();
         let pad = span_pad(&rects, &cfg).unwrap();
-        // Both bands and the gap, 58..80 % down the panels.
+        // Both bands and the gap, 2..16 % down the panels.
         assert_eq!((pad.x, pad.w), (498.0, 106.0));
-        assert!((pad.y - 757.0 * 0.58).abs() < 1e-9 && (pad.y + pad.h - 757.0 * 0.80).abs() < 1e-9);
-        for (x, y) in [(500.0, 500.0), (537.0, 450.0), (550.0, 520.0), (566.0, 600.0), (603.0, 500.0)] {
+        assert!((pad.y - 757.0 * 0.02).abs() < 1e-9 && (pad.y + pad.h - 757.0 * 0.16).abs() < 1e-9);
+        for (x, y) in [(500.0, 60.0), (537.0, 20.0), (550.0, 70.0), (566.0, 118.0), (603.0, 60.0)] {
             assert_eq!(target(&p, x, y, CARRIED, &cfg), Some(Target::Span), "({x}, {y})");
             assert_eq!(target(&p, x, y, LIFTED, &cfg), Some(Target::Span), "({x}, {y})");
         }
         // Just above and below it: the other panel; beside it: a half.
-        assert_eq!(target(&p, 520.0, 430.0, CARRIED, &cfg), Some(Target::Panel("DSI-2".into())));
-        assert_eq!(target(&p, 520.0, 610.0, CARRIED, &cfg), Some(Target::Panel("DSI-2".into())));
-        assert_eq!(target(&p, 480.0, 500.0, CARRIED, &cfg), Some(Target::Half("DSI-1".into(), Side::Right)));
+        assert_eq!(target(&p, 520.0, 10.0, CARRIED, &cfg), Some(Target::Panel("DSI-2".into())));
+        assert_eq!(target(&p, 520.0, 125.0, CARRIED, &cfg), Some(Target::Panel("DSI-2".into())));
+        // Where a swipe up goes over: never both.
+        assert_eq!(target(&p, 520.0, 500.0, CARRIED, &cfg), Some(Target::Panel("DSI-2".into())));
+        // Without the pad its place is the hinge like the rest.
+        let none = cfg.without_pad();
+        assert_eq!(target(&p, 520.0, 60.0, CARRIED, &none), Some(Target::Panel("DSI-2".into())));
+        // A window picked up by its top is at the pad's height; lower down not.
+        assert!(!beside_pad(&rects, 200.0, 60.0, &cfg) && !beside_pad(&rects, 200.0, 130.0, &cfg));
+        assert!(beside_pad(&rects, 200.0, 160.0, &cfg) && !beside_pad(&rects[..1], 200.0, 160.0, &cfg));
+        assert_eq!(target(&p, 480.0, 60.0, CARRIED, &cfg), Some(Target::Half("DSI-1".into(), Side::Right)));
         // Nothing anywhere else spans.
         for x in (0..1102).step_by(7) {
             for y in (0..757).step_by(11) {
@@ -489,12 +601,12 @@ mod tests {
     fn stacked_panels_meet_at_a_horizontal_hinge() {
         let p = stacked();
         let cfg = Config::default();
-        // At the hinge, outside the pad (which is 58..80 % along x): across.
+        // At the hinge, outside the pad (which is 2..16 % along x): across.
         assert_eq!(target(&p, 200.0, 520.0, CARRIED, &cfg), Some(Target::Panel("DSI-2".into())));
         assert_eq!(target(&p, 200.0, 580.0, CARRIED, &cfg), Some(Target::Panel("DSI-1".into())));
         // On the pad: both.
-        assert_eq!(target(&p, 500.0, 520.0, CARRIED, &cfg), Some(Target::Span));
-        assert_eq!(target(&p, 500.0, 590.0, CARRIED, &cfg), Some(Target::Span));
+        assert_eq!(target(&p, 60.0, 520.0, CARRIED, &cfg), Some(Target::Span));
+        assert_eq!(target(&p, 60.0, 590.0, CARRIED, &cfg), Some(Target::Span));
         assert_eq!(target(&p, 380.0, 610.0, CARRIED, &cfg), Some(Target::Panel("DSI-2".into())));
         assert_eq!(target(&p, 380.0, 470.0, CARRIED, &cfg), Some(Target::Half("DSI-1".into(), Side::Bottom)));
         assert_eq!(target(&p, 30.0, 800.0, CARRIED, &cfg), Some(Target::Half("DSI-2".into(), Side::Left)));
@@ -526,7 +638,7 @@ mod tests {
             let (up, down) = (p[top].name.clone(), p[bottom].name.clone());
             // From the lower panel's top edge up, from the upper's bottom
             // edge down (outside the pad, at either end of the hinge).
-            for x in [20.0, 200.0, 740.0] {
+            for x in [5.0, 200.0, 740.0] {
                 assert_eq!(target(&p, x, 570.0, CARRIED, &cfg), Some(Target::Panel(up.clone())), "x = {x}");
                 assert_eq!(target(&p, x, 600.0, CARRIED, &cfg), Some(Target::Panel(up.clone())), "x = {x}");
                 assert_eq!(target(&p, x, 530.0, CARRIED, &cfg), Some(Target::Panel(down.clone())), "x = {x}");
@@ -541,8 +653,8 @@ mod tests {
                 Some(Target::Half(down.clone(), Side::Bottom))
             );
             // The pad spans, from either side.
-            assert_eq!(target(&p, 500.0, 520.0, CARRIED, &cfg), Some(Target::Span));
-            assert_eq!(target(&p, 500.0, 590.0, CARRIED, &cfg), Some(Target::Span));
+            assert_eq!(target(&p, 60.0, 520.0, CARRIED, &cfg), Some(Target::Span));
+            assert_eq!(target(&p, 60.0, 590.0, CARRIED, &cfg), Some(Target::Span));
             // The picture is led into the other panel, whole.
             let ghost = Rect::new(100.0, 440.0, 300.0, 200.0);
             let led = lead_across(&rects, top, ghost, 16.0);
@@ -581,6 +693,34 @@ mod tests {
     }
 
     #[test]
+    fn a_window_going_across_shows_in_the_middle_of_its_place_at_one_size() {
+        let p = side_by_side(true);
+        let rects: Vec<Rect> = p.iter().map(|p| p.rect).collect();
+        let size = (538.0, 709.0);
+        let high = land_across(&rects, p[1].zone, size, (530.0, 150.0));
+        let low = land_across(&rects, p[1].zone, size, (530.0, 700.0));
+        assert!((high.w - 538.0 * LAND_SCALE).abs() < 1e-9);
+        assert_eq!((high.x, high.w, high.h), (low.x, low.w, low.h));
+        assert!((high.center().0 - p[1].zone.center().0).abs() < 1e-9);
+        // It leans with the finger, inside its place.
+        assert!(high.y < low.y);
+        for r in [high, low] {
+            assert!(r.y >= p[1].zone.y && r.y + r.h <= p[1].zone.y + p[1].zone.h);
+        }
+        // Half a panel keeps its shape; a window on both fits too.
+        let half = land_across(&rects, p[0].zone, (264.0, 709.0), (570.0, 400.0));
+        assert!((half.w / half.h - 264.0 / 709.0).abs() < 1e-9);
+        assert!(land_across(&rects, p[0].zone, (1102.0, 709.0), (570.0, 400.0)).w <= 538.0);
+        // Both panels: over the hinge, whole.
+        let both = land_across(&rects, Rect::new(0.0, 48.0, 1102.0, 709.0), size, (530.0, 60.0));
+        assert!((both.center().0 - 551.0).abs() < 1e-9 && both.y >= 48.0);
+        let s = stacked();
+        let rects: Vec<Rect> = s.iter().map(|p| p.rect).collect();
+        let r = land_across(&rects, s[1].zone, (757.0, 490.0), (700.0, 530.0));
+        assert!(r.center().0 > s[1].zone.center().0 && r.x + r.w <= 757.0);
+    }
+
+    #[test]
     fn the_hinge_names_the_panel_across() {
         let rects: Vec<Rect> = side_by_side(false).iter().map(|p| p.rect).collect();
         let h = hinge(&rects).unwrap();
@@ -600,5 +740,21 @@ mod tests {
         assert!(half.w < 538.0 / 2.0);
         assert_eq!(preview(&p, &Target::Panel("DSI-9".into()), None), None);
         assert_eq!(Target::Half("DSI-1".into(), Side::Left).describe(), "DSI-1 left");
+    }
+
+    #[test]
+    fn a_target_entered_is_an_event_but_not_the_windows_own_panel() {
+        let own = Target::Panel("DSI-1".into());
+        assert!(!own.is_news(Some("DSI-1")));
+        assert!(own.is_news(Some("DSI-2")) && own.is_news(None));
+        assert!(Target::Half("DSI-1".into(), Side::Left).is_news(Some("DSI-1")));
+        assert!(Target::Span.is_news(Some("DSI-1")));
+        let e = Target::Half("DSI-2".into(), Side::Left).event(7);
+        assert_eq!(
+            e,
+            serde_json::json!({"event": "drop_target", "window": 7, "kind": "half", "output": "DSI-2",
+                "target": "DSI-2 left"})
+        );
+        assert!(Target::Span.event(7)["output"].is_null());
     }
 }

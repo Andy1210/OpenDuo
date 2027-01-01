@@ -35,6 +35,8 @@
 //! -> {"id":18,"request":"home","output":"DSI-2"}
 //! -> {"id":19,"request":"toggle_span","window":3}
 //! -> {"id":20,"request":"move_window","window":3,"target":"DSI-1 left"}   (or DSI-2, span)
+//! -> {"id":20,"request":"small_window","window":3}   (or "small":false)
+//! -> {"id":21,"request":"full_screen","window":3}    (or "on":false)
 //! -> {"id":21,"request":"set_stitch","edge":60,"ms":200}
 //! -> {"id":23,"request":"set_ring","ring":"loud","ttl_ms":30000}   (loud | silent | off)
 //! <- {"event":"ring_silence","key":"power"}   (the power key silenced a loud ring)
@@ -297,6 +299,12 @@ pub enum Request {
         /// `on` or `off`.
         edge_swipe: Power,
     },
+    /// Whether the handle at the bottom of the panels is shown and used (the
+    /// config's `gesture_handle`), live.
+    SetGestureHandle {
+        /// `on` or `off`.
+        gesture_handle: Power,
+    },
     /// A panel as the external display's touchpad, or none
     /// ([`crate::trackpad`]).
     SetTrackpad {
@@ -320,6 +328,21 @@ pub enum Request {
         on_connect: Option<String>,
         #[serde(default)]
         mirror: Option<String>,
+        /// `auto` or 1 to 4.
+        #[serde(default)]
+        scale: Option<String>,
+        /// `auto`, `preferred` or `1920x1080[@60]`.
+        #[serde(default)]
+        mode: Option<String>,
+        /// The free edge, percent (0 to 10).
+        #[serde(default)]
+        margin: Option<String>,
+        /// Where it stands: `right`, `left`, `above` or `below`.
+        #[serde(default)]
+        side: Option<String>,
+        /// `on` or `off`: the phone as a desk's keyboard and touchpad.
+        #[serde(default)]
+        input: Option<String>,
     },
     /// The keyboard layouts ([`crate::kbdlayout`]): the list (`layouts`
     /// `hu,us`, `variants` aligned: the system's, from the shell), the one in
@@ -442,6 +465,32 @@ pub enum Request {
         /// Or the client's app id; with neither, the active panel's front window.
         #[serde(default)]
         app_id: Option<String>,
+    },
+    /// Make a window a small one over the others, or let it fill its panel
+    /// again (`small`: false).
+    SmallWindow {
+        /// Window id.
+        #[serde(default)]
+        window: Option<u64>,
+        /// Or the client's app id.
+        #[serde(default)]
+        app_id: Option<String>,
+        /// Small, or not any more.
+        #[serde(default = "yes")]
+        small: bool,
+    },
+    /// A window full screen, whether its app offers that or not, or out of it
+    /// (`on`: false).
+    FullScreen {
+        /// Window id.
+        #[serde(default)]
+        window: Option<u64>,
+        /// Or the client's app id.
+        #[serde(default)]
+        app_id: Option<String>,
+        /// Full screen, or not any more.
+        #[serde(default = "yes")]
+        on: bool,
     },
     /// Put a window on a snap target, as if carried there: `DSI-1`,
     /// `DSI-2 left` (a half: left, right, top, bottom), `span`. It flies
@@ -571,6 +620,7 @@ pub fn class(request: &Request) -> Class {
         | Request::ActivateWindow { .. }
         | Request::MinimizeWindow { .. }
         | Request::SetEdgeSwipe { .. }
+        | Request::SetGestureHandle { .. }
         | Request::SetAtomicWake { .. }
         | Request::SetAtomicOff { .. }
         | Request::SetSessionLock { .. }
@@ -583,6 +633,8 @@ pub fn class(request: &Request) -> Class {
         | Request::Home { .. }
         | Request::ToggleSpan { .. }
         | Request::MoveWindow { .. }
+        | Request::SmallWindow { .. }
+        | Request::FullScreen { .. }
         | Request::SetTrackpad { .. }
         | Request::SetDisplay { .. }
         | Request::SetExternal { .. }
@@ -1110,6 +1162,7 @@ fn dispatch(state: &mut DuoWc, request: Request) -> Result<serde_json::Value> {
                         "fullscreen": *data.fullscreen.borrow(),
                         "tile": tile_side(state, window),
                         "minimized": *data.minimized.borrow(),
+                        "small": state.is_small(window),
                         "x": geometry.map(|g| g.loc.x),
                         "y": geometry.map(|g| g.loc.y),
                         "w": geometry.map(|g| g.size.w),
@@ -1155,6 +1208,7 @@ fn dispatch(state: &mut DuoWc, request: Request) -> Result<serde_json::Value> {
                 "keyboard_output": state.keyboard_output().map(|o| o.name()),
                 "osk_output": state.osk_output().map(|o| o.name()),
                 "edge_swipe": state.edge_swipe,
+                "gesture_handle": state.carry.handle,
                 "overview": state.taskview.open,
                 "atomic_wake": state.atomic_wake,
                 "atomic_off": state.atomic_off,
@@ -1452,28 +1506,36 @@ fn dispatch(state: &mut DuoWc, request: Request) -> Result<serde_json::Value> {
             let name = state.set_display_use(output, used)?;
             Ok(serde_json::json!({ "output": name, "use": used.name() }))
         }
-        Request::SetExternal { on_connect, mirror } => {
-            let on_connect = match on_connect.as_deref() {
-                None => None,
-                Some(v) => Some(
-                    crate::mirror::OnConnect::parse(v)
-                        .ok_or_else(|| anyhow::anyhow!("on_connect is ask, desk or mirror, not {v}"))?,
-                ),
-            };
-            let mirror = match mirror.as_deref() {
-                None => None,
-                Some(v) => Some(
-                    crate::mirror::MirrorSource::parse(v)
-                        .ok_or_else(|| anyhow::anyhow!("mirror is active, both, DSI-1 or DSI-2, not {v}"))?,
-                ),
-            };
-            state.set_display_settings(on_connect, mirror)?;
+        Request::SetExternal { on_connect, mirror, scale, mode, margin, side, input } => {
+            let mut settings = state.ext.display.clone();
+            for (key, value) in [
+                ("on_connect", on_connect),
+                ("mirror", mirror),
+                ("scale", scale),
+                ("mode", mode),
+                ("margin", margin),
+                ("side", side),
+                ("input", input),
+            ] {
+                if let Some(value) = value {
+                    settings.change(key, &value).map_err(anyhow::Error::msg)?;
+                }
+            }
+            state.set_display_settings(settings);
             Ok(serde_json::to_value(state.displays_summary())?)
         }
         Request::SetEdgeSwipe { edge_swipe } => {
             state.edge_swipe = edge_swipe == Power::On;
             tracing::info!(edge_swipe = state.edge_swipe, "edge swipes");
+            // The handle comes and goes with them.
+            state.queue_redraw_all();
             Ok(serde_json::json!({ "edge_swipe": state.edge_swipe }))
+        }
+        Request::SetGestureHandle { gesture_handle } => {
+            state.carry.handle = gesture_handle == Power::On;
+            tracing::info!(gesture_handle = state.carry.handle, "the handle at the bottom");
+            state.queue_redraw_all();
+            Ok(serde_json::json!({ "gesture_handle": state.carry.handle }))
         }
         Request::SetSessionLock { session_lock } => {
             state.lock.enabled.store(session_lock == Power::On, std::sync::atomic::Ordering::SeqCst);
@@ -1594,6 +1656,16 @@ fn dispatch(state: &mut DuoWc, request: Request) -> Result<serde_json::Value> {
                 "window": window_data(&target).id,
                 "placement": *window_data(&target).placement.borrow(),
             }))
+        }
+        Request::SmallWindow { window, app_id, small } => {
+            let window = find_window(state, window, app_id)?;
+            state.small_window(&window, small)?;
+            Ok(serde_json::json!({ "window": window_data(&window).id, "small": state.is_small(&window) }))
+        }
+        Request::FullScreen { window, app_id, on } => {
+            let window = find_window(state, window, app_id)?;
+            state.full_screen(&window, on)?;
+            Ok(serde_json::json!({ "window": window_data(&window).id, "fullscreen": on }))
         }
         Request::MoveWindow { window, app_id, target } => {
             let window = find_window(state, window, app_id)?;
@@ -1839,6 +1911,10 @@ pub fn broadcast(state: &mut DuoWc, event: &serde_json::Value) {
     });
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1893,8 +1969,11 @@ mod tests {
             r#"{"request":"minimize_window","app_id":"foot"}"#,
             r#"{"request":"force_close_window","window":1}"#,
             r#"{"request":"move_window","window":1,"target":"span"}"#,
+            r#"{"request":"small_window","window":1}"#,
+            r#"{"request":"full_screen","window":1}"#,
             r#"{"request":"focus_output","output":"DSI-2"}"#,
             r#"{"request":"set_edge_swipe","edge_swipe":"off"}"#,
+            r#"{"request":"set_gesture_handle","gesture_handle":"off"}"#,
             r#"{"request":"set_back_swipe","back_swipe":"off"}"#,
             r#"{"request":"set_idle_timeout","seconds":0}"#,
             r#"{"request":"set_touch_wake","touch_wake":"on"}"#,

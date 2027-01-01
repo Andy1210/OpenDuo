@@ -31,7 +31,7 @@ use smithay::utils::{Buffer as BufferCoords, Physical, Rectangle, Size, Transfor
 use tracing::{info, warn};
 
 use crate::extout::{is_external, is_panel};
-use crate::mirror::{self, DisplayUse, MirrorSource, OnConnect};
+use crate::mirror::{self, DisplayUse};
 use crate::render::Element;
 use crate::state::{window_data, DuoWc, Placement};
 
@@ -185,30 +185,21 @@ impl DuoWc {
             self,
             &serde_json::json!({ "event": "display", "output": name, "use": used.name() }),
         );
+        if before != Some(used) {
+            self.display_input(used == DisplayUse::Desk);
+        }
         Ok(name)
     }
 
     /// `set_external`: the settings, live, kept in the state file.
-    pub fn set_display_settings(
-        &mut self,
-        on_connect: Option<OnConnect>,
-        source: Option<MirrorSource>,
-    ) -> anyhow::Result<()> {
-        if on_connect.is_none() && source.is_none() {
-            return Ok(());
+    pub fn set_display_settings(&mut self, settings: mirror::Settings) {
+        if settings == self.ext.display {
+            return;
         }
-        if let Some(on_connect) = on_connect {
-            self.ext.display.on_connect = on_connect;
-        }
-        if let Some(source) = source {
-            self.ext.display.mirror = source;
-            self.mirror_redraw();
-        }
-        info!(
-            on_connect = self.ext.display.on_connect.name(),
-            mirror = self.ext.display.mirror.name(),
-            "display settings"
-        );
+        info!(settings = settings.state_text().trim_end().replace('\n', ", "), "display settings");
+        let before = std::mem::replace(&mut self.ext.display, settings);
+        // Before the displays change: what is asked for outlives a display
+        // that does not come back.
         if let Some(path) = state_path() {
             let written = path
                 .parent()
@@ -219,8 +210,32 @@ impl DuoWc {
                 warn!(?err, path = %path.display(), "could not keep the display settings");
             }
         }
+        let now = &self.ext.display;
+        if (&before.scale, &before.mode) != (&now.scale, &now.mode) {
+            self.ext_restart();
+        }
+        let now = &self.ext.display;
+        if before.side != now.side {
+            // The pointer stays where it is on its output.
+            let place = |state: &DuoWc, output: &Output| {
+                state.space.output_geometry(output).map(|g| (g.loc.x as f64, g.loc.y as f64))
+            };
+            let on = self.output_at(self.pointer.location.into());
+            let from = on.as_ref().and_then(|o| place(self, o));
+            self.arrange_outputs();
+            if let (Some(from), Some(to)) = (from, on.as_ref().and_then(|o| place(self, o))) {
+                self.pointer.location.0 += to.0 - from.0;
+                self.pointer.location.1 += to.1 - from.1;
+            }
+        } else if before.margin != now.margin {
+            self.place_all();
+            self.queue_redraw_all();
+        }
+        if before.input != self.ext.display.input {
+            self.display_input(true);
+        }
+        self.mirror_redraw();
         self.events_dirty = true;
-        Ok(())
     }
 
     /// The displays as the state tells them.
@@ -233,11 +248,26 @@ impl DuoWc {
             .filter(|n| is_external(n))
             .map(|name| {
                 let used = self.display_use(&name).unwrap_or(DisplayUse::Desk);
+                let output = self.output_by_name(&name);
+                let size = output
+                    .as_ref()
+                    .and_then(|o| self.space.output_geometry(o))
+                    .map_or((0.0, 0.0), |g| (g.size.w as f64, g.size.h as f64));
+                let (x, y) = self.ext.display.margins(size);
+                let scale = output.as_ref().map_or(1.0, |o| o.current_scale().fractional_scale());
+                let mode = output
+                    .and_then(|o| o.current_mode())
+                    .map(|m| format!("{}x{}@{}", m.size.w, m.size.h, (m.refresh + 500) / 1000))
+                    .unwrap_or_default();
                 mirror::DisplaySummary {
                     name: self.ext.names.get(&name).cloned(),
                     used_as: used,
                     asking: self.ext.asking.contains(&name),
                     mirrors: if used == DisplayUse::Mirror { sources.clone() } else { Vec::new() },
+                    scale,
+                    mode,
+                    modes: self.ext.modes.get(&name).cloned().unwrap_or_default(),
+                    margin: (x.round() as i32, y.round() as i32),
                     output: name,
                 }
             })
@@ -246,6 +276,11 @@ impl DuoWc {
         mirror::Summary {
             on_connect: self.ext.display.on_connect,
             mirror: self.ext.display.mirror.name(),
+            scale: self.ext.display.scale.unwrap_or(self.ext.config.scale),
+            mode: self.ext.display.mode.as_ref().unwrap_or(&self.ext.config.mode).to_string(),
+            margin: self.ext.display.margin,
+            side: self.ext.display.side,
+            input: self.ext.display.input,
             connected,
         }
     }
@@ -281,6 +316,7 @@ impl DuoWc {
     fn mirror_rehome_all(&mut self, name: &str) {
         if self.desk.drag.is_some() {
             self.desk.drag = None;
+            self.desk.preview = None;
         }
         let on_it: Vec<Window> = self
             .space
@@ -332,7 +368,9 @@ impl DuoWc {
         let scale = display.current_scale().fractional_scale();
         let sizes: Vec<(f64, f64)> = pictures.iter().map(|(_, s)| (s.w as f64, s.h as f64)).collect();
         // Never blown up past twice the panel's own pixels (a 4K TV).
-        let rects = mirror::fit(&sizes, (dst.w as f64, dst.h as f64), 2.0);
+        let (left, top) = self.ext.display.margins((dst.w as f64, dst.h as f64));
+        let room = (dst.w as f64 - 2.0 * left, dst.h as f64 - 2.0 * top);
+        let rects = mirror::fit(&sizes, room, 2.0);
         let device = self.tty.device.as_mut()?;
         let context = device.renderer.context_id();
         let mut elements = Vec::with_capacity(pictures.len());
@@ -342,7 +380,7 @@ impl DuoWc {
             let element = TextureRenderElement::from_static_texture(
                 Id::new(),
                 context.clone(),
-                (x.round(), y.round()),
+                ((left + x).round(), (top + y).round()),
                 tex,
                 1,
                 Transform::Normal,

@@ -19,6 +19,14 @@ pub enum Icon {
     Force,
     /// Two panels side by side: the span pad (let go here: both panels).
     Span,
+    /// Corners pointing out: fill the panel.
+    Full,
+    /// A large card over two small ones: the overview.
+    Cards,
+    /// Corners pointing in: a small window.
+    Small,
+    /// Two slanted lines: a corner that resizes.
+    Resize,
 }
 
 /// The disc behind the glyph: black at this opacity.
@@ -117,6 +125,25 @@ fn glyph(icon: Icon) -> Vec<Segment> {
             }
             out
         }
+        Icon::Full => vec![
+            ((0.54, 0.32), (0.68, 0.32)),
+            ((0.68, 0.32), (0.68, 0.46)),
+            ((0.46, 0.68), (0.32, 0.68)),
+            ((0.32, 0.68), (0.32, 0.54)),
+        ],
+        Icon::Cards => [(0.32, 0.27, 0.68, 0.53), (0.32, 0.62, 0.46, 0.74), (0.54, 0.62, 0.68, 0.74)]
+            .into_iter()
+            .flat_map(|(x0, y0, x1, y1)| {
+                [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))]
+            })
+            .collect(),
+        Icon::Small => vec![
+            ((0.55, 0.32), (0.55, 0.45)),
+            ((0.55, 0.45), (0.68, 0.45)),
+            ((0.45, 0.68), (0.45, 0.55)),
+            ((0.45, 0.55), (0.32, 0.55)),
+        ],
+        Icon::Resize => vec![((0.68, 0.38), (0.38, 0.68)), ((0.7, 0.58), (0.58, 0.7))],
         Icon::Arrow(dir) => {
             // Pointing right, then turned.
             let right: [Segment; 3] =

@@ -18,7 +18,9 @@
 //!   the app's double click: a title bar maximized instead of moving); a
 //!   tap and a quick tap again is a double click; with `drag_lock` a drag's
 //!   finger may lift for [`DRAG_LOCK_MS`] and go on;
-//! - two fingers moving: a scroll.
+//! - two fingers moving: a scroll;
+//! - three fingers ([`SWIPE`]): up opens the overview (laptop mode), down
+//!   closes it, sideways goes to the window before or after.
 //!
 //! The panel is shown dimmed under a dark veil meanwhile (render: one
 //! solid rectangle), and the cursor appears on the display. Its clients go
@@ -54,6 +56,9 @@ pub const DRAG_LOCK_MS: u32 = 300;
 /// Scroll px per finger px (two fingers).
 pub const SCROLL_GAIN: f64 = 1.5;
 
+/// How far three fingers go (their mean, logical px) to be a swipe.
+pub const SWIPE: f64 = 36.0;
+
 /// What the touchpad does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
@@ -63,6 +68,11 @@ pub enum Out {
     Button(u32, bool),
     /// Scroll by this much (horizontal, vertical; px).
     Scroll(f64, f64),
+    /// Three fingers up (true) or down: the overview opens or closes.
+    Overview(bool),
+    /// Three fingers sideways: another window to the front, the last one
+    /// (true) or the next.
+    Switch(bool),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -106,6 +116,10 @@ pub struct Pad {
     most: usize,
     /// The gesture moved past the tap slop.
     moved: bool,
+    /// How far three fingers went together so far.
+    swipe: (f64, f64),
+    /// Their swipe was told: nothing more until every finger is up.
+    swiped: bool,
     /// The left button held by a tap or a drag.
     held: Held,
     /// Pointer px per finger px; 0 is [`GAIN`] (laptop mode's touchpad
@@ -126,6 +140,8 @@ impl Pad {
         if self.fingers.is_empty() {
             self.most = 0;
             self.moved = false;
+            self.swipe = (0.0, 0.0);
+            self.swiped = false;
             match self.held {
                 Held::Tapped { since } => {
                     let gap = time.wrapping_sub(since);
@@ -190,6 +206,18 @@ impl Pad {
             _ => {}
         }
         match self.fingers.len() {
+            n if n >= 3 => {
+                self.swipe.0 += dx / n as f64;
+                self.swipe.1 += dy / n as f64;
+                let (x, y) = self.swipe;
+                if self.swiped || x.abs().max(y.abs()) < SWIPE {
+                    return Vec::new();
+                }
+                self.swiped = true;
+                vec![if y.abs() > x.abs() { Out::Overview(y < 0.0) } else { Out::Switch(x > 0.0) }]
+            }
+            // What is left of three fingers moves and scrolls nothing.
+            _ if self.most >= 3 => Vec::new(),
             1 => vec![Out::Motion(dx * gain, dy * gain)],
             // Two fingers: each moves half of the scroll (their mean).
             2 => vec![Out::Scroll(-dx * SCROLL_GAIN / 2.0, -dy * SCROLL_GAIN / 2.0)],
@@ -474,6 +502,12 @@ impl DuoWc {
     pub(crate) fn trackpad_apply(&mut self, out: Out, time: u32) {
         match out {
             Out::Motion(dx, dy) => self.pointer_motion(dx, dy, time),
+            // The overview is the phone's panels', laptop mode's desk one of them.
+            Out::Overview(true) if self.laptop_on() => self.overview_open("three fingers"),
+            Out::Overview(_) => self.overview_close("three fingers"),
+            Out::Switch(back) => {
+                self.cycle_windows(back);
+            }
             Out::Button(button, pressed) => self.pointer_button(button, pressed, time),
             Out::Scroll(dx, dy) => {
                 let mut frame = AxisFrame::new(time).source(AxisSource::Finger);
@@ -668,6 +702,34 @@ mod tests {
         assert_eq!(pad.up(0, t.wrapping_add(60)), vec![Out::Button(BTN_LEFT, true)]);
         assert!(pad.timeout(t.wrapping_add(100)).is_empty());
         assert_eq!(pad.timeout(t.wrapping_add(60 + DRAG_MS)), vec![Out::Button(BTN_LEFT, false)]);
+    }
+
+    #[test]
+    fn three_fingers_swipe_once() {
+        let swipe = |dx: f64, dy: f64| {
+            let mut pad = Pad::default();
+            let mut out = Vec::new();
+            for slot in 0..3 {
+                out.extend(pad.down(slot, (100.0 + 40.0 * slot as f64, 100.0), 10 * slot));
+            }
+            for step in 1..=12 {
+                for slot in 0..3 {
+                    let at = (100.0 + 40.0 * slot as f64 + dx * step as f64, 100.0 + dy * step as f64);
+                    out.extend(pad.motion(slot, at));
+                }
+            }
+            out.extend(pad.up(0, 400));
+            // The two left on the pad scroll nothing.
+            out.extend(pad.motion(1, (300.0, 300.0)));
+            out.extend(pad.up(1, 410));
+            out.extend(pad.up(2, 420));
+            out
+        };
+        assert_eq!(swipe(0.0, -10.0), vec![Out::Overview(true)]);
+        assert_eq!(swipe(1.0, 10.0), vec![Out::Overview(false)]);
+        assert_eq!(swipe(-10.0, 2.0), vec![Out::Switch(false)]);
+        assert_eq!(swipe(10.0, 0.0), vec![Out::Switch(true)]);
+        assert_eq!(swipe(1.0, 1.0), vec![]);
     }
 
     #[test]

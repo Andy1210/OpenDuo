@@ -144,7 +144,9 @@ impl DuoWc {
                     moved,
                     "text input commit"
                 );
-                let changed = pending.enable == Some(true) && !was || moved || retyped;
+                // Enabled once more is an answer too: GTK does it for a tap in
+                // the field it has, whose cursor may not move for it.
+                let changed = pending.enable == Some(true) || moved || retyped;
                 let field = crate::oskleave::is_field(seen.cursor, seen.text.as_ref().map(|t| t.0.len()));
                 let terminal = seen.terminal;
                 self.osk_text_input_commit(&client.id(), enabled, changed, field, terminal);
@@ -332,6 +334,8 @@ impl DuoWc {
         let Some(origin) = self.surface_origin(&root) else {
             return;
         };
+        // One shown scaled down has its cursor in its own coordinates.
+        let start = self.client_location(&root, start);
         let local = (start.x - origin.x, start.y - origin.y);
         let Some(seen) = self.textspy.enabled_of(&client).cloned() else {
             return;

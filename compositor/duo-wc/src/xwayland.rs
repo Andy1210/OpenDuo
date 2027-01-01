@@ -1443,6 +1443,7 @@ impl XwmHandler for DuoWc {
         };
         info!(id = window_data(&managed).id, "X11 window full screen where it is");
         *window_data(&managed).fullscreen.borrow_mut() = true;
+        window_data(&managed).full_asked.set(false);
         self.place(&managed);
         self.queue_redraw_all();
     }
@@ -1456,6 +1457,7 @@ impl XwmHandler for DuoWc {
         };
         info!(id = window_data(&managed).id, "X11 window out of full screen");
         *window_data(&managed).fullscreen.borrow_mut() = false;
+        window_data(&managed).full_asked.set(false);
         self.place(&managed);
         self.queue_redraw_all();
     }

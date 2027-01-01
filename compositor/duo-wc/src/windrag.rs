@@ -34,6 +34,11 @@
 //! header bar is "toggle maximized", which duo-wc reads as this), the rest
 //! get it from the top strip like the hold.
 //!
+//! **From the bottom edge**: a swipe up takes the panel's window along the
+//! same way ([`crate::swipeup`]): the same drag, but until the finger lifts
+//! or crosses the hinge its picture shrinks with the way up and only the
+//! other panel and the span pad are targets.
+//!
 //! **Home**: a long swipe up from a panel's bottom edge puts the panel's
 //! windows aside (minimized: not drawn, not touched, still in the overview
 //! and the dock), and the shell's home screen shows there. Activating one
@@ -52,6 +57,8 @@ use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use tracing::{debug, info, warn};
 
 use crate::fx::BackArrow;
+use crate::fx::Picture;
+use crate::handle::carry_radius;
 use crate::overview::Rect;
 use crate::snap::{self, Target};
 use crate::spring::{Params, RectSpring, Spring};
@@ -78,6 +85,8 @@ pub const LEAD_MARGIN: f64 = 16.0;
 /// After a span toggle, the other way of asking for one is ignored this
 /// long (a header bar's double-click and the compositor's both saw it).
 const TOGGLE_GUARD: Duration = Duration::from_millis(700);
+/// A finger that last moved this long ago (ms) did not slide over the hinge.
+const SLID_WITHIN: u32 = 1000;
 /// A client's "unmaximize" is a span toggle only if the window was touched
 /// this recently (a double-tap on its title bar), and not in its first
 /// seconds (an app restoring its own state at start).
@@ -96,17 +105,58 @@ pub fn unmaximize_is_toggle(recent_touch: bool, young: bool, fullscreen: bool) -
     recent_touch && !young && !fullscreen
 }
 
+/// A window carried along, and where it is in the picture carried: a window
+/// carried by its top is all of it; a swipe up from the bottom edge takes a
+/// split's two halves or a window with its dialogs together.
+#[derive(Clone)]
+pub struct Member {
+    pub window: Window,
+    /// Its place in the picture, as shares of its width and height (x, y,
+    /// w, h: [`RectSpring::part`]).
+    pub share: (f64, f64, f64, f64),
+}
+
+impl Member {
+    /// The only one.
+    pub fn alone(window: &Window) -> Self {
+        Member { window: window.clone(), share: (0.0, 0.0, 1.0, 1.0) }
+    }
+}
+
+/// What a carry from the bottom edge knows besides ([`crate::swipeup`]).
+#[derive(Debug, Clone)]
+pub struct FromBelow {
+    /// The panel it started on.
+    pub panel: String,
+    /// Where the finger went down (global).
+    pub start: (f64, f64),
+    /// Where the picture's place is (global).
+    pub base: Rect,
+    /// The panel's height.
+    pub panel_h: f64,
+    /// The finger has been outside the hinge band.
+    pub left_band: bool,
+}
+
 /// A window carried by a finger.
 pub struct WindowDrag {
     /// The touch point carrying it now (another one after a stitch).
     pub slot: u32,
     /// The window.
     pub window: Window,
+    /// Everything carried, front to back (the window is one of them).
+    pub members: Vec<Member>,
+    /// Carried up from the bottom edge, and the finger has not crossed the
+    /// hinge.
+    pub below: Option<FromBelow>,
+    /// Put on the other panel, it changes places with the window there
+    /// (carried up from the bottom edge).
+    pub swaps: bool,
     /// Where the finger holds it: the share across its width and the px
     /// below its top, at its own size.
-    grip: (f64, f64),
+    pub grip: (f64, f64),
     /// Its size when it was picked up.
-    size: (f64, f64),
+    pub size: (f64, f64),
     /// The finger (global).
     pub at: Point<f64, Logical>,
     /// The panel the finger is on.
@@ -114,12 +164,28 @@ pub struct WindowDrag {
     /// Where it would go now.
     pub target: Option<Target>,
     /// The picture under the finger (global).
-    ghost: RectSpring,
+    pub ghost: RectSpring,
+    /// Whether the picture is across the hinge ahead of the finger (None: not
+    /// under this finger yet). While it stays so it hangs on the finger.
+    pub led: Option<bool>,
     /// The target's preview (global), sliding from target to target.
-    preview: Option<RectSpring>,
+    pub preview: Option<RectSpring>,
     /// The panel the finger has just come to across the hinge (its band is
     /// that panel until the finger leaves it, [`snap::Context::arrived`]).
-    arrived: Option<String>,
+    pub arrived: Option<String>,
+    /// The finger has been clear of the span pad's height ([`snap::beside_pad`]):
+    /// from then on the pad is there. A window carried by its top straight
+    /// across would come over it otherwise.
+    pub pad_open: bool,
+    /// The same for the small window's pad ([`snap::below_small_pad`]).
+    pub small_open: bool,
+}
+
+impl WindowDrag {
+    /// The picture's corners now.
+    pub fn radius(&self, now: Instant) -> f64 {
+        carry_radius(self.ghost.value(now).2 / self.size.0.max(1.0))
+    }
 }
 
 /// A window let go at the hinge: already put down and flying to its place,
@@ -128,6 +194,8 @@ pub struct WindowDrag {
 /// ([`stitch::Lift::DownOpen`]).
 pub struct Landing {
     window: Window,
+    members: Vec<Member>,
+    swaps: bool,
     /// The carry's grip and size (the picture under the new finger is the
     /// one it had).
     grip: (f64, f64),
@@ -136,6 +204,13 @@ pub struct Landing {
     lift: Contact,
     timer: Option<RegistrationToken>,
     gen: u64,
+}
+
+impl Landing {
+    /// Whether it is this window's.
+    pub fn is_of(&self, window: &Window) -> bool {
+        self.window == *window
+    }
 }
 
 /// A finger resting on a bar-less window's top strip.
@@ -158,8 +233,44 @@ struct TopTap {
 
 /// A window drawn somewhere else than where it is, for a while.
 pub struct Anim {
-    rect: RectSpring,
-    alpha: Spring,
+    pub rect: RectSpring,
+    pub alpha: Spring,
+    /// A finger holds it there: it stays when it comes to rest.
+    pub held: bool,
+    /// Only on this panel, within it (a window sliding along the handle);
+    /// on the other one it is drawn where it is.
+    pub only: Option<String>,
+    /// It is on its way home already ([`DuoWc::go_home`] leaves it alone).
+    pub leaving: bool,
+    /// In front of the shell's surfaces (dropped under an open app grid,
+    /// which the shell closes meanwhile).
+    pub over: bool,
+    /// The corners' radius: what the hand had, going to none.
+    pub round: Spring,
+    /// At its own size, cut to the rectangle (crate::fx::Picture).
+    pub natural: bool,
+}
+
+impl Anim {
+    /// A flight.
+    pub fn new(rect: RectSpring, alpha: Spring) -> Self {
+        let round = Spring::at(0.0, Instant::now(), Params::SNAPPY);
+        Anim { rect, alpha, held: false, only: None, leaving: false, over: false, round, natural: false }
+    }
+
+    fn done(&self, now: Instant) -> bool {
+        self.rect.done(now) && self.alpha.done(now) && self.round.done(now)
+    }
+}
+
+/// A panel's windows not drawn while a finger takes its front one away or
+/// slides along the handle: what is under them is the home screen, where the
+/// finger may be going, not whatever was behind.
+pub struct Veil {
+    pub panel: String,
+    pub hidden: HashSet<u64>,
+    /// Once the finger is gone, until these windows' flights are over.
+    pub until: Vec<u64>,
 }
 
 /// Everything about carrying windows and animating them.
@@ -172,9 +283,15 @@ pub struct Carry {
     /// Touch points a stitch took the drag away from: the rest of them is
     /// ignored.
     pub ignored: HashSet<u32>,
+    /// Where each finger on the glass is (global), its panel, and when it
+    /// came there.
+    pub fingers: HashMap<u32, (String, Point<f64, Logical>, u32)>,
     /// Fingers resting on top strips, by slot.
     pub holds: HashMap<u32, TopHold>,
     last_tap: Option<TopTap>,
+    /// The windows that make room while the finger is over a target (they
+    /// are where they would end), by id.
+    aside: HashSet<u64>,
     /// Windows drawn where an animation puts them, by id.
     pub anims: HashMap<u64, Anim>,
     /// When a span toggle last happened.
@@ -184,6 +301,17 @@ pub struct Carry {
     gen: u64,
     /// The back arrow while a side swipe goes on.
     pub back: Option<BackArrow>,
+    /// The handle at the bottom of the panels is shown and used
+    /// (duo-wc.conf `gesture_handle`).
+    pub handle: bool,
+    /// Two taps on it.
+    pub handle_taps: crate::pose::DoubleTap,
+    /// A finger sliding along it.
+    pub slide: Option<crate::swipeup::Slide>,
+    /// The order the windows were used in, for that.
+    pub recents: crate::handle::Recents,
+    /// What is not drawn behind a window taken from its place.
+    pub veil: Option<Veil>,
     /// What the effects draw with.
     pub gfx: crate::fx::Gfx,
     /// The snap thresholds.
@@ -201,17 +329,30 @@ pub struct Carry {
 
 /// What the renderer needs of the carrying on one output, in its frame.
 pub struct CarryPlan {
-    /// The carried window, its picture's rectangle and the preview's.
-    pub ghost: Option<(Window, Rect)>,
+    /// The sign over a finger swiping up on the home screen.
+    pub up: Option<crate::fx::UpHint>,
+    /// The small windows shown (crate::smallwin): where each one's app is
+    /// (this panel's frame), at rest.
+    pub small: HashMap<u64, Rect>,
+    /// The tabs of the ones tucked away.
+    pub tabs: Vec<(u64, Rect, crate::small::Side)>,
+    /// The carried windows and their pictures, front to back.
+    pub ghosts: Vec<(Window, Picture)>,
+    /// The whole picture's rectangle and corners (its shadow).
+    pub shadow: Option<(Rect, f64)>,
+    /// The handle, if this panel shows it.
+    pub handle: Option<Rect>,
     /// The target's preview.
     pub preview: Option<Rect>,
-    /// The span pad (this panel's frame) while something is carried, and
-    /// whether it is the target now.
-    pub pad: Option<(Rect, bool)>,
+    /// The span pad (this panel's frame) while something is carried, whether
+    /// it is the target now, and how much of it shows (0 to 1).
+    pub pad: Option<(Rect, bool, f32)>,
+    /// The same for the small window's pad; in front of the picture.
+    pub small_pad: Option<(Rect, bool, f32)>,
     /// The on-screen keyboard is put away (crate::oskleave): not drawn.
     pub hide_osk: bool,
-    /// Windows drawn elsewhere: id -> (rectangle, alpha).
-    pub moved: HashMap<u64, (Rect, f32)>,
+    /// Windows drawn elsewhere, by id.
+    pub moved: HashMap<u64, Moved>,
     /// Windows not drawn at all (the carried one, minimized ones at rest).
     pub hidden: HashSet<u64>,
     /// The back arrow.
@@ -220,22 +361,29 @@ pub struct CarryPlan {
     pub panel_w: f64,
 }
 
+/// Where a window that moves is drawn on one output, in its frame.
+pub struct Moved {
+    pub picture: Picture,
+    /// In front of the shell's surfaces.
+    pub over: bool,
+}
+
 impl Carry {
     /// Nothing carried yet, with these thresholds.
-    pub fn new(snap: snap::Config, stitch: stitch::Config, animate: bool) -> Self {
-        Carry { snap, stitch, animate, ..Default::default() }
+    pub fn new(snap: snap::Config, stitch: stitch::Config, animate: bool, handle: bool) -> Self {
+        Carry { snap, stitch, animate, handle, ..Default::default() }
     }
 }
 
-fn rect_of(r: Rectangle<i32, Logical>) -> Rect {
+pub(crate) fn rect_of(r: Rectangle<i32, Logical>) -> Rect {
     Rect::new(r.loc.x as f64, r.loc.y as f64, r.size.w as f64, r.size.h as f64)
 }
 
-fn tuple(r: Rect) -> (f64, f64, f64, f64) {
+pub(crate) fn tuple(r: Rect) -> (f64, f64, f64, f64) {
     (r.x, r.y, r.w, r.h)
 }
 
-fn untuple(t: (f64, f64, f64, f64)) -> Rect {
+pub(crate) fn untuple(t: (f64, f64, f64, f64)) -> Rect {
     Rect::new(t.0, t.1, t.2, t.3)
 }
 
@@ -295,6 +443,7 @@ impl DuoWc {
                     window_data(w).id != carried
                         && !self.is_minimized(w)
                         && !self.is_accessory(w)
+                        && !self.is_small(w)
                         && *window_data(w).placement.borrow() == Placement::Output(name.clone())
                 });
                 Some(snap::Panel { name, rect: rect_of(g), zone: rect_of(zone), can_split })
@@ -326,6 +475,9 @@ impl DuoWc {
             );
             return Some(Rect::new(x as f64, y as f64, w as f64, h as f64));
         }
+        if let Some(frame) = self.small_frame(window) {
+            return Some(crate::small::content(frame));
+        }
         let fullscreen = *window_data(window).fullscreen.borrow();
         let tile = if fullscreen { None } else { self.tile_rect(window) };
         if tile.is_none() {
@@ -343,6 +495,13 @@ impl DuoWc {
     }
 
     fn ghost_rect(drag: &WindowDrag) -> Rect {
+        if let Some(below) = &drag.below {
+            let travel = below.start.1 - drag.at.y;
+            let scale = crate::handle::carry_scale(travel, below.panel_h);
+            let r = crate::handle::carried(below.base, below.start, (drag.at.x, drag.at.y), scale);
+            // Held by its bottom: it stops at the panel's top, not above it.
+            return Rect::new(r.x, r.y.max(below.base.y), r.w, r.h);
+        }
         let (w, h) = (drag.size.0 * GHOST_SCALE, drag.size.1 * GHOST_SCALE);
         Rect::new(drag.at.x - drag.grip.0 * w, drag.at.y - drag.grip.1 * GHOST_SCALE, w, h)
     }
@@ -350,6 +509,10 @@ impl DuoWc {
     /// Pick a window up by the touch point `slot` at `at` (global). The
     /// client is no longer sent the touch point (the caller ended it there).
     pub fn drag_begin(&mut self, slot: u32, window: &Window, at: Point<f64, Logical>, output: &str) {
+        if self.is_small(window) {
+            self.small_grab(slot, window, at, output);
+            return;
+        }
         if self.on_desk(window) {
             // A desk's window (laptop mode's desk panel) floats: it moves
             // with the finger, no snap targets (crate::desk).
@@ -369,20 +532,31 @@ impl DuoWc {
         info!(id, output, "window picked up");
         self.landing_forget();
         let now = Instant::now();
-        let mut drag = WindowDrag {
+        // Still flying from the last drop: caught where it is.
+        let ghost = self
+            .carry
+            .anims
+            .remove(&id)
+            .map(|a| a.rect)
+            .unwrap_or_else(|| RectSpring::new(tuple(rect), tuple(rect), now, Params::SNAPPY));
+        let drag = WindowDrag {
             slot,
             window: window.clone(),
+            members: vec![Member::alone(window)],
+            below: None,
+            swaps: false,
             grip: (((at.x - rect.x) / rect.w).clamp(0.0, 1.0), (at.y - rect.y).clamp(0.0, rect.h)),
             size: (rect.w, rect.h),
             at,
             output: output.to_owned(),
             target: None,
-            ghost: RectSpring::new(tuple(rect), tuple(rect), now, Params::SNAPPY),
+            ghost,
+            led: None,
             preview: None,
             arrived: None,
+            pad_open: false,
+            small_open: false,
         };
-        drag.ghost.retarget(tuple(Self::ghost_rect(&drag)), now);
-        self.carry.anims.remove(&id);
         self.carry.drag = Some(drag);
         self.drag_retarget();
         self.events_dirty = true;
@@ -392,7 +566,7 @@ impl DuoWc {
     /// Work out the target under the finger again, slide the preview, and
     /// put the picture under the finger (or across the hinge, ahead of it,
     /// when the target is the other panel).
-    fn drag_retarget(&mut self) {
+    pub(crate) fn drag_retarget(&mut self) {
         let Some(id) = self.carry.drag.as_ref().map(|d| window_data(&d.window).id) else {
             return;
         };
@@ -401,31 +575,75 @@ impl DuoWc {
         let span = self.span_zone();
         let now = Instant::now();
         let cfg = self.carry.snap;
+        let small = self.carry.drag.as_ref().and_then(|d| self.small_pad_of(d)).map(|(name, pad)| {
+            let frame = self.small_opening(&name);
+            (name, pad, frame)
+        });
         let Some(drag) = self.carry.drag.as_mut() else {
             return;
         };
+        if let Some(p) = panels.iter().find(|p| p.name == drag.output) {
+            drag.small_open |= snap::below_small_pad(p.rect, drag.at.y);
+        }
+        drag.pad_open |= snap::beside_pad(&rects, drag.at.x, drag.at.y, &cfg);
+        let cfg = if drag.pad_open { cfg } else { cfg.without_pad() };
         if drag.arrived.is_some() && !snap::in_hinge_band(&rects, drag.at.x, drag.at.y, &cfg) {
             drag.arrived = None;
         }
         let finger = panels.iter().position(|p| p.name == drag.output);
         let arrived = drag.arrived.as_ref().and_then(|n| panels.iter().position(|p| p.name == *n));
         let ctx = snap::Context { allow_top: false, arrived };
-        let target = snap::target(&panels, drag.at.x, drag.at.y, ctx, &cfg);
+        let target = match drag.below.as_mut() {
+            // From the bottom edge: the other panel or both, no halves.
+            Some(below) => {
+                below.left_band |= !snap::in_hinge_band(&rects, drag.at.x, drag.at.y, &cfg);
+                finger.and_then(|index| {
+                    let field = crate::handle::Field {
+                        panels: &panels,
+                        index,
+                        spans: *window_data(&drag.window).placement.borrow() == Placement::Span,
+                        left_band: below.left_band,
+                    };
+                    let travel = below.start.1 - drag.at.y;
+                    crate::handle::throw_target(&field, (drag.at.x, drag.at.y), travel, &cfg)
+                })
+            }
+            None => snap::target(&panels, drag.at.x, drag.at.y, ctx, &cfg),
+        };
         let target = match target {
             Some(Target::Span) if span.is_none() => None,
             t => t,
         };
+        let on_small = small.filter(|(_, pad, _)| drag.small_open && pad.contains(drag.at.x, drag.at.y));
+        let small_frame = on_small.as_ref().and_then(|s| s.2);
+        let target = on_small.map(|(name, _, _)| Target::Small(name)).or(target);
         let mut ghost = Self::ghost_rect(drag);
-        if let (Some(Target::Panel(name)), Some(from)) = (&target, finger) {
-            if *name != drag.output {
-                ghost = snap::lead_across(&rects, from, ghost, LEAD_MARGIN);
+        let mut led = false;
+        let land = match (&target, finger) {
+            (Some(Target::Panel(name)), Some(_)) if *name != drag.output => {
+                panels.iter().find(|p| p.name == *name).map(|p| p.zone)
             }
+            (Some(Target::Span), Some(_)) => span,
+            _ => None,
+        };
+        if let Some(zone) = land {
+            ghost = snap::land_across(&rects, zone, drag.size, (drag.at.x, drag.at.y));
+            led = true;
         }
-        drag.ghost.retarget(tuple(ghost), now);
-        if target != drag.target {
+        let first = drag.led.is_none();
+        // From one landing place to the next it flies too.
+        let elsewhere = led && target != drag.target;
+        if drag.led.replace(led) == Some(led) && !elsewhere {
+            drag.ghost.follow(tuple(ghost), now);
+        } else {
+            // To the finger, or over the hinge ahead of it, from where it is.
+            drag.ghost.steer(tuple(ghost), now, Params::SNAPPY);
+        }
+        let changed = target != drag.target;
+        if changed {
             debug!(target = target.as_ref().map(|t| t.describe()), "carried window over a new target");
             drag.target = target;
-            let to = drag.target.as_ref().and_then(|t| snap::preview(&panels, t, span));
+            let to = drag.target.as_ref().and_then(|t| snap::preview(&panels, t, span)).or(small_frame);
             match (to, drag.preview.as_mut()) {
                 (Some(to), Some(preview)) => preview.retarget(tuple(to), now),
                 (Some(to), None) => {
@@ -434,6 +652,139 @@ impl DuoWc {
                     drag.preview = Some(RectSpring::new(from, tuple(to), now, Params::SNAPPY));
                 }
                 (None, _) => drag.preview = None,
+            }
+        }
+        if changed {
+            self.make_way();
+            if !first {
+                self.announce_target();
+            }
+        }
+    }
+
+    /// The small window's pad for what is carried: on the panel under the
+    /// finger, for one app that can be small.
+    fn small_pad_of(&self, drag: &WindowDrag) -> Option<(String, Rect)> {
+        if drag.members.len() > 1 || !self.can_be_small(&drag.window) {
+            return None;
+        }
+        let output = self.output_by_name(&drag.output).filter(|o| !crate::extout::is_external(&o.name()))?;
+        let g = self.space.output_geometry(&output)?;
+        let rect = Rect::new(g.loc.x as f64, g.loc.y as f64, g.size.w as f64, g.size.h as f64);
+        Some((drag.output.clone(), snap::small_pad(rect)))
+    }
+
+    /// Tell the event stream which target the finger has come over (the shell
+    /// vibrates shortly).
+    fn announce_target(&mut self) {
+        let Some(drag) = self.carry.drag.as_ref() else {
+            return;
+        };
+        let home = match &*window_data(&drag.window).placement.borrow() {
+            Placement::Output(name) => Some(name.clone()),
+            Placement::Span => None,
+        };
+        if let Some(target) = drag.target.as_ref().filter(|t| t.is_news(home.as_deref())) {
+            let event = target.event(window_data(&drag.window).id);
+            crate::ipc::broadcast(self, &event);
+        }
+    }
+
+    /// Where the windows already on the target panel end if the carried one
+    /// is let go now, and whether each is cut to that place instead of scaled
+    /// into it: the one changing panels with it, or the other half of the
+    /// split. Nothing for a target that leaves them where they are.
+    fn ways(&self) -> Vec<(Window, Rect, bool)> {
+        let Some(drag) = self.carry.drag.as_ref() else {
+            return Vec::new();
+        };
+        let panels = self.snap_panels(window_data(&drag.window).id);
+        match &drag.target {
+            Some(Target::Panel(to)) if drag.swaps => {
+                let from = match &*window_data(&drag.window).placement.borrow() {
+                    Placement::Output(name) if name != to => name.clone(),
+                    _ => return Vec::new(),
+                };
+                let rect = |name: &str| panels.iter().find(|p| p.name == name).map(|p| p.rect);
+                let (Some(from), Some(there), Some(output)) =
+                    (rect(&from), rect(to), self.output_by_name(to))
+                else {
+                    return Vec::new();
+                };
+                self.swapped_out(&output, |w| drag.members.iter().any(|m| m.window == *w))
+                    .into_iter()
+                    .filter_map(|w| {
+                        let r = self.window_rect(&w)?;
+                        Some((w, crate::handle::across(r, there, from), false))
+                    })
+                    .collect()
+            }
+            Some(Target::Half(name, side)) => {
+                let other = Target::Half(name.clone(), side.opposite());
+                let window =
+                    self.output_by_name(name).and_then(|o| self.split_partner(&drag.window, &o, *side));
+                match (window, snap::preview(&panels, &other, None)) {
+                    (Some(w), Some(rect)) if w != drag.window => {
+                        // One shown scaled down has no picture of that size.
+                        let natural = self.scaled_fit(&w).is_none();
+                        vec![(w, rect, natural)]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The windows on the target panel go to where they would end; those that
+    /// had made room for the last target go back.
+    fn make_way(&mut self) {
+        if !self.carry.animate {
+            return;
+        }
+        let ways = self.ways();
+        let now = Instant::now();
+        let ids: HashSet<u64> = ways.iter().map(|(w, _, _)| window_data(w).id).collect();
+        self.aside_back(|id| !ids.contains(&id));
+        for (window, to, natural) in ways {
+            let id = window_data(&window).id;
+            let Some(home) = self.window_rect(&window).map(tuple) else {
+                continue;
+            };
+            let anim = self.carry.anims.entry(id).or_insert_with(|| {
+                Anim::new(
+                    RectSpring::new(home, home, now, Params::SNAPPY),
+                    Spring::at(1.0, now, Params::SMOOTH),
+                )
+            });
+            anim.rect.steer(tuple(to), now, Params::SNAPPY);
+            anim.held = true;
+            anim.natural = natural;
+            self.carry.aside.insert(id);
+        }
+        self.queue_redraw_all();
+    }
+
+    /// Windows that made room (those `which` names) go to their places: where
+    /// they were, or where the drop has put them.
+    fn aside_back(&mut self, which: impl Fn(u64) -> bool) {
+        let now = Instant::now();
+        let ids: Vec<u64> = self.carry.aside.iter().copied().filter(|id| which(*id)).collect();
+        for id in ids {
+            self.carry.aside.remove(&id);
+            let home = self.window_by_id(id).and_then(|w| self.window_rect(&w));
+            // One that flies on already (a swap's own flight) is not held.
+            if !self.carry.anims.get(&id).is_some_and(|a| a.held) {
+                continue;
+            }
+            match (home, self.carry.anims.get_mut(&id)) {
+                (Some(home), Some(anim)) => {
+                    anim.rect.steer(tuple(home), now, Params::SNAPPY);
+                    anim.held = false;
+                }
+                _ => {
+                    self.carry.anims.remove(&id);
+                }
             }
         }
     }
@@ -467,6 +818,29 @@ impl DuoWc {
         Some((snap::hinge(&rects)?, rects, names))
     }
 
+    /// Whether a finger coming down on `output` at `at` is one that slid over
+    /// the hinge (duo2-touchd: a new touch here while the old one is still
+    /// down at its edge there).
+    pub fn slid_over(&self, output: &str, at: Point<f64, Logical>, time: u32) -> bool {
+        let Some((hinge, rects, names)) = self.stitch_frame() else {
+            return false;
+        };
+        let index = |name: &str| names.iter().position(|n| n == name);
+        let Some(panel) = index(output) else {
+            return false;
+        };
+        let down = Contact { panel, at: (at.x, at.y), time };
+        let cfg = stitch::Config { edge_band: 40.0, max_offset: 60.0, ..self.carry.stitch };
+        self.carry.fingers.values().any(|(name, old, moved)| {
+            // One that rests at the hinge (a thumb) goes nowhere.
+            time.wrapping_sub(*moved) <= SLID_WITHIN
+                && index(name).is_some_and(|panel| {
+                    let old = Contact { panel, at: (old.x, old.y), time };
+                    stitch::continues(&hinge, &rects, &old, false, &down, &cfg)
+                })
+        })
+    }
+
     /// The carrying finger lifted; true if it was the carrying one. The
     /// window is put down at once; let go at the hinge, the other side may
     /// pick it up again a moment ([`Landing`]).
@@ -474,11 +848,30 @@ impl DuoWc {
         if self.carry.ignored.remove(&slot) {
             return true;
         }
-        let Some(drag) = self.carry.drag.as_ref().filter(|d| d.slot == slot) else {
+        if self.carry.drag.as_ref().map(|d| d.slot == slot) != Some(true) {
             return false;
+        }
+        self.drag_put_down(time);
+        true
+    }
+
+    /// Put the carried window down where its target says; let go at the
+    /// hinge, it stays open for the other side.
+    pub(crate) fn drag_put_down(&mut self, time: u32) {
+        let Some(drag) = self.carry.drag.as_ref() else {
+            return;
         };
         let (at, output) = ((drag.at.x, drag.at.y), drag.output.clone());
-        let (window, grip, size) = (drag.window.clone(), drag.grip, drag.size);
+        let landing = Landing {
+            window: drag.window.clone(),
+            members: drag.members.clone(),
+            swaps: drag.swaps,
+            grip: drag.grip,
+            size: drag.size,
+            lift: Contact { panel: 0, at, time },
+            timer: None,
+            gen: 0,
+        };
         let on_pad = drag.target == Some(Target::Span);
         let cfg = self.carry.stitch;
         let lift = match self.stitch_frame() {
@@ -493,18 +886,17 @@ impl DuoWc {
             stitch::Lift::Down => self.drag_drop("let go"),
             stitch::Lift::DownOpen(contact) => {
                 self.drag_drop("let go at the hinge");
-                self.landing_open(window, grip, size, contact);
+                self.landing_open(Landing { lift: contact, ..landing });
             }
         }
-        true
     }
 
     /// A window let go at the hinge is open for the other side (a finger
     /// coming down there picks it up again, [`Self::drag_stitch`]) for the
     /// stitch window.
-    fn landing_open(&mut self, window: Window, grip: (f64, f64), size: (f64, f64), lift: Contact) {
+    fn landing_open(&mut self, landing: Landing) {
         self.landing_forget();
-        if !self.space.elements().any(|w| *w == window) {
+        if !self.space.elements().any(|w| *w == landing.window) {
             return;
         }
         self.carry.gen += 1;
@@ -520,8 +912,9 @@ impl DuoWc {
                 TimeoutAction::Drop
             })
             .ok();
-        debug!(id = window_data(&window).id, "let go at the hinge: put down, open for the other side");
-        self.carry.landing = Some(Landing { window, grip, size, lift, timer, gen });
+        let id = window_data(&landing.window).id;
+        debug!(id, "let go at the hinge: put down, open for the other side");
+        self.carry.landing = Some(Landing { timer, gen, ..landing });
     }
 
     /// No window let go at the hinge waits for the other side any more.
@@ -558,12 +951,20 @@ impl DuoWc {
             if !stitch::continues(&hinge, &rects, &contact, false, &down, &cfg) {
                 return false;
             }
+            if drag.below.is_some() && drag.target.is_none() {
+                // A swipe up beside the hinge that points at nothing there.
+                return false;
+            }
             info!(from = names[panel], to = output, lifted = false, "carried window crosses the hinge");
             let old_slot = drag.slot;
             self.carry.ignored.insert(old_slot);
+            self.swipe_forget(old_slot);
             if let Some(drag) = self.carry.drag.as_mut() {
+                // From here on a carry like any other.
+                drag.below = None;
                 drag.slot = slot;
                 drag.arrived = Some(output.to_owned());
+                drag.led = None;
             }
             self.drag_motion(slot, at, output);
             return true;
@@ -609,17 +1010,32 @@ impl DuoWc {
                 None => return,
             },
         };
+        let mut members = landing.members;
+        members.retain(|m| self.space.elements().any(|w| *w == m.window));
+        let ghost = match members.iter().find(|m| m.window == landing.window) {
+            Some(m) => ghost.whole(m.share, now),
+            None => ghost,
+        };
+        for m in &members {
+            self.carry.anims.remove(&window_data(&m.window).id);
+        }
         self.carry.drag = Some(WindowDrag {
             slot,
             window: landing.window,
+            members,
+            below: None,
+            swaps: landing.swaps,
             grip: landing.grip,
             size: landing.size,
             at,
             output: output.to_owned(),
             target: None,
             ghost,
+            led: None,
             preview: None,
             arrived: Some(output.to_owned()),
+            pad_open: false,
+            small_open: false,
         });
         self.drag_retarget();
         self.events_dirty = true;
@@ -641,8 +1057,21 @@ impl DuoWc {
         let target = drag.target.clone();
         info!(id, reason, target = target.as_ref().map(|t| t.describe()), "carried window dropped");
         self.carry.gfx.forget("drag/");
-        self.apply_target(&window, target.as_ref());
-        self.fly_on(&window, drag.ghost);
+        match &target {
+            Some(Target::Panel(to)) if drag.swaps => self.swap_onto(&drag.members, to),
+            _ => {
+                self.apply_target(&window, target.as_ref());
+                if matches!(target, Some(Target::Half(..))) {
+                    // The one it shares the panel with shows at once.
+                    self.carry.veil = None;
+                }
+                if drag.members.len() > 1 {
+                    self.raise_members(&drag.members);
+                }
+            }
+        }
+        self.aside_back(|_| true);
+        self.fly_members(&drag);
         self.flight_timing_start(id);
         self.events_dirty = true;
         self.queue_redraw_all();
@@ -652,7 +1081,8 @@ impl DuoWc {
     /// was on (from its place, at its speed: no jump, no restart from rest).
     /// The client was configured for the new place already; until its new
     /// buffer comes, the old one is drawn scaled into the flight.
-    fn fly_on(&mut self, window: &Window, mut rect: RectSpring) {
+    /// `radius`: the corners it had in the hand.
+    pub(crate) fn fly_on(&mut self, window: &Window, mut rect: RectSpring, radius: f64) {
         if !self.carry.animate {
             return;
         }
@@ -660,17 +1090,24 @@ impl DuoWc {
             return;
         };
         let now = Instant::now();
-        rect.retarget(tuple(to), now);
-        self.carry
-            .anims
-            .insert(window_data(window).id, Anim { rect, alpha: Spring::at(1.0, now, Params::SMOOTH) });
+        rect.steer(tuple(to), now, Params::SNAPPY);
+        let alpha = Spring::at(1.0, now, Params::SMOOTH);
+        // Onto a panel whose app grid is still closing: in front of it, as the
+        // picture was in the hand.
+        let panels = match &*window_data(window).placement.borrow() {
+            Placement::Output(name) => vec![name.clone()],
+            Placement::Span => self.in_use(),
+        };
+        let round = Spring::new(radius, 0.0, now, Params::SNAPPY);
+        let over = panels.iter().any(|p| self.layer_shown(p, crate::swipeup::COVERS));
+        self.carry.anims.insert(window_data(window).id, Anim { over, round, ..Anim::new(rect, alpha) });
         self.queue_redraw_all();
     }
 
     /// Time the flight of the window `id` just let go on every lit panel,
     /// from now (crate::turnlog; `first_ms`: the lift to its first frame on
     /// the glass).
-    fn flight_timing_start(&mut self, id: u64) {
+    pub(crate) fn flight_timing_start(&mut self, id: u64) {
         let now = crate::turnlog::monotonic_now();
         let lit: Vec<String> = self.outputs.iter().map(|o| o.name()).filter(|n| self.is_lit(n)).collect();
         for name in lit {
@@ -717,6 +1154,8 @@ impl DuoWc {
     pub fn apply_target(&mut self, window: &Window, target: Option<&Target>) {
         let id = window_data(window).id;
         self.restore_window(window);
+        // Sent somewhere it fills that place.
+        let was_small = target.is_some() && self.small_end(window);
         // Laptop mode: never onto its keyboard panel, never across both
         // panels, no halves on its desk (crate::laptopmode).
         let target = self.laptop_target(target);
@@ -726,7 +1165,7 @@ impl DuoWc {
             Some(Target::Panel(name)) => {
                 let here = *window_data(window).placement.borrow() == Placement::Output(name.clone());
                 let in_split = self.splits.iter().any(|s| s.has(id));
-                if !here || in_split {
+                if !here || in_split || was_small {
                     self.set_placement(window, Placement::Output(name.clone()));
                 }
                 if self.is_lit(name) {
@@ -747,8 +1186,21 @@ impl DuoWc {
                 self.set_placement(window, Placement::Span);
             }
             Some(Target::Span) => {}
+            Some(Target::Small(name)) => {
+                self.set_placement(window, Placement::Output(name.clone()));
+                if let Err(err) = self.small_window(window, true) {
+                    warn!(?err, "no small window: it takes the panel");
+                }
+                if self.is_lit(name) {
+                    self.active_output = Some(name.clone());
+                }
+            }
         }
         self.activate_window(window);
+        if target.is_some() {
+            // The app grid open there would hide it.
+            self.announce_front(window, "moved");
+        }
     }
 
     /// Remember the panel a window is on before it spreads over both (a
@@ -761,6 +1213,10 @@ impl DuoWc {
 
     /// One panel <-> both panels (a double tap on the window's top).
     pub fn toggle_span(&mut self, window: &Window, why: &str) {
+        if self.is_small(window) {
+            self.small_fill(window);
+            return;
+        }
         if let Some(at) = self.carry.toggled_at {
             if at.elapsed() < TOGGLE_GUARD {
                 debug!(why, "span toggle already done");
@@ -781,6 +1237,7 @@ impl DuoWc {
             // A desk's window: maximized <-> its own frame.
             self.carry.toggled_at = Some(Instant::now());
             let id = window_data(window).id;
+            let from = self.window_rect(window);
             if let Some(frame) = self.desk.frames.get_mut(&id) {
                 frame.snap = if frame.snap == Some(crate::desk::Snap::Max) {
                     None
@@ -790,6 +1247,9 @@ impl DuoWc {
                 info!(id, why, maximized = frame.snap.is_some(), "desk window toggled");
             }
             self.place(window);
+            if let Some(from) = from {
+                self.animate_from(window, from, 1.0, 1.0, Params::SNAPPY);
+            }
             self.queue_redraw_all();
             return;
         }
@@ -828,6 +1288,7 @@ impl DuoWc {
             self.animate_from(window, from, 1.0, 1.0, Params::SNAPPY);
         }
         self.activate_window(window);
+        self.announce_front(window, "moved");
     }
 
     /// A client asked to be unmaximized (or maximized): what a double-click
@@ -883,18 +1344,20 @@ impl DuoWc {
         };
         let now = Instant::now();
         let id = window_data(window).id;
-        let start = match self.carry.anims.get(&id) {
-            // Already flying: from where it is now.
-            Some(anim) => untuple(anim.rect.value(now)),
-            None => from,
+        let anim = match self.carry.anims.remove(&id) {
+            // Already flying: from where it is now, at its speed.
+            Some(mut anim) => {
+                anim.rect.steer(tuple(to), now, params);
+                anim.alpha.steer(alpha_to as f64, now, Params::SMOOTH);
+                anim.round.steer(0.0, now, Params::SNAPPY);
+                Anim { round: anim.round, natural: anim.natural, ..Anim::new(anim.rect, anim.alpha) }
+            }
+            None => Anim::new(
+                RectSpring::new(tuple(from), tuple(to), now, params),
+                Spring::new(alpha_from as f64, alpha_to as f64, now, Params::SMOOTH),
+            ),
         };
-        self.carry.anims.insert(
-            id,
-            Anim {
-                rect: RectSpring::new(tuple(start), tuple(to), now, params),
-                alpha: Spring::new(alpha_from as f64, alpha_to as f64, now, Params::SMOOTH),
-            },
-        );
+        self.carry.anims.insert(id, anim);
         self.queue_redraw_all();
     }
 
@@ -923,7 +1386,7 @@ impl DuoWc {
         let windows: Vec<Window> = self
             .space
             .elements()
-            .filter(|w| self.is_on(w, output) && !self.is_minimized(w))
+            .filter(|w| self.is_on(w, output) && !self.is_minimized(w) && !self.is_small(w))
             .cloned()
             .collect();
         if windows.is_empty() {
@@ -932,24 +1395,32 @@ impl DuoWc {
         info!(output = output.name(), windows = windows.len(), "home");
         let spot = self.home_spot(output);
         let now = Instant::now();
+        // What a swipe up took from its place is not drawn behind it now,
+        // and does not appear to go home either.
+        let veil = self.carry.veil.take_if(|v| v.panel == output.name());
         for window in &windows {
             let id = window_data(window).id;
             let from = self.window_rect(window);
             *window_data(window).minimized.borrow_mut() = true;
+            if self.carry.anims.get(&id).is_some_and(|a| a.leaving)
+                || veil.as_ref().is_some_and(|v| v.hidden.contains(&id))
+            {
+                continue;
+            }
             if let (Some(from), Some(spot), true) = (from, spot, self.carry.animate) {
-                let start = self.carry.anims.get(&id).map(|a| untuple(a.rect.value(now))).unwrap_or(from);
-                self.carry.anims.insert(
-                    id,
-                    Anim {
-                        rect: RectSpring::new(tuple(start), tuple(spot), now, Params::SMOOTH),
-                        alpha: Spring::new(1.0, 0.0, now, Params::SMOOTH),
-                    },
-                );
+                let mut anim = self.carry.anims.remove(&id).unwrap_or_else(|| {
+                    let from = RectSpring::new(tuple(from), tuple(from), now, Params::SMOOTH);
+                    Anim::new(from, Spring::at(1.0, now, Params::SMOOTH))
+                });
+                anim.rect.steer(tuple(spot), now, Params::SMOOTH);
+                anim.alpha.steer(0.0, now, Params::SMOOTH);
+                self.carry.anims.insert(id, Anim { round: anim.round, ..Anim::new(anim.rect, anim.alpha) });
             }
         }
         if self.is_lit(&output.name()) {
             self.active_output = Some(output.name());
         }
+        self.small_raised(None);
         self.events_dirty = true;
         self.refresh_keyboard_focus();
         self.queue_redraw_all();
@@ -1001,13 +1472,29 @@ impl DuoWc {
             .as_ref()
             .map(|d| !d.ghost.done(now) || d.preview.map(|p| !p.done(now)).unwrap_or(false))
             == Some(true)
-            || self.carry.anims.values().any(|a| !a.rect.done(now) || !a.alpha.done(now))
+            || self.carry.anims.values().any(|a| !a.done(now))
+            || self.desk.preview.as_ref().is_some_and(|p| !p.rect.done(now))
+            // Its sign changes while the finger stands still.
+            || self.outputs.iter().any(|o| self.up_hint(o).is_some())
     }
 
     /// Forget the animations that are over.
     pub fn carry_tick(&mut self) {
         let now = Instant::now();
-        self.carry.anims.retain(|_, a| !(a.rect.done(now) && a.alpha.done(now)));
+        if self.carry.drag.is_none() && !self.carry.aside.is_empty() {
+            // However the carry ended: nobody makes room any more.
+            self.aside_back(|_| true);
+        }
+        let flying = !self.carry.anims.is_empty();
+        self.carry.anims.retain(|_, a| a.held || !a.done(now));
+        if flying && self.carry.anims.is_empty() {
+            self.carry.gfx.forget("flight/");
+        }
+        let Carry { veil, anims, drag, slide, .. } = &mut self.carry;
+        let fingers = slide.is_some() || drag.as_ref().is_some_and(|d| d.swaps);
+        if !fingers && veil.as_ref().is_some_and(|v| !v.until.iter().any(|id| anims.contains_key(id))) {
+            *veil = None;
+        }
     }
 
     /// What one output draws of the carrying this frame.
@@ -1017,33 +1504,111 @@ impl DuoWc {
         let local = |r: Rect| Rect::new(r.x - origin.0, r.y - origin.1, r.w, r.h);
         let now = Instant::now();
         let mut plan = CarryPlan {
-            ghost: None,
-            preview: None,
+            ghosts: Vec::new(),
+            shadow: None,
+            handle: self.handle_shown(output).then(|| crate::handle::bar(g.size.w as f64, g.size.h as f64)),
+            preview: self
+                .desk
+                .preview
+                .as_ref()
+                .filter(|p| p.output == output.name())
+                .map(|p| untuple(p.rect.value(now))),
             pad: None,
+            small_pad: None,
             hide_osk: self.osk_hidden(),
             moved: HashMap::new(),
             hidden: HashSet::new(),
+            up: self.up_hint(output),
             back: self.carry.back.clone().filter(|b| b.output == output.name()),
             panel_w: g.size.w as f64,
+            small: HashMap::new(),
+            tabs: self.small_tabs(output),
         };
+        for w in self.space.elements() {
+            if !self.is_small(w) || self.is_minimized(w) {
+                continue;
+            }
+            let id = window_data(w).id;
+            if let Some(rect) = self.window_rect(w).filter(|_| !self.small_hidden(w)) {
+                plan.small.insert(id, local(rect));
+            } else {
+                plan.hidden.insert(id);
+            }
+        }
         for w in self.space.elements() {
             if self.is_minimized(w) && !self.carry.anims.contains_key(&window_data(w).id) {
                 plan.hidden.insert(window_data(w).id);
             }
         }
+        let panel = Rect::new(0.0, 0.0, g.size.w as f64, g.size.h as f64);
         for (id, anim) in &self.carry.anims {
-            let r = local(untuple(anim.rect.value(now)));
-            plan.moved.insert(*id, (r, anim.alpha.value(now).clamp(0.0, 1.0) as f32));
+            let alpha = anim.alpha.value(now).clamp(0.0, 1.0) as f32;
+            let rect = local(untuple(anim.rect.value(now)));
+            let mut clip = None;
+            if let Some(only) = &anim.only {
+                let window = self.window_by_id(*id);
+                if *only != output.name() {
+                    // Here it is where it is, or set aside.
+                    if window.is_some_and(|w| self.is_minimized(&w)) {
+                        plan.hidden.insert(*id);
+                    }
+                    continue;
+                }
+                // Its part on this panel slides, not what is across the hinge.
+                clip = window
+                    .filter(|w| *window_data(w).placement.borrow() == Placement::Span)
+                    .and_then(|w| self.window_rect(&w))
+                    .map(|home| panel.offset(rect.x - local(home).x, 0.0));
+                if !clip.unwrap_or(rect).overlaps(panel) {
+                    plan.hidden.insert(*id);
+                    continue;
+                }
+            }
+            let radius = anim.round.value(now).max(0.0);
+            let picture = Picture { rect, alpha, clip, radius, natural: anim.natural };
+            plan.moved.insert(*id, Moved { picture, over: anim.over });
+        }
+        if let Some(veil) = self.carry.veil.as_ref().filter(|v| v.panel == output.name()) {
+            plan.hidden.extend(&veil.hidden);
         }
         if let Some(drag) = &self.carry.drag {
-            let id = window_data(&drag.window).id;
-            plan.hidden.insert(id);
-            plan.moved.remove(&id);
-            plan.ghost = Some((drag.window.clone(), local(untuple(drag.ghost.value(now)))));
+            let radius = drag.radius(now);
+            for m in &drag.members {
+                let id = window_data(&m.window).id;
+                plan.hidden.insert(id);
+                plan.moved.remove(&id);
+                let rect = local(untuple(drag.ghost.part(m.share, now).value(now)));
+                let picture = Picture { rect, alpha: 1.0, clip: None, radius, natural: false };
+                plan.ghosts.push((m.window.clone(), picture));
+            }
+            plan.shadow = Some((local(untuple(drag.ghost.value(now))), radius));
             plan.preview = drag.preview.map(|p| local(untuple(p.value(now))));
+            let id = window_data(&drag.window).id;
             let rects: Vec<Rect> = self.snap_panels(id).iter().map(|p| p.rect).collect();
+            // Always while a window is carried by its top; from the bottom
+            // edge, where most swipes go home, only near the hinge.
+            let strength = match (&drag.below, snap::hinge(&rects)) {
+                (Some(b), Some(h)) if b.left_band => {
+                    crate::handle::pad_strength(h.distance(drag.at.x, drag.at.y), &self.carry.snap)
+                }
+                (Some(_), _) => 0.0,
+                (None, _) => 1.0,
+            };
+            // The upper of two stacked panels has no way to the pad.
+            let strength = if drag.pad_open && self.swipe_reaches_hinge() { strength } else { 0.0 };
             plan.pad = snap::span_pad(&rects, &self.carry.snap)
-                .map(|pad| (local(pad), drag.target == Some(Target::Span)));
+                .filter(|_| strength > 0.0)
+                .map(|pad| (local(pad), drag.target == Some(Target::Span), strength));
+            if let Some((_, pad)) =
+                self.small_pad_of(drag).filter(|(n, _)| drag.small_open && *n == output.name())
+            {
+                let strength = match &drag.below {
+                    Some(_) => crate::handle::small_pad_strength(drag.at.y - origin.1, panel.h),
+                    None => 1.0,
+                };
+                let hot = matches!(drag.target, Some(Target::Small(_)));
+                plan.small_pad = Some((local(pad), hot, strength)).filter(|p| p.2 > 0.0);
+            }
         }
         Some(plan)
     }
@@ -1100,6 +1665,9 @@ impl DuoWc {
     /// Whether a touch at `at` (global) is on the top strip of `window` (a
     /// window without a title bar of its own), given its rectangle.
     pub fn on_top_strip(&self, window: &Window, at: Point<f64, Logical>) -> bool {
+        if self.is_small(window) {
+            return false; // it has a bar
+        }
         if !barless(window) {
             return false;
         }

@@ -15,6 +15,7 @@
 //! full_redraw = off         # on: every frame is drawn whole (no damage reuse; diagnostics)
 //! scanout = on              # off: never scan client buffers out on planes (diagnostics)
 //! edge_swipe = on           # on: a swipe up from a panel's bottom edge is the shell's
+//! gesture_handle = on       # on: a bar at the bottom of the panels shows where to swipe up (crate::handle)
 //! atomic_wake = off         # on: panels come on in non-blocking commits (off: one modeset each)
 //! atomic_off = on           # on: panels go off together in one non-blocking commit
 //! session_lock = off        # on: lock clients (ext-session-lock-v1) may lock the phone
@@ -24,8 +25,8 @@
 //! rotate_anim_ms = 320       # a turn takes this long, eased in and out (0 = it jumps)
 //! snap_hinge_band = 40      # a carried window this close to the hinge goes to the other panel (px)
 //! snap_half_share = 0.22    # ... this close to a panel's edge takes that half (share)
-//! snap_pad_from = 0.58      # the span pad (both panels) runs along the hinge from here ...
-//! snap_pad_to = 0.80        # ... to here (shares of the panels' length along it)
+//! snap_pad_from = 0.02      # the span pad (both panels) runs along the hinge from here ...
+//! snap_pad_to = 0.16        # ... to here (shares of the panels' length along it)
 //! stitch_edge = 56          # a drag lifting this close to the hinge may go on across it (px)
 //! stitch_ms = 350           # ... if the other panel is touched within this long
 //! stitch_offset = 120       # ... this close along the hinge (px)
@@ -48,6 +49,9 @@
 //! laptop_keys = DSI-2       # the keyboard panel when the posture does not say (DSI-1 | DSI-2)
 //! external_on_connect = ask # a display plugged: ask, desk or mirror (crate::mirror)
 //! external_mirror = active  # a mirror shows: active (the panel in use), both, DSI-1 or DSI-2
+//! external_margin = 0       # percent left free along each edge, for a TV that cuts them (0 to 10)
+//! external_side = right     # where the display stands: right, left, above or below
+//! external_input = on       # a desk without a mouse: the phone is its keyboard and touchpad
 //! touchpad_drag_lock = off  # on: a tap-and-drag survives its finger lifted for 0.3 s (crate::trackpad)
 //! pen_button = right_click  # right_click | off: the pen's barrel button for apps without tablets (crate::tablet)
 //! pen_dot = on              # on: a dot shows where a hovering pen points
@@ -136,6 +140,9 @@ pub struct Config {
     /// A swipe up from a panel's bottom edge is the compositor's (the shell
     /// opens its app grid); off delivers every touch to the clients.
     pub edge_swipe: bool,
+    /// The handle at the bottom of the panels is shown, and its own gestures
+    /// (along it, two taps) are taken; needs `edge_swipe`.
+    pub gesture_handle: bool,
     /// Panels that come on together (waking the screen) do so in ONE atomic
     /// commit that does not block the event loop; off: one blocking modeset
     /// per panel through Smithay, as before.
@@ -222,6 +229,7 @@ impl Default for Config {
             full_redraw: false,
             scanout: true,
             edge_swipe: true,
+            gesture_handle: true,
             // Off since 2026-11-08: woken by a wake commit (no planes), a
             // panel left on its black first frame while the other one came up
             // stayed dark (backend::wake_together).
@@ -296,6 +304,11 @@ impl Config {
                 "edge_swipe" => {
                     config.edge_swipe = parse_switch(value).ok_or_else(|| {
                         format!("line {}: edge_swipe is on or off, not {value}", number + 1)
+                    })?;
+                }
+                "gesture_handle" => {
+                    config.gesture_handle = parse_switch(value).ok_or_else(|| {
+                        format!("line {}: gesture_handle is on or off, not {value}", number + 1)
                     })?;
                 }
                 "session_lock" => {
@@ -562,12 +575,19 @@ mod tests {
     }
 
     #[test]
+    fn the_handle_is_shown_unless_switched_off() {
+        assert!(Config::default().gesture_handle);
+        assert!(!Config::parse("gesture_handle = off").unwrap().gesture_handle);
+        assert!(Config::parse("gesture_handle = 1px").is_err());
+    }
+
+    #[test]
     fn gestures_snapping_and_stitching() {
         let c = Config::parse("").unwrap();
         assert_eq!(c.back_swipe, BackSwipe::Both);
         assert!(c.animations);
         assert_eq!(c.stitch.window_ms, 350);
-        assert_eq!((c.snap.pad_from, c.snap.pad_to), (0.58, 0.80));
+        assert_eq!((c.snap.pad_from, c.snap.pad_to), (0.02, 0.16));
         assert_eq!(Config::parse("snap_pad_from = 0.1\nsnap_pad_to = 0.3").unwrap().snap.pad_to, 0.3);
         assert!(Config::parse("snap_pad_to = 1.5").is_err());
         let c = Config::parse(

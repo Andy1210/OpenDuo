@@ -481,10 +481,17 @@ fn tablet_focus(
 
 /// Whether the compositor takes a pen tip at `at` on `output` as a finger,
 /// whatever client is under it: a carried window (or one just let go at the
-/// hinge, which a touch on the other panel picks up again), a split's
+/// hinge, which a touch on the other panel picks up again), the handle at
+/// the bottom (a drawing app keeps the rest of the bottom edge), a split's
 /// divider. (The overview: [`tablet_focus`].)
 pub fn compositor_takes(state: &DuoWc, output: &str, at: Point<f64, Logical>) -> bool {
-    if state.carry.drag.is_some() || state.carry.landing.is_some() || state.desk.drag.is_some() {
+    if state.carry.drag.is_some()
+        || state.carry.landing.is_some()
+        || state.carry.slide.is_some()
+        || state.desk.drag.is_some()
+        || state.on_handle(output, at)
+        || state.on_small_frame(output, at)
+    {
         return true;
     }
     state.output_by_name(output).is_some_and(|o| state.divider_takes(&o, at))

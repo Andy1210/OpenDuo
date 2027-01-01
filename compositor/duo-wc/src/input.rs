@@ -33,6 +33,12 @@
 //! anything is lit and dropped (press and its release) while the screen is dark.
 //! Every delivered touch or key restarts the idle timer.
 //!
+//! **The screenshot keys** ([`crate::power::ShotKeys`]): the power key and
+//! volume down together while the screen is lit and not locked. `{"event":
+//! "screenshot_keys","output":"DSI-1","volume_stepped":true}` goes to the
+//! shell, which takes the picture (and, where volume down came first, its step
+//! back); neither key does anything else then.
+//!
 //! **Volume keys** (KEY_VOLUMEUP from gpio-keys, KEY_VOLUMEDOWN from the PMIC's
 //! "pmic_resin", KEY_MUTE from a plugged keyboard) are the shell's: never
 //! delivered to a client, announced on the event stream instead, press and
@@ -45,9 +51,12 @@
 //! **Edge swipes** ([`crate::gesture`]). A touch that goes down in a lit
 //! panel's bottom edge zone is held back until it is clear whether it is a
 //! swipe up or not (delivered after all, from where it went down). A swipe is
-//! never delivered: it is followed until it stops and holds (the task
-//! overview opens) or lifts (announced on the event stream as `edge_swipe`
-//! with its kind, `short` or `long`, for the shell's dock or app grid).
+//! never delivered: the panel's window goes with the finger
+//! ([`crate::swipeup`]) until it stops and holds (the task overview opens)
+//! or lifts (announced on the event stream as `edge_swipe` with its kind,
+//! `short` or `long`, for the shell's dock or app grid; a window put back or
+//! sent to the other panel is only a change of the state). On the handle
+//! ([`crate::handle`]) a finger may also go along the edge, or tap twice.
 //!
 //! **The task overview** ([`crate::taskview`]) takes the touches on its
 //! panels below the status bar (not those on overlay surfaces, the dock).
@@ -87,7 +96,7 @@ use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
-use crate::gesture::{Area, Held, Swipe, SwipeKind, Verdict};
+use crate::gesture::{Area, Edge, Held, Swipe, SwipeKind, Verdict};
 use crate::power::PowerPress;
 use crate::rotation::Rotation;
 use crate::state::{DuoWc, HeldTouch, SwipeTouch, TouchSlot};
@@ -367,6 +376,7 @@ pub fn handle(state: &mut DuoWc, event: InputEvent<LibinputInputBackend>) {
             state.pending_focus.clear();
             state.osk_keys.clear();
             state.held_touches.clear();
+            state.gestures_cancel();
             for (_, touch) in state.swipes.drain() {
                 if let Some(timer) = touch.timer {
                     state.loop_handle.remove(timer);
@@ -378,6 +388,7 @@ pub fn handle(state: &mut DuoWc, event: InputEvent<LibinputInputBackend>) {
             }
             state.carry.holds.clear();
             state.carry.ignored.clear();
+            state.carry.fingers.clear();
             state.carry.back = None;
             state.tent_taps.clear();
             state.tent_double.reset();
@@ -454,6 +465,8 @@ pub(crate) fn touch_down(
         return;
     };
     state.note_activity();
+    let slid_over = state.slid_over(&output, location, time);
+    state.carry.fingers.insert(slot_id, (output.clone(), location, time));
     // The panel is the display's touchpad: the finger drives the pointer.
     if state.trackpad_takes(&output) {
         state.trackpad_down(slot_id, (location.x, location.y), time);
@@ -472,6 +485,25 @@ pub(crate) fn touch_down(
         state.touch_slots.insert(slot_id, TouchSlot::held(&output, location, time));
         return;
     }
+    // A small window's frame or tab, before the edges' swipes.
+    if state.small_down(slot_id, &output, location, time) {
+        state.touch_slots.insert(slot_id, TouchSlot::held(&output, location, time));
+        return;
+    }
+    if slid_over {
+        // What it was doing ended at the hinge: it does not press, scroll or
+        // swipe what it happens to come down on.
+        debug!(output, slot = slot_id, "a finger slid over the hinge, not delivered");
+        state.touch_slots.insert(slot_id, TouchSlot::held(&output, location, time));
+        return;
+    }
+    // A finger moves this panel's window from the bottom edge: a second one
+    // does nothing there.
+    if state.second_finger(&output) {
+        debug!(output, slot = slot_id, "a second finger beside a swipe up, not delivered");
+        state.touch_slots.insert(slot_id, TouchSlot::held(&output, location, time));
+        return;
+    }
     if state.edge_swipe && !state.lock.locked {
         let arms = edge_arms(state, &output);
         let zone = state.edge_zone;
@@ -480,16 +512,13 @@ pub(crate) fn touch_down(
         {
             debug!(output, slot = slot_id, edge = edge.name(), "touch held at an edge");
             state.touch_slots.insert(slot_id, TouchSlot::held(&output, location, time));
-            state.held_touches.insert(
-                slot_id,
-                HeldTouch {
-                    held: Held::new(edge, (location.x, location.y)),
-                    output,
-                    start: location,
-                    start_time: time,
-                    at: location,
-                },
-            );
+            let mut held = Held::new(edge, (location.x, location.y));
+            if edge == Edge::Bottom && state.on_handle(&output, location) {
+                held = held.on_handle();
+            }
+            state
+                .held_touches
+                .insert(slot_id, HeldTouch { held, output, start: location, start_time: time, at: location });
             arm_held_expiry(state, slot_id, time);
             return;
         }
@@ -499,6 +528,11 @@ pub(crate) fn touch_down(
 
 /// A touch point moves (`fx`, `fy` as in [`touch_down`]).
 pub(crate) fn touch_motion(state: &mut DuoWc, slot_id: u32, time: u32, fx: f64, fy: f64) {
+    if let Some(output) = state.carry.fingers.get(&slot_id).map(|f| f.0.clone()) {
+        if let Some(at) = touch_location(state, &output, |w| fx * w as f64, |h| fy * h as f64) {
+            state.carry.fingers.insert(slot_id, (output, at, time));
+        }
+    }
     if state.laptop_on() {
         let keys = state.laptop.keys.clone();
         if let Some(at) = touch_location(state, &keys, |w| fx * w as f64, |h| fy * h as f64) {
@@ -530,8 +564,21 @@ pub(crate) fn touch_motion(state: &mut DuoWc, slot_id: u32, time: u32, fx: f64, 
     if state.carry.ignored.contains(&slot_id) {
         return;
     }
+    if let Some(output) = state.carry.slide.as_ref().filter(|s| s.slot == slot_id).map(|s| s.output.clone()) {
+        if let Some(location) = touch_location(state, &output, |w| fx * w as f64, |h| fy * h as f64) {
+            state.slide_motion(slot_id, location, time);
+        }
+        return;
+    }
+    if let Some(output) = state.small_finger(slot_id) {
+        if let Some(location) = touch_location(state, &output, |w| fx * w as f64, |h| fy * h as f64) {
+            state.note_activity();
+            state.small_motion(slot_id, location, time);
+        }
+        return;
+    }
     let carrying = state.carry.drag.as_ref().map(|d| d.slot == slot_id) == Some(true);
-    if carrying {
+    if carrying && !state.swipes.contains_key(&slot_id) {
         let Some(output) = state.touch_slots.get(&slot_id).map(|s| s.output.clone()) else {
             return;
         };
@@ -558,7 +605,11 @@ pub(crate) fn touch_motion(state: &mut DuoWc, slot_id: u32, time: u32, fx: f64, 
         let restart = match state.swipes.get_mut(&slot_id) {
             Some(touch) => {
                 let moved = touch.swipe.moved(location.x, location.y) && !touch.done;
+                if moved {
+                    touch.still_since = std::time::Instant::now();
+                }
                 touch.furthest = touch.furthest.max(touch.swipe.travel());
+                touch.track.push(location.x, location.y, time);
                 moved && touch.swipe.edge == crate::gesture::Edge::Bottom
             }
             None => false,
@@ -566,7 +617,14 @@ pub(crate) fn touch_motion(state: &mut DuoWc, slot_id: u32, time: u32, fx: f64, 
         if restart {
             arm_hold(state, slot_id);
         }
+        swipe_stage(state, slot_id, location);
+        if carrying {
+            // The panel's window, taken up by this swipe.
+            state.drag_motion(slot_id, location, &output);
+        }
         update_back_arrow(state, slot_id);
+        // The home screen's hint follows it (crate::swipeup::DuoWc::up_hint).
+        state.queue_redraw_all();
         return;
     }
     if let Some(held) = state.held_touches.get(&slot_id).cloned() {
@@ -574,7 +632,18 @@ pub(crate) fn touch_motion(state: &mut DuoWc, slot_id: u32, time: u32, fx: f64, 
             return;
         };
         state.note_activity();
-        match held.held.moved(location.x, location.y) {
+        let mut verdict = held.held.moved(location.x, location.y);
+        if verdict == Verdict::Along {
+            state.held_touches.remove(&slot_id);
+            if state.panel_shows(&held.output)
+                && state.slide_begin(slot_id, &held.output, held.start, location, time)
+            {
+                return;
+            }
+            // No window to slide: not a gesture.
+            verdict = Verdict::Release;
+        }
+        match verdict {
             Verdict::Holding => {
                 if let Some(h) = state.held_touches.get_mut(&slot_id) {
                     h.at = location;
@@ -592,25 +661,42 @@ pub(crate) fn touch_motion(state: &mut DuoWc, slot_id: u32, time: u32, fx: f64, 
                 // the panel when the swipe is decided (swipe_finished).
                 let panel_h = output_area(state, &held.output).map(|a| a.h).unwrap_or(0.0);
                 let swipe = Swipe::new(&held.held, (location.x, location.y));
+                let mut track = crate::handle::Track::default();
+                track.push(held.start.x, held.start.y, held.start_time);
+                track.push(location.x, location.y, time);
+                // One finger at a time takes windows up: a second swipe on
+                // the other panel does nothing.
+                let busy = edge == Edge::Bottom && state.bottom_gesture();
                 state.swipes.insert(
                     slot_id,
                     SwipeTouch {
+                        taken: false,
+                        still_since: std::time::Instant::now(),
+                        docked: false,
                         swipe,
                         output: held.output.clone(),
                         panel_h,
                         gen: 0,
                         // A swipe down from the top is decided now:
                         // the quick menu comes at once.
-                        done: edge == crate::gesture::Edge::Top,
+                        done: edge == crate::gesture::Edge::Top || busy,
                         timer: None,
                         furthest: swipe.travel(),
+                        track,
                     },
                 );
                 match edge {
-                    crate::gesture::Edge::Bottom => arm_hold(state, slot_id),
+                    crate::gesture::Edge::Bottom if busy => {}
+                    crate::gesture::Edge::Bottom => {
+                        swipe_stage(state, slot_id, location);
+                        arm_hold(state, slot_id);
+                    }
                     crate::gesture::Edge::Top => {
                         if let Some(touch) = state.swipes.get(&slot_id).cloned() {
-                            swipe_finished(state, &touch, SwipeKind::Down);
+                            // Out of a full screen the owner asked for, first.
+                            if !state.full_screen_leave(&touch.output) {
+                                swipe_finished(state, &touch, SwipeKind::Down);
+                            }
                         }
                     }
                     crate::gesture::Edge::Left | crate::gesture::Edge::Right => {
@@ -621,7 +707,7 @@ pub(crate) fn touch_motion(state: &mut DuoWc, slot_id: u32, time: u32, fx: f64, 
                 // compositor's.
                 return;
             }
-            Verdict::Release => {
+            Verdict::Release | Verdict::Along => {
                 state.held_touches.remove(&slot_id);
                 if !state.panel_shows(&held.output) {
                     return;
@@ -669,6 +755,7 @@ pub(crate) fn touch_motion(state: &mut DuoWc, slot_id: u32, time: u32, fx: f64, 
 /// A touch point lifts.
 pub(crate) fn touch_up(state: &mut DuoWc, slot_id: u32, time: u32) {
     state.osk_keys.remove(&slot_id);
+    state.carry.fingers.remove(&slot_id);
     if state.trackpad_up(slot_id, time) || state.laptop_touch_up(slot_id, time) {
         return;
     }
@@ -678,6 +765,7 @@ pub(crate) fn touch_up(state: &mut DuoWc, slot_id: u32, time: u32) {
             state.desk_drag_end_at(at, time);
         } else {
             state.desk.drag = None;
+            state.desk.preview = None;
         }
         return;
     }
@@ -692,7 +780,11 @@ pub(crate) fn touch_up(state: &mut DuoWc, slot_id: u32, time: u32) {
             debug!(output, "a tap on the tent's dark panel (a second one switches)");
         }
     }
-    if state.drag_up(slot_id, time) {
+    if state.slide_up(slot_id, time) || state.small_up(slot_id, time) {
+        state.touch_slots.remove(&slot_id);
+        return;
+    }
+    if !state.swipes.contains_key(&slot_id) && state.drag_up(slot_id, time) {
         state.touch_slots.remove(&slot_id);
         return;
     }
@@ -715,13 +807,32 @@ pub(crate) fn touch_up(state: &mut DuoWc, slot_id: u32, time: u32) {
                 debug!(output = touch.output, "side swipe let go short: no back");
             }
         } else if !touch.done {
-            swipe_finished(state, &touch, touch.swipe.lifted(touch.panel_h));
+            // Under the quick menu it only closes that, however it lifts.
+            let kind = if state.layer_shown(&touch.output, SHADE_NAMESPACES) {
+                // A window it took up before the menu was there.
+                state.swipe_settle("under the quick menu");
+                (touch.swipe.travel() >= crate::handle::SMALL).then(|| touch.swipe.lifted(touch.panel_h))
+            } else {
+                state.swipe_lifted(slot_id, &touch, time)
+            };
+            if let Some(kind) = kind.or(touch.docked.then_some(SwipeKind::Cancel)) {
+                swipe_finished(state, &touch, kind);
+                if kind == SwipeKind::Hold {
+                    state.overview_open("swipe, stopped and let go");
+                    // No overview now: what it took up goes back.
+                    state.swipe_settle("no overview");
+                }
+            }
         }
         return;
     }
     if let Some(held) = state.held_touches.remove(&slot_id) {
         // Lifted before anything was decided: a tap at the edge.
         if held.held.lifted() == Verdict::Release && state.panel_shows(&held.output) {
+            if held.held.handle && handle_tapped(state, &held, time) {
+                state.touch_slots.remove(&slot_id);
+                return;
+            }
             debug!(slot = slot_id, "edge touch lifted: delivered as a tap");
             if begin_touch(state, slot_id, &held.output, held.start, held.start_time) {
                 if !state.overview_touch_up(slot_id, time) {
@@ -765,6 +876,22 @@ pub(crate) fn touch_up(state: &mut DuoWc, slot_id: u32, time: u32) {
     touch.up(state, &UpEvent { slot: Some(slot_id).into(), serial: SERIAL_COUNTER.next_serial(), time });
 }
 
+/// A finger lifted from the handle without a swipe: true when it was the
+/// second of two taps and the window went to both panels or back. The first
+/// one reaches the app like any other (nothing waits for a second). Not over
+/// the on-screen keyboard: two quick taps there are two keys.
+fn handle_tapped(state: &mut DuoWc, held: &HeldTouch, time: u32) -> bool {
+    if state.osk_output().is_some_and(|o| o.name() == held.output) {
+        state.carry.handle_taps.reset();
+        return false;
+    }
+    let at = (held.start.x, held.start.y);
+    if !state.carry.handle_taps.tap(&held.output, held.start_time, time, at) {
+        return false;
+    }
+    state.handle_toggle(&held.output)
+}
+
 /// The end of a touch frame: the clients' frame, if anything went to them.
 pub(crate) fn touch_frame(state: &mut DuoWc) {
     if !std::mem::take(&mut state.touch_frame_delivered) {
@@ -772,6 +899,33 @@ pub(crate) fn touch_frame(state: &mut DuoWc) {
     }
     if let Some(touch) = state.seat.get_touch() {
         touch.frame(state);
+    }
+}
+
+/// A swipe up from the bottom edge goes on: it brings the shell's dock up
+/// first, at any speed; further on the panel's window goes with the finger,
+/// from where it is then.
+fn swipe_stage(state: &mut DuoWc, slot_id: u32, location: Point<f64, Logical>) {
+    let Some(touch) = state.swipes.get(&slot_id) else {
+        return;
+    };
+    if touch.swipe.edge != Edge::Bottom || touch.done || touch.taken {
+        return;
+    }
+    let takes = crate::handle::takes_window(touch.swipe.travel(), touch.swipe.sideways());
+    let output = touch.output.clone();
+    let docked = touch.docked;
+    if let Some(touch) = state.swipes.get_mut(&slot_id) {
+        touch.taken = takes;
+        touch.docked = true;
+    }
+    if takes {
+        state.swipe_carry_begin(slot_id, &output, location, location);
+    }
+    if !docked && !state.layer_shown(&output, SHADE_NAMESPACES) {
+        if let Some(touch) = state.swipes.get(&slot_id).cloned() {
+            swipe_finished(state, &touch, SwipeKind::Peek);
+        }
     }
 }
 
@@ -793,7 +947,14 @@ fn arm_hold(state: &mut DuoWc, slot_id: u32) {
     ));
     let inserted = state.loop_handle.insert_source(timer, move |_, _, state: &mut DuoWc| {
         state.events_dirty = true;
+        let may = state.swipes.get(&slot_id).is_some_and(|touch| state.swipe_may_hold(touch));
         let held = match state.swipes.get_mut(&slot_id) {
+            // Aiming at the other panel, or hardly up yet: it goes on, and
+            // the hold counts again once the finger moves on.
+            Some(touch) if touch.gen == gen && !may => {
+                touch.timer = None;
+                None
+            }
             Some(touch) if touch.gen == gen && !touch.done => {
                 touch.done = true;
                 touch.timer = None;
@@ -804,6 +965,8 @@ fn arm_hold(state: &mut DuoWc, slot_id: u32) {
         if let Some(touch) = held {
             swipe_finished(state, &touch, SwipeKind::Hold);
             state.overview_open("swipe and hold");
+            // It did not open (nothing to show it on): back into place.
+            state.swipe_settle("no overview");
         }
         smithay::reexports::calloop::timer::TimeoutAction::Drop
     });
@@ -1097,6 +1260,10 @@ fn deliver_down(state: &mut DuoWc, slot_id: u32, output: &str, location: Point<f
     if let Some(window) = &touched {
         let id = crate::state::window_data(window).id;
         state.carry.last_touch = Some((id, std::time::Instant::now()));
+        if on_window {
+            // Used: the last used one now (crate::handle::Recents).
+            state.carry.recents.forget();
+        }
         if let Some(slot) = state.touch_slots.get_mut(&slot_id) {
             slot.window = Some(id);
         }
@@ -1248,8 +1415,16 @@ pub(crate) fn key_input(
     let code = keycode.raw();
 
     if code == KEY_POWER + XKB_OFFSET {
+        if key_state == KeyState::Released {
+            state.shot_keys.released(true);
+        }
         match key_state {
-            KeyState::Pressed => state.power_key.press(time),
+            KeyState::Pressed => {
+                state.power_key.press(time);
+                if state.shot_keys.power(time) && state.screenshot_keys(true) {
+                    state.power_key.forget();
+                }
+            }
             KeyState::Released => match state.power_key.release(time) {
                 PowerPress::Short => state.power_key_pressed(),
                 PowerPress::Long => info!("power key held: ignored (long presses are not bound)"),
@@ -1262,6 +1437,14 @@ pub(crate) fn key_input(
         // The ambient screen counts as dark: the volume changes, nothing shows.
         let dark = state.screen_dark() || state.ambient.is_some();
         let pressed = key_state == KeyState::Pressed;
+        if key == "down" {
+            if !pressed {
+                state.shot_keys.released(false);
+            } else if state.shot_keys.volume(time) && state.screenshot_keys(false) {
+                state.power_key.forget();
+                return;
+            }
+        }
         if pressed && !dark {
             state.note_activity();
         }
@@ -1328,6 +1511,33 @@ pub(crate) fn key_input(
 /// Ctrl+Alt+Backspace, the way out with a keyboard plugged in.
 fn is_quit(modifiers: &ModifiersState, keysym: Keysym) -> bool {
     modifiers.ctrl && modifiers.alt && keysym == Keysym::BackSpace
+}
+
+impl DuoWc {
+    /// The screenshot keys were pressed: the shell is told (`stepped`: volume
+    /// down came first and has changed the volume). False on a dark or locked
+    /// screen, and while a call rings aloud (both keys silence it).
+    fn screenshot_keys(&mut self, stepped: bool) -> bool {
+        if self.screen_dark()
+            || self.ambient.is_some()
+            || self.lock.locked
+            || self.ring.ring() == crate::power::Ring::Loud
+        {
+            return false;
+        }
+        let Some(output) = self.active_output().map(|o| o.name()) else {
+            return false;
+        };
+        self.note_activity();
+        info!(output, "screenshot keys");
+        let event = serde_json::json!({
+            "event": "screenshot_keys",
+            "output": output,
+            "volume_stepped": stepped,
+        });
+        crate::ipc::broadcast(self, &event);
+        true
+    }
 }
 
 /// A volume key by its evdev code: `up`, `down` or `mute`.

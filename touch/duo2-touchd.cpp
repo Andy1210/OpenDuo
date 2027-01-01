@@ -497,8 +497,11 @@ void panels_destroy() {
 }
 
 // Contacts into evdev, as InputEvdev::TouchReports does, each on the panel
-// whose digitizer side produced it (a finger that slides into the hinge gap
-// stays put). The stitched x is turned into the panel's own coordinates, the
+// whose digitizer side produced it. On the stitched surface a finger that
+// slides over the hinge stays ONE contact of the library's: it changes panels
+// once it is on the other one's glass (pen::crosses), as a new touch there and,
+// a report later, a lift on the panel it left, so that a compositor sees the
+// two overlap and can go on with a drag (duo-wc does). In the gap it stays put. The stitched x is turned into the panel's own coordinates, the
 // panel's calibration is applied, and only then is it clamped to the panel:
 // the heat processor's output runs past the panel near the hinge, and clamping
 // first would make the last millimetres there unreachable (pen::to_panel).
@@ -550,8 +553,27 @@ pen::PalmPen g_palm_pen;
 unsigned long g_palm_contacts = 0;
 void palm_lift(int id);
 
+// The slots contacts left behind when they went over the hinge, still down.
+struct LeftSlot {
+    int panel, slot, contact;
+};
+std::vector<LeftSlot> g_left;
+void left_slots_lift() {
+    for (const LeftSlot &l : g_left) {
+        Panel &p = g_panels[l.panel];
+        if (p.slot_contact[l.slot] != l.contact) continue;   // lifted meanwhile
+        p.slot_contact[l.slot] = -1;
+        emit(p, EV_ABS, ABS_MT_SLOT, l.slot);
+        emit(p, EV_ABS, ABS_MT_PRESSURE, 0);
+        emit(p, EV_ABS, ABS_MT_TRACKING_ID, -1);
+        p.dirty = true;
+    }
+    g_left.clear();
+}
+
 void touch_reports(const TouchReport *reports, unsigned count) {
     g_contact_reports += count;
+    left_slots_lift();
     for (unsigned i = 0; i < count; i++) {
         const TouchReport &t = reports[i];
         if (g_dump)
@@ -595,6 +617,17 @@ void touch_reports(const TouchReport *reports, unsigned count) {
             tr = { t.x, t.y, t.x, t.x, t.y, t.y, t.region };
         }
         if (owner < 0) continue;
+        if (t.state == 7 && map.geom == kGeomStitched && g_geom == kGeomStitched &&
+            pen::crosses(t.x, owner, g_panels[0].x_offset + g_panels[0].width,
+                         g_panels[1].x_offset) &&
+            !pen::palm_holds(g_palm_mode, g_palm_pen, !owner, now_ms())) {
+            std::vector<int> &slots = g_panels[owner].slot_contact;
+            for (int k = 0; k < (int)slots.size(); k++)
+                if (slots[k] == t.contact_id) g_left.push_back({ owner, k, t.contact_id });
+            owner = !owner;
+            map.x_offset = g_panels[owner].x_offset;
+            if (g_log_contacts) logf("touch id=%u goes over the hinge", t.contact_id);
+        }
         Panel &p = g_panels[owner];
         const double *m = p.m[map.geom];
         int s = -1, free_slot = -1;

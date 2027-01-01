@@ -405,6 +405,27 @@ pub fn half_of(area: (f64, f64, f64, f64), side: Side) -> (f64, f64, f64, f64) {
     }
 }
 
+/// The splits after windows moved to other panels (`moves`: window, panel),
+/// and whether one ended: a pair that moved together shares its new panel
+/// the same way (instead of a pair that waited there); one that lost a half
+/// is none any more.
+pub fn after_moves(splits: &[Split], moves: &[(u64, String)]) -> (Vec<Split>, bool) {
+    let place = |id: u64| moves.iter().find(|(w, _)| *w == id).map(|(_, to)| to.as_str());
+    let mut moved = Vec::new();
+    let mut stayed = Vec::new();
+    for split in splits {
+        match (place(split.first), place(split.second)) {
+            (None, None) => stayed.push(split.clone()),
+            (Some(a), Some(b)) if a == b => moved.push(Split { output: a.to_owned(), ..split.clone() }),
+            _ => {}
+        }
+    }
+    stayed.retain(|s| !moved.iter().any(|m: &Split| m.output == s.output));
+    moved.extend(stayed);
+    let ended = moved.len() != splits.len();
+    (moved, ended)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,5 +630,27 @@ mod tests {
         assert_eq!(split.partner(1), Some(2));
         assert_eq!(split.partner(3), None);
         assert!(split.has(2) && !split.has(5));
+    }
+
+    #[test]
+    fn a_pair_that_moves_stays_a_pair() {
+        let on = |output: &str, a, b| Split::new(output, a, b, Side::Left, Rotation::R0, 0.4);
+        let to = |id: u64, o: &str| (id, o.to_owned());
+        // A pair changes places with a window.
+        let splits = [on("DSI-1", 1, 2)];
+        let (after, ended) = after_moves(&splits, &[to(1, "DSI-2"), to(2, "DSI-2"), to(3, "DSI-1")]);
+        assert_eq!(after, vec![on("DSI-2", 1, 2)]);
+        assert!(!ended);
+        // Two pairs change places.
+        let splits = [on("DSI-1", 1, 2), on("DSI-2", 3, 4)];
+        let moves = [to(1, "DSI-2"), to(2, "DSI-2"), to(3, "DSI-1"), to(4, "DSI-1")];
+        let (after, ended) = after_moves(&splits, &moves);
+        assert_eq!(after, vec![on("DSI-2", 1, 2), on("DSI-1", 3, 4)]);
+        assert!(!ended);
+        // One half goes: no pair. A pair waiting where one arrives: gone.
+        assert_eq!(after_moves(&splits, &[to(1, "DSI-2")]), (vec![on("DSI-2", 3, 4)], true));
+        let (after, ended) = after_moves(&splits, &[to(1, "DSI-2"), to(2, "DSI-2")]);
+        assert_eq!((after, ended), (vec![on("DSI-2", 1, 2)], true));
+        assert_eq!(after_moves(&splits, &[]), (splits.to_vec(), false));
     }
 }

@@ -69,7 +69,7 @@ fn rank(name: &str) -> (u8, &str) {
 }
 
 /// An output to place.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Panel {
     /// Connector name (`DSI-1`).
     pub name: String,
@@ -77,18 +77,53 @@ pub struct Panel {
     pub mode: (i32, i32),
     /// How the output is rotated.
     pub rotation: Rotation,
+    /// Its own scale (a display's); None: the panels'.
+    pub scale: Option<f64>,
 }
 
 impl Panel {
     /// An unrotated panel.
     pub fn new(name: &str, mode: (i32, i32)) -> Self {
-        Panel { name: name.to_owned(), mode, rotation: Rotation::R0 }
+        Panel { name: name.to_owned(), mode, rotation: Rotation::R0, scale: None }
     }
 
     /// Its logical size, rotated and rounded up the way Smithay sizes an output.
     pub fn logical_size(&self, scale: f64) -> (i32, i32) {
         let (w, h) = if self.rotation.is_sideways() { (self.mode.1, self.mode.0) } else { self.mode };
         (logical_width(w, scale), logical_width(h, scale))
+    }
+}
+
+/// Where an external display stands, seen from the phone
+/// (`external_side`): the pointer goes over that edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    /// Right of the panels.
+    #[default]
+    Right,
+    /// Left of them.
+    Left,
+    /// Above them.
+    Above,
+    /// Below them.
+    Below,
+}
+
+impl Side {
+    /// `right`, `left`, `above` or `below`.
+    pub fn parse(value: &str) -> Option<Side> {
+        [Side::Right, Side::Left, Side::Above, Side::Below].into_iter().find(|s| s.name() == value)
+    }
+
+    /// Its name in the settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Right => "right",
+            Side::Left => "left",
+            Side::Above => "above",
+            Side::Below => "below",
+        }
     }
 }
 
@@ -101,8 +136,10 @@ impl Panel {
 /// physical pixels, 26 logical at the default scale of 2.5 (26.4, rounded) and
 /// exactly 33 at 2. Rotated differently from each other they have no common
 /// picture to continue, so they just sit side by side, without the gap.
-/// Anything else goes to the right of the panels, at the top.
-pub fn arrange(panels: &[Panel], gap: HingeGap, scale: f64) -> Vec<(String, i32, i32)> {
+/// Anything else goes to the right of the panels, at the top, or on another
+/// `side` of them, centred above or below; nothing is ever at a negative
+/// place (X11 apps cannot be there): the panels make room.
+pub fn arrange(panels: &[Panel], gap: HingeGap, scale: f64, side: Side) -> Vec<(String, i32, i32)> {
     let scale = if scale >= 1.0 { scale } else { 1.0 };
     let mut sorted: Vec<&Panel> = panels.iter().collect();
     sorted.sort_by(|a, b| rank(&a.name).cmp(&rank(&b.name)));
@@ -136,9 +173,35 @@ pub fn arrange(panels: &[Panel], gap: HingeGap, scale: f64) -> Vec<(String, i32,
             }
         }
     }
+    if external.is_empty() {
+        return placed;
+    }
+    let size_of = |panel: &Panel| panel.logical_size(panel.scale.unwrap_or(scale));
+    let bottom = builtin
+        .iter()
+        .filter_map(|p| {
+            placed.iter().find(|(name, ..)| *name == p.name).map(|(_, _, y)| y + p.logical_size(scale).1)
+        })
+        .max()
+        .unwrap_or(0);
+    let (wide, tall) =
+        external.iter().map(|p| size_of(p)).fold((0, 0), |(w, h), (pw, ph)| (w + pw, h.max(ph)));
+    let middle = (right - wide) / 2;
+    let (mut x, y) = match side {
+        Side::Right => (right, 0),
+        Side::Left => (-wide, 0),
+        Side::Above => (middle, -tall),
+        Side::Below => (middle, bottom),
+    };
     for panel in external {
-        placed.push((panel.name.clone(), right, 0));
-        right += panel.logical_size(scale).0;
+        placed.push((panel.name.clone(), x, y));
+        x += size_of(panel).0;
+    }
+    let left = placed.iter().map(|p| p.1).min().unwrap_or(0).min(0);
+    let top = placed.iter().map(|p| p.2).min().unwrap_or(0).min(0);
+    for place in &mut placed {
+        place.1 -= left;
+        place.2 -= top;
     }
     placed
 }
@@ -290,35 +353,53 @@ mod tests {
 
     #[test]
     fn the_gap_puts_the_right_panel_past_the_hinge() {
-        assert_eq!(arrange(&duo(), HingeGap::On, 1.0), vec![at("DSI-1", 0, 0), at("DSI-2", 1344 + 66, 0)]);
+        assert_eq!(
+            arrange(&duo(), HingeGap::On, 1.0, Side::Right),
+            vec![at("DSI-1", 0, 0), at("DSI-2", 1344 + 66, 0)]
+        );
     }
 
     #[test]
     fn without_the_gap_the_panels_touch() {
-        assert_eq!(arrange(&duo(), HingeGap::Off, 1.0), vec![at("DSI-1", 0, 0), at("DSI-2", 1344, 0)]);
+        assert_eq!(
+            arrange(&duo(), HingeGap::Off, 1.0, Side::Right),
+            vec![at("DSI-1", 0, 0), at("DSI-2", 1344, 0)]
+        );
     }
 
     #[test]
     fn the_layout_is_logical_at_scale_two() {
-        assert_eq!(arrange(&duo(), HingeGap::On, 2.0), vec![at("DSI-1", 0, 0), at("DSI-2", 672 + 33, 0)]);
-        assert_eq!(arrange(&duo(), HingeGap::Off, 2.0), vec![at("DSI-1", 0, 0), at("DSI-2", 672, 0)]);
+        assert_eq!(
+            arrange(&duo(), HingeGap::On, 2.0, Side::Right),
+            vec![at("DSI-1", 0, 0), at("DSI-2", 672 + 33, 0)]
+        );
+        assert_eq!(
+            arrange(&duo(), HingeGap::Off, 2.0, Side::Right),
+            vec![at("DSI-1", 0, 0), at("DSI-2", 672, 0)]
+        );
     }
 
     #[test]
     fn at_the_default_fractional_scale_the_panels_still_line_up() {
         // 1344 / 2.5 = 537.6, which Smithay rounds up to 538.
-        assert_eq!(arrange(&duo(), HingeGap::On, 2.5), vec![at("DSI-1", 0, 0), at("DSI-2", 538 + 26, 0)]);
-        assert_eq!(arrange(&duo(), HingeGap::Off, 2.5), vec![at("DSI-1", 0, 0), at("DSI-2", 538, 0)]);
+        assert_eq!(
+            arrange(&duo(), HingeGap::On, 2.5, Side::Right),
+            vec![at("DSI-1", 0, 0), at("DSI-2", 538 + 26, 0)]
+        );
+        assert_eq!(
+            arrange(&duo(), HingeGap::Off, 2.5, Side::Right),
+            vec![at("DSI-1", 0, 0), at("DSI-2", 538, 0)]
+        );
     }
 
     #[test]
     fn turned_clockwise_the_left_panel_is_on_top() {
         assert_eq!(
-            arrange(&rotated(Rotation::R90), HingeGap::On, 2.5),
+            arrange(&rotated(Rotation::R90), HingeGap::On, 2.5, Side::Right),
             vec![at("DSI-1", 0, 0), at("DSI-2", 0, 538 + 26)]
         );
         assert_eq!(
-            arrange(&rotated(Rotation::R90), HingeGap::Off, 2.5),
+            arrange(&rotated(Rotation::R90), HingeGap::Off, 2.5, Side::Right),
             vec![at("DSI-1", 0, 0), at("DSI-2", 0, 538)]
         );
     }
@@ -326,7 +407,7 @@ mod tests {
     #[test]
     fn turned_counter_clockwise_the_right_panel_is_on_top() {
         assert_eq!(
-            arrange(&rotated(Rotation::R270), HingeGap::On, 2.5),
+            arrange(&rotated(Rotation::R270), HingeGap::On, 2.5, Side::Right),
             vec![at("DSI-2", 0, 0), at("DSI-1", 0, 538 + 26)]
         );
     }
@@ -334,7 +415,7 @@ mod tests {
     #[test]
     fn upside_down_the_right_panel_is_on_the_left() {
         assert_eq!(
-            arrange(&rotated(Rotation::R180), HingeGap::On, 2.5),
+            arrange(&rotated(Rotation::R180), HingeGap::On, 2.5, Side::Right),
             vec![at("DSI-2", 0, 0), at("DSI-1", 538 + 26, 0)]
         );
     }
@@ -344,13 +425,16 @@ mod tests {
         let panels =
             vec![Panel { rotation: Rotation::R90, ..Panel::new("DSI-1", MODE) }, Panel::new("DSI-2", MODE)];
         // DSI-1 is landscape: 1892 / 2.5 = 756.8 -> 757 wide.
-        assert_eq!(arrange(&panels, HingeGap::On, 2.5), vec![at("DSI-1", 0, 0), at("DSI-2", 757, 0)]);
+        assert_eq!(
+            arrange(&panels, HingeGap::On, 2.5, Side::Right),
+            vec![at("DSI-1", 0, 0), at("DSI-2", 757, 0)]
+        );
     }
 
     #[test]
     fn one_panel_alone_sits_at_the_origin() {
         let right = vec![Panel::new("DSI-2", MODE)];
-        assert_eq!(arrange(&right, HingeGap::On, 2.5), vec![at("DSI-2", 0, 0)]);
+        assert_eq!(arrange(&right, HingeGap::On, 2.5, Side::Right), vec![at("DSI-2", 0, 0)]);
     }
 
     #[test]
@@ -358,7 +442,7 @@ mod tests {
         let mut panels = duo();
         panels.push(Panel::new("DP-1", (1920, 1080)));
         assert_eq!(
-            arrange(&panels, HingeGap::On, 1.0),
+            arrange(&panels, HingeGap::On, 1.0, Side::Right),
             vec![at("DSI-1", 0, 0), at("DSI-2", 1410, 0), at("DP-1", 1410 + 1344, 0)]
         );
     }
@@ -411,5 +495,22 @@ mod tests {
         let stacked = [(0, 0, 757, 538), (0, 564, 757, 538)];
         assert_eq!(panel_for_point(&stacked, (300, 600)), Some(1));
         assert_eq!(panel_for_point(&[], (0, 0)), None);
+    }
+
+    #[test]
+    fn a_display_stands_on_the_side_it_is_set_to() {
+        let mut panels = duo();
+        // 1280 x 720 logical at its own scale.
+        panels.push(Panel { scale: Some(1.5), ..Panel::new("DP-1", (1920, 1080)) });
+        let on = |side| arrange(&panels, HingeGap::On, 2.5, side);
+        // The panels: 1102 x 757.
+        assert_eq!(on(Side::Right)[2], at("DP-1", 1102, 0));
+        assert_eq!(on(Side::Below)[0], at("DSI-1", 89, 0));
+        assert_eq!(on(Side::Below)[2], at("DP-1", 0, 757));
+        // Never a negative place: the panels make room.
+        assert_eq!(on(Side::Left), vec![at("DSI-1", 1280, 0), at("DSI-2", 1280 + 564, 0), at("DP-1", 0, 0)]);
+        assert_eq!(on(Side::Above), vec![at("DSI-1", 89, 720), at("DSI-2", 89 + 564, 720), at("DP-1", 0, 0)]);
+        assert_eq!(Side::parse("above"), Some(Side::Above));
+        assert_eq!(Side::parse("up"), None);
     }
 }

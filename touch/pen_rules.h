@@ -77,6 +77,15 @@ inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v;
 // panel's calibration of the geometry (m: x' = m0 x + m1 y + m2, y' = m3 x +
 // m4 y + m5 in 0..1 of the panel), and only then clamped to the panel (the
 // heat processor's output runs past the panel near the hinge).
+// A live contact on the stitched surface that started on panel `from` (0 left,
+// 1 right): has it come over the hinge? Only once it is this far (0.01 mm) on
+// the other panel's own glass, so one that stays at an edge does not go back
+// and forth (the gap is 4.2 mm more).
+const int kCrossed = 100;
+inline bool crosses(int raw_x, int from, int left_end, int right_start) {
+    return from == 0 ? raw_x >= right_start + kCrossed : raw_x < left_end - kCrossed;
+}
+
 inline void to_panel(int raw_x, int raw_y, int x_offset, int width, int height, const double m[6],
                      int *x, int *y) {
     double xn = (double)(raw_x - x_offset) / width, yn = (double)raw_y / height;

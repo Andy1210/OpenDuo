@@ -355,6 +355,7 @@ impl XdgShellHandler for DuoWc {
         }
         info!(id, ?asked, placement = ?*window_data(&window).placement.borrow(), "window full screen where it is");
         *window_data(&window).fullscreen.borrow_mut() = true;
+        window_data(&window).full_asked.set(false);
         self.place(&window);
         self.queue_redraw_all();
     }
@@ -365,6 +366,7 @@ impl XdgShellHandler for DuoWc {
         };
         info!(id = window_data(&window).id, "window out of full screen");
         *window_data(&window).fullscreen.borrow_mut() = false;
+        window_data(&window).full_asked.set(false);
         self.place(&window);
         self.queue_redraw_all();
     }
