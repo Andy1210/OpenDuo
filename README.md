@@ -32,10 +32,14 @@ mode the phone is turned, with the desk panel above the keyboard.
 
 | | |
 |---|---|
-| ![Home screen on both panels](docs/images/01-home-both-panels.png) | ![Quick menu next to the home screen](docs/images/02-quick-menu.png) |
+| ![Home screen on both panels](docs/images/01-home-both-panels.png) | ![The quick menu next to the home screen](docs/images/02-quick-menu.png) |
 | Home screen on both panels | The quick menu (right) |
-| ![An Android app spanned over both panels](docs/images/06-android-app-spanned.png) | ![Laptop mode: the desk above, the keyboard and touchpad below](docs/images/11-laptop-mode.png) |
-| An Android app (Organic Maps in Waydroid) spanned over both panels; map data © OpenStreetMap contributors | Laptop mode: the upper panel a desk, the lower one a keyboard and touchpad |
+| ![The overview: the app in use large, the others small below it](docs/images/03-overview.png) | ![Small windows over other apps](docs/images/04-small-windows.png) |
+| The overview: the app in use large, the others below it | Small windows over other apps, on both panels |
+| ![The menu of a held app](docs/images/05-app-menu.png) | ![A map spanned over both panels](docs/images/06-app-spanned.png) |
+| Holding an app opens its menu | One window over both panels (Chromium); map © OpenStreetMap contributors |
+| ![The light style](docs/images/07-light.png) | ![Laptop mode: the desk above, the keyboard and touchpad below](docs/images/11-laptop-mode.png) |
+| The light style; five colour palettes | Laptop mode: the upper panel a desk, the lower one a keyboard and touchpad |
 
 ## What it is made of
 
@@ -112,19 +116,33 @@ not available.
   panel, or spans both: drag it by its title bar, or double-tap the title bar
   to span it. The hinge gap can be compensated (lines stay straight across
   it) or switched off.
-- **Overview:** swipe up and hold for live cards of the windows on each panel.
-- **Phone gestures:** swipe up for the dock, home screen and app grid, down
-  for the quick menu, in from the side for back.
+- **Phone gestures:** the app follows your finger. A swipe up from the bottom
+  brings the dock, further up the home screen; stop on the way for the
+  overview, or throw the app to the other panel. Along the bar at the bottom
+  to the app used before, down from the top for the quick menu, in from the
+  side for back. A short tour shows them at the first start.
+- **Overview:** live cards of the windows, the app in use large, the others
+  below it; carry a card to the other panel, throw it up to close the app.
+- **Small windows:** any app can float over the others, moved across the hinge
+  in one drag, resized, or tucked away at the edge.
+- **App menu and app pairs:** hold an app for its windows, its own actions,
+  the other panel, both panels or full screen; two apps can be paired into
+  one icon that opens one on each panel.
+- **Screenshots and screen recordings** from the quick menu (a screenshot also
+  with power and volume down), recorded with the phone's own sound.
 - **Postures:** a closed phone shows small glance strips (time,
   notifications, who is calling); tent mode uses the panel you look at;
   folded back uses one panel. The on-screen keyboard opens on the panel you
   type on.
 - **Laptop mode** without an external display: one panel becomes a desk
   with a taskbar, the other a keyboard (drawn from your keyboard layout) and
-  a touchpad.
+  a touchpad. Windows snap to the edges, three fingers on the touchpad open
+  the overview or change windows.
+- **Look:** dark, light or automatic, five colour palettes, the shape of the
+  app icons, where the dock and the top bar go, the text size, less motion.
 - **Shell:** status bars, home screen with widgets, app grid with search,
-  quick menu, notifications, lock screen with PIN, fingerprint unlock and
-  emergency calls,
+  quick menu, notifications with undo, media controls (also on the lock
+  screen), lock screen with PIN, fingerprint unlock and emergency calls,
   incoming-call screen, SIM PIN dialog.
 - **Duo Settings:** WiFi, Bluetooth, SIM and voicemail, eSIM, hotspot,
   display, appearance, battery usage, sound and ringtones, rotation and
