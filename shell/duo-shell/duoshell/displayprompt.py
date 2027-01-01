@@ -10,7 +10,9 @@ a card at the bottom of the panel in use (the confirm sheet's look):
   drive it;
 - **Mirror**: the display shows the phone's panel (the one in use);
 - **Remember my choice**: the next display is used so without asking
-  (Duo Settings > Display changes it back to Ask).
+  (Duo Settings > Display changes it back to Ask);
+- **The phone as keyboard and touchpad**: without a mouse, Desktop turns
+  laptop mode on.
 
 The answer is duo-wc's `set_display` (and `set_external on_connect` when
 remembered); the quick menu's Display tile switches later.
@@ -29,6 +31,7 @@ class DisplayPrompt(Gtk.Window):
         self.shell = shell
         self.monitor = monitor
         self.output = None
+        self.phone_was = None
         self.add_css_class("duo-confirm")
         self.add_css_class("duo-display-prompt")
         self.set_decorated(False)
@@ -64,7 +67,11 @@ class DisplayPrompt(Gtk.Window):
         self.remember.set_can_focus(False)
         card.append(self.title)
         card.append(self.body)
+        self.phone = Gtk.CheckButton(label=_("The phone as keyboard and touchpad"))
+        self.phone.add_css_class("remember")
+        self.phone.set_can_focus(False)
         card.append(row)
+        card.append(self.phone)
         card.append(self.remember)
         self.set_child(card)
 
@@ -93,6 +100,10 @@ class DisplayPrompt(Gtk.Window):
         else:
             self.body.set_label(_("How should it be used?"))
         self.remember.set_active(False)
+        phone = displaymodel.phone_input(self.shell.wc_state)
+        self.phone.set_visible(phone is not None)
+        self.phone.set_active(bool(phone))
+        self.phone_was = phone
         self.present()
 
     def choose(self, mode):
@@ -100,7 +111,10 @@ class DisplayPrompt(Gtk.Window):
         self.close_prompt()
         if output is None:
             return
-        for request, args in displaymodel.answer(output, mode, remember):
+        phone = self.phone.get_active()
+        if self.phone_was is None or phone == self.phone_was:
+            phone = None
+        for request, args in displaymodel.answer(output, mode, remember, phone):
             try:
                 wc.request(request, **args)
             except (OSError, RuntimeError, ValueError) as e:

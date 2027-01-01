@@ -19,7 +19,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 from gtk_battery_page import render, spin, texts  # noqa: E402
 
 OUT = os.environ.get("OUT", "/tmp")
@@ -80,11 +80,7 @@ def main():
     st = {}
 
     def activate(a):
-        css = Gtk.CssProvider()
-        css.load_from_string(dmain.CSS)
-        Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        )
+        dmain.dress({"palette": "green"}, light=False)
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         win = dmain.Window(a)
         win.set_default_size(538, 757)

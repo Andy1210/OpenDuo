@@ -115,10 +115,10 @@ def current_market(c, lang):
 
 
 def selection(c, items):
-    """Which tile is chosen: "default", a path of `items`, or "file" (a picture
+    """Which tile is chosen: "default", "black", a path of `items`, or "file" (a picture
     of the owner's own)."""
     if c.get("source") != "file":
-        return "default"
+        return "black" if c.get("source") == "black" else "default"
     return c.get("file") if c.get("file") in items else "file"
 
 

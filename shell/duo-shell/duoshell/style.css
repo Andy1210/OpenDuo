@@ -1,64 +1,39 @@
-/* duo-shell's look: one dark theme with one accent colour (Adwaita's blue,
-   the apps' accent too), rounded cards, one type scale (Cantarell, as the
-   GNOME apps), the same spacing everywhere (4 / 8 / 12 / 16 / 24 px).
-   The panels are AMOLED: black is unlit, so the bars and backgrounds stay
-   black and the cards are the only lit surfaces.
+/* duo-shell's look. The colours are the roles of look.py (@sd_accent and so
+   on), defined by the palette the user picked in Settings; nothing here names
+   a colour of its own but black and white. Flat cards in groups with tight
+   inner corners, one type scale (Cantarell, as the GNOME apps).
 
-   Motion: surfaces come in on a spring-like curve (a little overshoot) and
-   leave on a quick ease-in; nothing animates forever. */
-
-@define-color sd_accent #3584e4;
-@define-color sd_accent_bright #62a0ea;
-@define-color sd_danger #e01b24;
-@define-color sd_bg #000000;
-@define-color sd_sheet #0b0d11;
-@define-color sd_card #17191f;
-@define-color sd_card_raised #21242c;
-@define-color sd_card_pressed #2c3039;
-@define-color sd_text #f2f3f5;
-@define-color sd_text_dim rgba(242, 243, 245, 0.62);
-@define-color sd_text_faint rgba(242, 243, 245, 0.42);
-@define-color sd_outline rgba(255, 255, 255, 0.07);
+   Motion: only opacity and position, short, and on nothing larger than a
+   card; the full-panel sheets are moved by slide.py. Nothing animates
+   forever, nothing is blurred. */
 
 window.duo-bar, window.duo-quick, window.duo-launcher, window.duo-dock, window.duo-banner,
-window.duo-taskbar, window.duo-deskmenu, window.duo-volume, window.duo-android-start, window.duo-home, window.duo-confirm, window.duo-overview-labels, window.duo-sim-pin,
+window.duo-taskbar, window.duo-deskmenu, window.duo-appmenu, window.duo-volume, window.duo-undo, window.duo-tour, window.duo-android-start, window.duo-home, window.duo-confirm, window.duo-overview-labels, window.duo-sim-pin,
 window.duo-ambient, popover.duo-menu {
   font-family: "Cantarell", "Noto Sans", sans-serif;
   color: @sd_text;
 }
 
 button {
+  background-image: none;
   outline: none;
 }
 
 /* -- motion ------------------------------------------------------------------- */
 
-@keyframes sd-sheet-in {
-  from { opacity: 0; transform: translateY(-48px); }
-  70% { opacity: 1; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes sd-sheet-out {
-  from { opacity: 1; transform: translateY(0); }
-  to { opacity: 0; transform: translateY(-56px); }
-}
-
 @keyframes sd-rise-in {
-  from { opacity: 0; transform: translateY(36px) scale(0.96); }
-  70% { opacity: 1; transform: translateY(-3px) scale(1.005); }
+  from { opacity: 0; transform: translateY(24px); }
   to { opacity: 1; transform: none; }
 }
 
 @keyframes sd-drop-in {
-  from { opacity: 0; transform: translateY(-24px) scale(0.97); }
-  70% { opacity: 1; transform: translateY(2px); }
+  from { opacity: 0; transform: translateY(-20px); }
   to { opacity: 1; transform: none; }
 }
 
 @keyframes sd-sink-out {
   from { opacity: 1; transform: none; }
-  to { opacity: 0; transform: translateY(28px) scale(0.97); }
+  to { opacity: 0; transform: translateY(24px); }
 }
 
 @keyframes sd-fade-in {
@@ -72,6 +47,23 @@ window.duo-bar {
   background-color: @sd_bg;
 }
 
+/* Over the home screen the bar is only its text and icons. */
+window.duo-bar.home {
+  background-color: transparent;
+}
+
+.duo-bar.home label {
+  color: @sd_wall_text;
+  text-shadow: 0 1px 0 @sd_wall_edge, 0 -1px 0 @sd_wall_edge,
+               1px 0 0 @sd_wall_edge, -1px 0 0 @sd_wall_edge;
+}
+
+.duo-bar.home image {
+  color: @sd_wall_text;
+  -gtk-icon-shadow: 0 1px 0 @sd_wall_edge, 0 -1px 0 @sd_wall_edge,
+                    1px 0 0 @sd_wall_edge, -1px 0 0 @sd_wall_edge;
+}
+
 .duo-bar .clock {
   font-size: 16px;
   font-weight: 700;
@@ -82,11 +74,10 @@ window.duo-bar {
 .duo-bar .operator {
   font-size: 13px;
   font-weight: 600;
-  color: @sd_text_dim;
   padding: 0 6px 0 0;
 }
 
-.duo-bar .percent {
+.status-icons .percent {
   font-size: 13px;
   font-weight: 600;
   font-feature-settings: "tnum";
@@ -94,7 +85,7 @@ window.duo-bar {
   margin-right: 8px;
 }
 
-.duo-bar image.status {
+.status-icons image.status {
   -gtk-icon-size: 16px;
   margin: 0 4px;
 }
@@ -122,12 +113,28 @@ window.duo-bar {
 }
 
 .duo-bar button:active {
-  background-color: rgba(255, 255, 255, 0.16);
+  background-color: @sd_card_pressed;
 }
 
 .duo-bar button.on {
-  background-color: alpha(@sd_accent, 0.30);
-  color: @sd_accent_bright;
+  background-color: @sd_card_raised;
+  color: @sd_accent;
+}
+
+.duo-bar button.recording {
+  min-height: 30px;
+  margin: 9px 6px 9px 0;
+  padding: 0 11px 0 8px;
+  border-radius: 15px;
+  background-color: @sd_danger;
+  color: @sd_on_danger;
+  font-size: 13px;
+  font-weight: 700;
+  font-feature-settings: "tnum";
+}
+
+.duo-bar button.recording image {
+  -gtk-icon-size: 14px;
 }
 
 .duo-bar .notes {
@@ -137,184 +144,289 @@ window.duo-bar {
 .duo-bar image.note {
   -gtk-icon-size: 16px;
   margin: 0 3px;
-  opacity: 0.85;
 }
 
 /* -- quick menu ------------------------------------------------------------------ */
 
 window.duo-quick {
-  background-color: rgba(0, 0, 0, 0.55);
+  background: none;
 }
 
 .duo-quick .sheet {
   background-color: @sd_sheet;
-  border-radius: 0 0 28px 28px;
-  animation: sd-sheet-in 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.duo-quick .sheet.closing {
-  animation: sd-sheet-out 170ms cubic-bezier(0.55, 0, 1, 0.45) forwards;
+.duo-quick .status-line {
+  min-height: 40px;
+  padding: 0 12px 0 20px;
 }
 
-.duo-quick .header {
-  padding: 12px 8px 4px 20px;
-  min-height: 56px;
-}
-
-.duo-quick .time {
-  font-size: 30px;
-  font-weight: 300;
+.duo-quick .status-line .clock {
+  font-size: 16px;
+  font-weight: 700;
   font-feature-settings: "tnum";
+}
+
+.duo-quick .content {
+  padding: 4px 20px 16px 20px;
+}
+
+.duo-quick .day {
+  font-size: 24px;
+  font-weight: 800;
 }
 
 .duo-quick .date {
   font-size: 14px;
   font-weight: 600;
-  color: @sd_text_dim;
-  margin-left: 8px;
+  color: @sd_dim;
+}
+
+.duo-quick button {
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  color: @sd_text;
 }
 
 .duo-quick button.round {
   min-width: 44px;
   min-height: 44px;
+  padding: 0;
   border-radius: 22px;
-  background-color: @sd_card;
-  border: none;
-  box-shadow: none;
-  color: @sd_text;
+  background-color: @sd_card_raised;
 }
 
-.duo-quick button.handle {
-  min-height: 32px;
-  margin: 0 0 6px 0;
-  border-radius: 0 0 28px 28px;
-  background: none;
-  border: none;
-  box-shadow: none;
-  color: @sd_text_faint;
+.duo-quick button.round:active {
+  background-color: @sd_card_pressed;
 }
 
-.duo-quick .content {
-  padding: 8px 16px 16px 16px;
+.duo-quick button.round image {
+  -gtk-icon-size: 20px;
 }
 
-.duo-quick button {
-  background-image: none;
+.duo-quick .tiles {
+  margin-top: 14px;
 }
 
 .duo-quick button.tile {
-  min-height: 60px;
-  padding: 4px 10px;
+  min-height: 64px;
+  padding: 0 6px;
   border-radius: 20px;
   background-color: @sd_card_raised;
-  border: none;
-  box-shadow: none;
-  color: @sd_text;
-  transition: background-color 180ms ease-out;
+}
+
+/* Three lines at the larger text sizes: the row grows, the icon keeps off
+   the edge. */
+.duo-quick button.tile.small {
+  min-height: 52px;
+  padding: 6px;
+}
+
+.duo-quick button.tile.wide {
+  padding: 0 16px 0 20px;
 }
 
 .duo-quick button.tile:active {
   background-color: @sd_card_pressed;
 }
 
+/* On: the accent and a full pill, so the state shows without the colour. */
 .duo-quick button.tile.on,
 .duo-quick button.tile.on:hover,
 .duo-quick button.tile.on:active {
+  border-radius: 32px;
   background-color: @sd_accent;
+  color: @sd_on_accent;
 }
 
 .duo-quick .tile .title {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.duo-quick .tile.wide .title {
   font-size: 14px;
   font-weight: 700;
 }
 
 .duo-quick .tile .sub {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.72);
+  font-size: 11px;
+  color: @sd_dim;
 }
 
-.duo-quick .slider-row {
-  padding: 8px 14px;
-  min-height: 52px;
-  border-radius: 26px;
+.duo-quick .tile.wide .sub {
+  font-size: 12.5px;
+}
+
+.duo-quick .tile.on .sub {
+  color: @sd_on_accent_dim;
+}
+
+.duo-quick button.more {
+  min-height: 34px;
+  margin: 4px 0;
+  padding: 0 14px;
+  border-radius: 17px;
+  background: none;
+  color: @sd_dim;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.duo-quick button.more:active {
   background-color: @sd_card_raised;
 }
 
-.duo-quick scale trough {
-  min-height: 8px;
-  border-radius: 4px;
-  background-color: rgba(255, 255, 255, 0.12);
+/* The thick sliders (slider.py). */
+.thick scale {
+  padding: 0;
+  margin: 0;
+  min-height: 48px;
 }
 
-.duo-quick scale highlight {
-  border-radius: 4px;
+.thick scale trough {
+  min-height: 48px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 24px;
+  background-image: none;
+  background-color: @sd_card_raised;
+}
+
+.thick scale highlight {
+  min-height: 48px;
+  margin: 0;
+  border: none;
+  border-radius: 24px 10px 10px 24px;
+  background-image: none;
   background-color: @sd_accent;
 }
 
-.duo-quick scale slider {
-  min-width: 24px;
-  min-height: 24px;
-  background-color: #ffffff;
-  border: none;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+.thick.full scale highlight {
+  border-radius: 24px;
 }
 
-.duo-quick .power button {
-  min-height: 64px;
-  border-radius: 20px;
-  background-color: @sd_card;
-  border: none;
-  box-shadow: none;
-  color: @sd_text;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.duo-quick .power button:active {
+.thick.low scale highlight {
   background-color: @sd_card_pressed;
 }
 
+.thick scale slider {
+  min-width: 1px;
+  min-height: 1px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  background: none;
+}
+
+.thick image {
+  margin-left: 16px;
+  color: @sd_on_accent;
+}
+
+.thick.low image {
+  color: @sd_text;
+}
+
+.duo-quick button.auto {
+  min-width: 52px;
+  min-height: 48px;
+  padding: 0 10px;
+  border-radius: 16px;
+  background-color: @sd_card_raised;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.duo-quick button.auto:checked {
+  border-radius: 24px;
+  background-color: @sd_accent;
+  color: @sd_on_accent;
+}
+
+.duo-quick .power {
+  margin-top: 12px;
+}
+
 .duo-quick .confirm {
+  margin-top: 10px;
   padding: 10px 10px 10px 16px;
   border-radius: 20px;
-  background-color: alpha(@sd_danger, 0.18);
+  background-color: @sd_card;
 }
 
 .duo-quick .confirm button {
   min-height: 40px;
   border-radius: 20px;
   padding: 0 16px;
-  background-color: @sd_card_raised;
-  border: none;
-  color: @sd_text;
+  background-color: @sd_card_pressed;
 }
 
 button.destructive,
 .duo-quick button.destructive,
+.duo-quick .confirm button.destructive,
 .duo-confirm button.destructive {
   background-color: @sd_danger;
-  color: #ffffff;
+  color: @sd_on_danger;
+}
+
+.duo-quick .media {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 26px;
+  background-color: @sd_card;
+}
+
+.duo-quick .media .title {
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.duo-quick .media .sub {
+  font-size: 13px;
+  color: @sd_dim;
+}
+
+.duo-quick .media button:disabled {
+  background: none;
+  color: @sd_faint;
 }
 
 .duo-quick .list-head {
-  margin-top: 12px;
+  margin: 14px 2px 8px 2px;
   font-size: 15px;
   font-weight: 700;
 }
 
 .duo-quick .list-head button {
-  min-height: 34px;
-  border-radius: 17px;
+  min-height: 32px;
+  border-radius: 16px;
   padding: 0 14px;
   background-color: @sd_card_raised;
-  border: none;
-  color: @sd_text;
   font-size: 13px;
+  font-weight: 700;
 }
 
 .duo-quick .empty {
-  color: @sd_text_faint;
-  margin: 20px 0;
+  color: @sd_faint;
+  margin: 16px 0;
+}
+
+.duo-quick button.handle {
+  min-height: 34px;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.duo-quick .handle .grip {
+  min-width: 110px;
+  min-height: 4px;
+  border-radius: 2px;
+  background-color: @sd_faint;
 }
 
 /* -- notifications (list and banner alike) ------------------------------------------- */
@@ -322,57 +434,71 @@ button.destructive,
 .notification,
 .banner-card {
   padding: 12px 14px;
-  border-radius: 20px;
+  border-radius: 8px;
   background-color: @sd_card;
   color: @sd_text;
 }
 
+.notification:first-child {
+  border-radius: 26px 26px 8px 8px;
+}
+
+.notification:last-child {
+  border-radius: 8px 8px 26px 26px;
+}
+
+.notification:only-child {
+  border-radius: 26px;
+}
+
 .banner-card {
+  border-radius: 26px;
   background-color: @sd_card_raised;
   border: 1px solid @sd_outline;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
   margin: 2px 2px 14px 2px;
-  animation: sd-drop-in 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: sd-drop-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .notification.critical,
 .banner-card.critical {
-  border: 1px solid @sd_danger;
-}
-
-.notification .app,
-.banner-card .app {
-  font-size: 12px;
-  font-weight: 600;
-  color: @sd_text_dim;
+  border: 1px solid @sd_danger_text;
 }
 
 .notification .when,
 .banner-card .when {
-  font-size: 12px;
-  color: @sd_text_faint;
+  font-size: 12.5px;
+  color: @sd_dim;
 }
 
 .notification .summary,
 .banner-card .summary {
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 700;
 }
 
 .notification .body,
 .banner-card .body {
-  font-size: 14px;
-  color: rgba(242, 243, 245, 0.85);
+  font-size: 13.5px;
+  color: @sd_dim;
+}
+
+.notification .actions,
+.banner-card .actions {
+  margin-top: 8px;
 }
 
 .notification .actions button,
 .banner-card .actions button {
-  min-height: 36px;
-  border-radius: 18px;
-  background-color: rgba(255, 255, 255, 0.10);
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 17px;
+  background-image: none;
+  background-color: @sd_card_pressed;
   border: none;
+  box-shadow: none;
   color: @sd_text;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 700;
 }
 
 window.duo-banner {
@@ -382,15 +508,17 @@ window.duo-banner {
 /* -- the app grid ------------------------------------------------------------------------- */
 
 window.duo-launcher {
+  background: none;
+}
+
+.duo-launcher .sheet {
   background-color: @sd_sheet;
 }
 
-.duo-launcher > box {
-  animation: sd-rise-in 320ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-window.duo-launcher.closing > box {
-  animation: sd-sink-out 160ms cubic-bezier(0.55, 0, 1, 0.45) forwards;
+.duo-launcher .pick-title {
+  padding: 14px 16px 0 20px;
+  font-size: 18px;
+  font-weight: 700;
 }
 
 .duo-launcher .search-row {
@@ -440,7 +568,7 @@ window.duo-launcher.closing > box {
 }
 
 .duo-launcher .tile:active {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: @sd_card_pressed;
 }
 
 /* The list view: letters over the sections, the A-Z index, the bubble. */
@@ -457,7 +585,7 @@ window.duo-launcher.closing > box {
 .duo-launcher .list-letter {
   font-size: 15px;
   font-weight: 800;
-  color: @sd_accent_bright;
+  color: @sd_accent;
   padding: 14px 0 4px 14px;
 }
 
@@ -472,27 +600,22 @@ window.duo-launcher.closing > box {
 }
 
 .duo-launcher button.list-app:active {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: @sd_card_pressed;
 }
 
 .duo-launcher .az-index {
   min-width: 28px;
-  padding: 6px 0 24px 0;
+  padding: 6px 0 24px 10px;
 }
 
 .duo-launcher .az-letter {
-  font-size: 11px;
+  font-size: 14px;
   font-weight: 700;
-  color: @sd_text_dim;
-}
-
-.duo-launcher .az-letter.dim {
-  color: @sd_text_faint;
-  opacity: 0.45;
+  color: @sd_dim;
 }
 
 .duo-launcher .az-letter.active {
-  color: @sd_accent_bright;
+  color: @sd_accent;
 }
 
 .duo-launcher .az-bubble {
@@ -500,13 +623,9 @@ window.duo-launcher.closing > box {
   min-height: 64px;
   border-radius: 32px;
   background-color: @sd_accent;
-  color: #ffffff;
+  color: @sd_on_accent;
   font-size: 34px;
   font-weight: 800;
-}
-
-.duo-launcher .tile image {
-  -gtk-icon-size: 56px;
 }
 
 .duo-launcher .tile label {
@@ -516,7 +635,7 @@ window.duo-launcher.closing > box {
 
 .duo-launcher .empty {
   font-size: 15px;
-  color: @sd_text_faint;
+  color: @sd_faint;
   margin-top: 48px;
 }
 
@@ -525,7 +644,6 @@ popover.duo-menu > contents {
   border-radius: 20px;
   background-color: @sd_card_raised;
   border: 1px solid @sd_outline;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
 }
 
 popover.duo-menu button.menu-item {
@@ -540,71 +658,161 @@ popover.duo-menu button.menu-item {
 }
 
 popover.duo-menu button.menu-item:active {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: @sd_card_pressed;
+}
+
+/* -- the app menu (see-through but for its card) ------------------------------------------------ */
+
+/* Only a move: the card is drawn once, never faded. */
+@keyframes sd-menu-up {
+  from { transform: translateY(16px) scale(0.97); }
+  to { transform: none; }
+}
+
+@keyframes sd-menu-down {
+  from { transform: translateY(-16px) scale(0.97); }
+  to { transform: none; }
+}
+
+window.duo-appmenu {
+  background: none;
+  background-color: transparent;
+}
+
+.duo-appmenu .card {
+  padding: 6px;
+  border-radius: 24px;
+  background-color: @sd_card_raised;
+  border: 1px solid @sd_outline;
+}
+
+.duo-appmenu .card.up {
+  animation: sd-menu-up 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.duo-appmenu .card.down {
+  animation: sd-menu-down 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.duo-appmenu .app-name {
+  padding: 8px 14px 6px 14px;
+  font-size: 13px;
+  font-weight: 700;
+  color: @sd_dim;
+}
+
+/* A line between two groups. */
+.duo-appmenu .group.next {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid @sd_outline;
+}
+
+.duo-appmenu button.menu-item,
+.duo-appmenu button.close-window {
+  min-height: 48px;
+  padding: 0 14px;
+  border-radius: 16px;
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: @sd_text;
+  font-size: 15px;
+}
+
+.duo-appmenu button.close-window {
+  min-width: 48px;
+  padding: 0;
+  color: @sd_dim;
+}
+
+.duo-appmenu button.menu-item:hover,
+.duo-appmenu button.close-window:hover,
+.duo-appmenu button.menu-item:active,
+.duo-appmenu button.close-window:active {
+  background-color: @sd_card_pressed;
 }
 
 /* -- dock ------------------------------------------------------------------------------------- */
 
 window.duo-dock {
-  background-color: rgba(28, 30, 37, 0.94);
-  border-radius: 28px;
-  border: 1px solid @sd_outline;
-  animation: sd-rise-in 300ms cubic-bezier(0.22, 1, 0.36, 1);
+  background: none;
 }
 
-window.duo-dock.closing {
-  animation: sd-sink-out 160ms cubic-bezier(0.55, 0, 1, 0.45) forwards;
+.duo-dock .pill {
+  min-height: 68px;
+  border-radius: 34px;
+  background-color: @sd_card_raised;
+  animation: sd-rise-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-window.duo-dock.home {
-  background-color: rgba(28, 30, 37, 0.80);
+window.duo-dock.closing .pill {
+  animation: sd-sink-out 140ms ease-in forwards;
+}
+
+window.duo-dock.home .pill {
+  min-height: 86px;
+  border-radius: 43px;
   animation: none;
+}
+
+/* One dock over both panels: its halves meet at the hinge. */
+window.duo-dock .pill.left {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+window.duo-dock .pill.right {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
 }
 
 .duo-dock button.dock-app,
 .duo-dock button.dock-tool {
   background-image: none;
   min-width: 52px;
-  min-height: 58px;
-  padding: 2px;
+  min-height: 60px;
+  padding: 0;
   border-radius: 18px;
   background: none;
   border: none;
   box-shadow: none;
   color: @sd_text;
-  transition: background-color 150ms ease-out;
+}
+
+.duo-dock.home button.dock-app,
+.duo-dock.home button.dock-tool {
+  min-width: 62px;
+  min-height: 74px;
+}
+
+.duo-dock .tool-plate {
+  min-width: 48px;
+  min-height: 48px;
+  border-radius: 17px;
+  background-color: @sd_card_pressed;
+}
+
+.duo-dock.home .tool-plate {
+  min-width: 62px;
+  min-height: 62px;
+  border-radius: 22px;
 }
 
 .duo-dock button.dock-tool image {
-  -gtk-icon-size: 22px;
+  -gtk-icon-size: 24px;
 }
 
 .duo-dock button.dock-app:active,
-.duo-dock button.dock-tool:active {
-  background-color: rgba(255, 255, 255, 0.12);
+.duo-dock button.dock-tool:active .tool-plate {
+  background-color: @sd_card;
 }
 
 .duo-dock .dot {
   min-width: 5px;
   min-height: 5px;
   border-radius: 3px;
-  background-color: @sd_accent_bright;
-}
-
-.duo-dock .dock-sep {
-  margin: 14px 4px;
-  background-color: rgba(255, 255, 255, 0.18);
-  min-width: 1px;
-}
-
-.duo-dock .toast {
-  margin-top: -2px;
-  padding: 2px 12px;
-  border-radius: 10px;
-  font-size: 12px;
-  font-weight: 600;
   background-color: @sd_accent;
-  color: #ffffff;
 }
 
 /* -- the overview's card labels (see-through over duo-wc's overview) ---------------------------- */
@@ -622,13 +830,30 @@ window.duo-overview-labels, window.duo-laptop-keys {
   animation: sd-fade-in 220ms ease-out;
 }
 
+.duo-overview-labels button.close-all {
+  min-height: 36px;
+  padding: 0 18px;
+  border-radius: 18px;
+  background-image: none;
+  background-color: @sd_card_raised;
+  border: none;
+  box-shadow: none;
+  color: @sd_text;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.duo-overview-labels button.close-all:active {
+  background-color: @sd_card_pressed;
+}
+
 .duo-overview-labels .card-label.stuck {
-  color: #ff7b7f;
+  color: @sd_danger_text;
 }
 
 /* -- volume keys --------------------------------------------------------------------------------- */
 
-window.duo-volume, window.duo-android-start {
+window.duo-volume, window.duo-undo, window.duo-tour, window.duo-android-start {
   background: none;
 }
 
@@ -639,12 +864,11 @@ window.duo-volume, window.duo-android-start {
   border-radius: 26px;
   background-color: @sd_card_raised;
   border: 1px solid @sd_outline;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
   color: @sd_text;
   font-size: 14px;
   font-weight: 600;
   margin: 16px 16px 4px 16px;
-  animation: sd-drop-in 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: sd-drop-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .volume-pill {
@@ -653,10 +877,9 @@ window.duo-volume, window.duo-android-start {
   border-radius: 26px;
   background-color: @sd_card_raised;
   border: 1px solid @sd_outline;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
   color: @sd_text;
   margin: 4px 4px 16px 4px;
-  animation: sd-drop-in 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: sd-drop-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .volume-pill image {
@@ -672,7 +895,7 @@ window.duo-volume, window.duo-android-start {
 .volume-pill levelbar trough {
   min-height: 6px;
   border-radius: 3px;
-  background-color: rgba(255, 255, 255, 0.14);
+  background-color: @sd_card_pressed;
   border: none;
   padding: 0;
 }
@@ -690,49 +913,92 @@ window.duo-volume, window.duo-android-start {
 }
 
 window.duo-volume.muted .volume-pill .percent {
-  color: @sd_text_faint;
+  color: @sd_faint;
+}
+
+.undo-pill {
+  min-width: 280px;
+  min-height: 52px;
+  padding: 0 6px 0 20px;
+  border-radius: 26px;
+  background-color: @sd_card_raised;
+  border: 1px solid @sd_outline;
+  color: @sd_text;
+  font-size: 14px;
+  font-weight: 600;
+  margin: 4px 4px 12px 4px;
+  animation: sd-rise-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.undo-pill button {
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: 20px;
+  border: none;
+  box-shadow: none;
+  background: none;
+  color: @sd_accent;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.undo-pill button:active {
+  background-color: @sd_card_pressed;
 }
 
 /* -- the home screen ------------------------------------------------------------------------------ */
 
 window.duo-home {
   background-color: @sd_bg;
-  background-image: radial-gradient(ellipse at 50% -10%, rgba(53, 132, 228, 0.30) 0%,
-                                    rgba(53, 132, 228, 0.07) 42%, transparent 72%);
+  background-image: linear-gradient(to bottom, @sd_card, @sd_bg 70%);
 }
 
-/* The minimum heights add up to under 686 px (a portrait panel's home is
-   measured for that much: GTK warned "needs at least 707"): the cells'
-   padding, the header's top and the cards are a little tighter; the grid
-   still fills the page. */
+window.duo-home.black {
+  background-color: #000000;
+  background-image: none;
+}
+
+/* The words on the wallpaper: a dark edge around light letters, so they
+   read over white, black and a busy picture alike (no blur: a hard edge
+   costs nothing). */
+.duo-home .home-time,
+.duo-home .home-date,
+.duo-home .home-label {
+  color: @sd_wall_text;
+  text-shadow: 0 1px 0 @sd_wall_edge, 0 -1px 0 @sd_wall_edge,
+               1px 0 0 @sd_wall_edge, -1px 0 0 @sd_wall_edge,
+               1px 1px 0 @sd_wall_edge, -1px 1px 0 @sd_wall_edge;
+}
+
+/* The minimum heights add up to a portrait panel's 757 px less the bar and
+   the dock (tests/gtk_home.py measures them). */
 .duo-home .home-header {
-  padding: 12px 20px 6px 20px;
-  animation: sd-fade-in 400ms ease-out;
+  padding: 0 26px 0 26px;
 }
 
 .duo-home .home-time {
-  font-size: 66px;
-  font-weight: 300;
+  font-size: 84px;
+  font-weight: 700;
   font-feature-settings: "tnum";
+  margin: -14px 0 -14px -4px;
 }
 
 .duo-home .home-date {
-  font-size: 16px;
-  font-weight: 600;
-  color: @sd_text_dim;
-  margin-top: -4px;
+  font-size: 17px;
+  font-weight: 700;
 }
 
 .duo-home .home-cards {
-  margin-top: 14px;
+  margin-top: 16px;
 }
 
 .duo-home button.home-card {
-  min-height: 58px;
-  padding: 8px 14px;
-  border-radius: 22px;
-  background-color: rgba(23, 25, 31, 0.86);
-  border: 1px solid @sd_outline;
+  min-height: 76px;
+  padding: 6px 18px 6px 20px;
+  border-radius: 30px;
+  background-image: none;
+  background-color: @sd_card_raised;
+  border: none;
   box-shadow: none;
   color: @sd_text;
 }
@@ -741,19 +1007,34 @@ window.duo-home {
   background-color: @sd_card_pressed;
 }
 
+.duo-home button.home-card.weather {
+  background-color: @sd_accent;
+  color: @sd_on_accent;
+}
+
 .duo-home .card-main {
-  font-size: 18px;
+  font-size: 28px;
   font-weight: 700;
   font-feature-settings: "tnum";
 }
 
-.duo-home .card-sub {
-  font-size: 12px;
-  color: @sd_text_dim;
+.duo-home .words .card-main {
+  font-size: 17px;
+}
+
+.duo-home .card-sub,
+.duo-home .card-over {
+  font-size: 13px;
+  font-weight: 600;
+  color: @sd_dim;
+}
+
+.duo-home .weather .card-sub {
+  color: @sd_on_accent_dim;
 }
 
 .duo-home .home-grid {
-  padding: 8px 8px 0 8px;
+  padding: 8px 14px 0 14px;
 }
 
 /* A panel on its side (757 x 538 logical): the clock and the cards in a
@@ -763,7 +1044,8 @@ window.duo-home {
 }
 
 .duo-home.landscape .home-time {
-  font-size: 56px;
+  font-size: 60px;
+  margin: -8px 0 -8px -2px;
 }
 
 .duo-home.landscape .home-cards {
@@ -771,27 +1053,33 @@ window.duo-home {
 }
 
 .duo-home.landscape button.home-card {
-  min-height: 48px;
-  min-width: 150px;
+  min-height: 64px;
+  min-width: 170px;
 }
 
 .duo-home .home-cell {
-  padding: 4px 2px;
+  padding: 2px;
   border-radius: 18px;
 }
 
 .duo-home .home-cell:active {
-  background-color: rgba(255, 255, 255, 0.08);
+  background-color: @sd_card_pressed;
 }
 
 .duo-home .home-label {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
+}
+
+/* On its own ground, not on the wallpaper. */
+.duo-home.editing .home-label,
+.duo-home .home-cell:active .home-label {
   color: @sd_text;
+  text-shadow: none;
 }
 
 .duo-home.editing .home-cell {
-  background-color: rgba(255, 255, 255, 0.04);
+  background-color: @sd_card_pressed;
 }
 
 .duo-home button.home-badge {
@@ -800,8 +1088,8 @@ window.duo-home {
   padding: 0;
   margin: -6px -6px 0 0;
   border-radius: 11px;
-  background-color: #2c3039;
-  border: 1px solid rgba(255, 255, 255, 0.25);
+  background-color: @sd_card_pressed;
+  border: 1px solid @sd_faint;
   color: @sd_text;
 }
 
@@ -814,22 +1102,19 @@ window.duo-home {
   padding: 0 18px;
   border-radius: 18px;
   background-color: @sd_accent;
-  color: #ffffff;
+  color: @sd_on_accent;
   border: none;
   font-weight: 700;
 }
 
 .duo-home .home-hint {
   font-size: 15px;
-  color: @sd_text_faint;
+  color: @sd_wall_text;
 }
 
 .duo-home .home-dots {
+  color: @sd_wall_text;
   margin: 4px 0 6px 0;
-}
-
-.duo-home image.home-floating {
-  opacity: 0.92;
 }
 
 /* The Bing picture's "i" and its card. */
@@ -840,7 +1125,7 @@ window.duo-home {
   border-radius: 16px;
   background-color: rgba(0, 0, 0, 0.45);
   border: 1px solid rgba(255, 255, 255, 0.22);
-  color: @sd_text;
+  color: #ffffff;
 }
 
 .duo-home button.home-info .home-info-i {
@@ -861,7 +1146,7 @@ popover.home-caption .caption-title {
 
 popover.home-caption .caption-text {
   font-size: 13px;
-  color: @sd_text_dim;
+  color: @sd_dim;
 }
 
 popover.home-caption button.caption-more {
@@ -869,7 +1154,7 @@ popover.home-caption button.caption-more {
   padding: 0 16px;
   border-radius: 17px;
   background-color: @sd_accent;
-  color: #ffffff;
+  color: @sd_on_accent;
   border: none;
   font-weight: 700;
 }
@@ -880,14 +1165,65 @@ window.duo-confirm {
   background: none;
 }
 
+.duo-tour .tour-card {
+  padding: 18px 20px 16px 20px;
+  border-radius: 28px;
+  background-color: @sd_card;
+  border: 1px solid @sd_outline;
+  margin: 8px;
+  animation: sd-rise-in 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.duo-tour .tour-title {
+  margin-top: 14px;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.duo-tour .tour-title.done {
+  color: @sd_accent;
+}
+
+.duo-tour .tour-text {
+  margin: 4px 0 12px 0;
+  font-size: 14px;
+  color: @sd_dim;
+}
+
+.duo-tour .tour-count {
+  font-size: 13px;
+  color: @sd_faint;
+}
+
+.duo-tour button {
+  min-height: 44px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 22px;
+  box-shadow: none;
+  background: @sd_card_raised;
+  color: @sd_text;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.duo-tour button.go {
+  background: @sd_accent;
+  color: @sd_on_accent;
+}
+
+.duo-tour button:active {
+  background: @sd_card_pressed;
+  color: @sd_text;
+}
+
 .duo-confirm .confirm-card {
   padding: 18px 18px 14px 18px;
   border-radius: 26px;
   background-color: @sd_card_raised;
   border: 1px solid @sd_outline;
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.6);
   margin: 8px;
-  animation: sd-rise-in 300ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: sd-rise-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .duo-confirm .confirm-title {
@@ -897,7 +1233,7 @@ window.duo-confirm {
 
 .duo-confirm .confirm-body {
   font-size: 14px;
-  color: @sd_text_dim;
+  color: @sd_dim;
 }
 
 .duo-confirm .confirm-buttons {
@@ -910,7 +1246,7 @@ window.duo-confirm {
   border: none;
   box-shadow: none;
   background-image: none;
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: @sd_card_pressed;
   color: @sd_text;
   font-weight: 700;
 }
@@ -918,7 +1254,7 @@ window.duo-confirm {
 .duo-confirm button.destructive,
 .duo-confirm button.destructive-action {
   background-color: @sd_danger;
-  color: #ffffff;
+  color: @sd_on_danger;
 }
 
 /* -- the closed phone's peek / glance strips (black: unlit) --------------------------------------------- */
@@ -954,7 +1290,7 @@ window.duo-ambient {
 /* -- the SIM PIN dialog ------------------------------------------------------------ */
 
 window.duo-sim-pin {
-  background-color: rgba(0, 0, 0, 0.94);
+  background-color: @sd_bg;
 }
 
 .duo-sim-pin .sim-sheet {
@@ -962,7 +1298,7 @@ window.duo-sim-pin {
 }
 
 .duo-sim-pin .sim-icon {
-  color: @sd_accent_bright;
+  color: @sd_accent;
 }
 
 .duo-sim-pin .sim-title {
@@ -972,7 +1308,7 @@ window.duo-sim-pin {
 
 .duo-sim-pin .sim-body {
   font-size: 14px;
-  color: @sd_text_dim;
+  color: @sd_dim;
 }
 
 .duo-sim-pin .sim-left {
@@ -982,7 +1318,7 @@ window.duo-sim-pin {
 }
 
 .duo-sim-pin .sim-left.warn {
-  color: #ff7b63;
+  color: @sd_danger_text;
 }
 
 .duo-sim-pin .sim-dots {
@@ -993,7 +1329,7 @@ window.duo-sim-pin {
 
 .duo-sim-pin .sim-message {
   font-size: 14px;
-  color: #ff7b63;
+  color: @sd_danger_text;
   min-height: 20px;
 }
 
@@ -1015,7 +1351,7 @@ window.duo-sim-pin {
 
 .duo-sim-pin button.key.ok {
   background-color: @sd_accent;
-  color: #ffffff;
+  color: @sd_on_accent;
 }
 
 .duo-sim-pin button.key image {
@@ -1029,21 +1365,21 @@ window.duo-sim-pin {
   border-radius: 22px;
   background: none;
   border: none;
-  color: @sd_text_dim;
+  color: @sd_dim;
   font-weight: 700;
 }
 
 /* "Emergency call", and the 112 one-tap button of the emergency dialler. */
 .duo-sim-pin button.sim-emergency {
-  background-color: #c0282b;
-  color: #ffffff;
+  background-color: @sd_danger;
+  color: @sd_on_danger;
 }
 
 
 /* -- a desk: the taskbar and the app menu (an external display, laptop mode's desk panel) ------ */
 
 window.duo-taskbar {
-  background-color: rgba(14, 16, 21, 0.94);
+  background-color: @sd_dock;
   border-top: 1px solid @sd_outline;
 }
 
@@ -1062,8 +1398,9 @@ window.duo-taskbar {
 .duo-taskbar button.start {
   min-width: 44px;
   min-height: 40px;
+  padding: 0;
   margin: 4px 0 4px 6px;
-  background-color: rgba(53, 132, 228, 0.22);
+  background-color: @sd_card_raised;
 }
 
 .duo-taskbar button.start image {
@@ -1077,31 +1414,31 @@ window.duo-taskbar {
 }
 
 .duo-taskbar button.task.front {
-  background-color: rgba(255, 255, 255, 0.10);
+  background-color: @sd_card_pressed;
 }
 
 .duo-taskbar button.start:hover,
 .duo-taskbar button.task:hover,
 .duo-taskbar button.tray:hover {
-  background-color: rgba(255, 255, 255, 0.08);
+  background-color: @sd_card_pressed;
 }
 
 .duo-taskbar button.start:active,
 .duo-taskbar button.task:active,
 .duo-taskbar button.tray:active {
-  background-color: rgba(255, 255, 255, 0.14);
+  background-color: @sd_card_pressed;
 }
 
 .duo-taskbar .dot {
   min-width: 14px;
   min-height: 3px;
   border-radius: 2px;
-  background-color: @sd_accent_bright;
+  background-color: @sd_accent;
 }
 
 .duo-taskbar .sep {
   margin: 12px 4px;
-  background-color: rgba(255, 255, 255, 0.18);
+  background-color: @sd_card_pressed;
   min-width: 1px;
 }
 
@@ -1116,7 +1453,7 @@ window.duo-taskbar {
 
 .duo-taskbar .percent {
   font-size: 13px;
-  color: @sd_text_dim;
+  color: @sd_dim;
 }
 
 .duo-taskbar .clock {
@@ -1126,16 +1463,7 @@ window.duo-taskbar {
 
 .duo-taskbar .date {
   font-size: 11px;
-  color: @sd_text_dim;
-}
-
-.duo-taskbar .toast {
-  padding: 2px 12px;
-  border-radius: 10px;
-  font-size: 12px;
-  font-weight: 600;
-  background-color: @sd_accent;
-  color: #ffffff;
+  color: @sd_dim;
 }
 
 window.duo-deskmenu {
@@ -1148,7 +1476,6 @@ window.duo-deskmenu {
   border-radius: 20px;
   background-color: @sd_card;
   border: 1px solid @sd_outline;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.6);
   animation: sd-rise-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -1168,22 +1495,32 @@ window.duo-deskmenu {
 }
 
 .duo-deskmenu list row {
-  min-height: 44px;
-  padding: 2px 10px;
+  padding: 0;
   border-radius: 12px;
   color: @sd_text;
 }
 
+.duo-deskmenu list row button {
+  min-height: 44px;
+  padding: 2px 10px;
+  border-radius: 12px;
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: inherit;
+  font-weight: normal;
+}
+
 .duo-deskmenu list row:selected {
-  background-color: rgba(53, 132, 228, 0.28);
+  background-color: @sd_card_pressed;
 }
 
 .duo-deskmenu list row:hover {
-  background-color: rgba(255, 255, 255, 0.07);
+  background-color: @sd_card_pressed;
 }
 
 .duo-deskmenu .empty {
-  color: @sd_text_faint;
+  color: @sd_faint;
 }
 
 .duo-deskmenu .foot button {

@@ -31,21 +31,17 @@ class Sections(unittest.TestCase):
         )
 
     def test_letter_under_the_finger(self):
-        n = len(lm.INDEX)
-        self.assertEqual(lm.letter_at(0, 270), "#")
-        self.assertEqual(lm.letter_at(-40, 270), "#")
-        self.assertEqual(lm.letter_at(269.9, 270), "Z")
-        self.assertEqual(lm.letter_at(9999, 270), "Z")
-        self.assertEqual(lm.letter_at(270 / n * 1.5, 270), "A")
-        self.assertEqual(lm.letter_at(5, 0), "#")
+        middles = [("A", 20), ("C", 60), ("W", 100)]
+        self.assertEqual(lm.letter_at(-40, middles), "A")
+        self.assertEqual(lm.letter_at(39, middles), "A")
+        self.assertEqual(lm.letter_at(41, middles), "C")
+        self.assertEqual(lm.letter_at(9999, middles), "W")
+        self.assertIsNone(lm.letter_at(5, []))
 
-    def test_a_missing_letter_jumps_to_the_next(self):
-        present = ["A", "C", "F", "W"]
-        self.assertEqual(lm.section_for("C", present), "C")
-        self.assertEqual(lm.section_for("B", present), "C")
-        self.assertEqual(lm.section_for("#", present), "A")
-        self.assertEqual(lm.section_for("X", present), "W")
-        self.assertIsNone(lm.section_for("A", []))
+    def test_room_for_the_last_section_at_the_top(self):
+        self.assertEqual(lm.room_below(600, 2000, 1880), 480)
+        self.assertEqual(lm.room_below(600, 2000, 1400), 0)
+        self.assertEqual(lm.room_below(600, 2000, 1000), 0)
 
 
 class View(unittest.TestCase):

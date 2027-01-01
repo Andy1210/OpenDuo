@@ -18,6 +18,9 @@ an emergency keypad on the lock screen: only emergency numbers are dialled
 from it (emergencymodel.py; the list comes from the shell, which checks the
 number again and places the call), the call then shows on the call card.
 
+What plays (media.py in the shell) has a card under the date, with its
+three buttons, on a swipe lock and a PIN lock alike (mediamodel.lock_layout).
+
 A PIN lock also unlocks with a fingerprint (fingermodel.py): it runs
 `duo-lock-helper fingerprint` while it is up, which keeps the reader
 claimed, pauses it while the screen is off (duo-wc's event stream says
@@ -46,6 +49,8 @@ from . import (
     fingermodel,
     lockpad,
     lockstore,
+    look,
+    mediamodel,
     svgicon,
     timefmt,
     wallpaper,
@@ -70,11 +75,13 @@ KEY_CODES = {
 }
 
 
-FINGER_RGBA = {
-    fingermodel.HINT_TONE: (1, 1, 1, 0.6),
-    fingermodel.BUSY_TONE: (0.62, 0.8, 1, 0.95),
-    fingermodel.BAD_TONE: (1, 0.45, 0.45, 1),
+FINGER_ROLES = {
+    fingermodel.HINT_TONE: "text",
+    fingermodel.BUSY_TONE: "accent",
+    fingermodel.BAD_TONE: "danger_text",
 }
+# Answer and call: a green that white reads on, in every palette.
+CALL_GREEN = (0.10, 0.48, 0.24)
 
 
 def log(*args):
@@ -203,6 +210,13 @@ class LockClient:
         self.locked = False
         self.done = None
         self.pressed = {}  # touch id -> (panel, key)
+        prefs = look.now()
+        self.light = prefs["light"]
+        self.roles, self.dark_roles = (
+            {k: look.rgb(v) for k, v in look.colours(prefs["palette"], light).items()}
+            for light in (self.light, False)
+        )
+        self.wall, self.on_light = self.dark_roles, False  # paint
         self.want = None  # the wallpaper choice, read when the first panel is drawn
         # The decoded wallpaper, kept while locked: a rotation cuts it again
         # for the turned panel without decoding the file again (~0.3 s), so
@@ -213,6 +227,8 @@ class LockClient:
         self.call = None
         self.speaker = False
         self.card_hidden = False  # a PIN lock's call that is up, keypad out
+        self.media = None  # what plays, as it is shown (mediamodel.parse_message)
+        self.media_told = None  # and as the shell said last (take_media)
         # The emergency keypad (an emergencymodel.Entry while it is out) and
         # what the shell offers for it (the numbers it may dial).
         self.emergency = None
@@ -433,6 +449,7 @@ class LockClient:
             # The shell went: nothing more comes (a card would go stale).
             self.call_sock.close()
             self.call_sock = None
+            self.set_media(None)
             self.set_call(None, False)
             return
         self.call_buf += data
@@ -446,6 +463,10 @@ class LockClient:
                 if self.emergency is not None:
                     self.emergency.allowed = set(offer["numbers"])
                 changed = True
+            told, media = mediamodel.parse_message(text)
+            if told and media != self.media_told:
+                self.set_media(media)
+                changed = True
             parsed = callsmodel.parse_card(text)
             if parsed is not None:
                 self.set_call(*parsed, redraw=False)
@@ -454,6 +475,46 @@ class LockClient:
             self.call_buf = b""
         if changed:
             self.redraw()
+
+    def set_media(self, media):
+        self.media_told = media
+        self.take_media()
+
+    def take_media(self):
+        """The card comes and goes, and the keypad moves for it, only while no
+        PIN is being typed: a key would be gone from under the finger."""
+        media = self.media_told
+        typing = not self.swipe and (self.entry.digits or self.pressed)
+        if media == self.media or (typing and (media is None) != (self.media is None)):
+            return
+        self.media = media
+        for panel in self.panels:
+            self.place_keys(panel)
+
+    def media_shown(self):
+        return self.media is not None and self.call is None and self.emergency is None
+
+    def media_button(self, panel, x, y):
+        if not self.media_shown() or panel.size is None:
+            return None
+        lay = mediamodel.lock_layout(*panel.size, pin_lock=not self.swipe)
+        return mediamodel.button_at(lay, self.media, x, y)
+
+    def media_press(self, action):
+        if self.call_sock is None:
+            return
+        try:
+            self.call_sock.send(callsmodel.encode({"media": action}))
+        except OSError as e:
+            log("cannot reach the shell: %s" % e)
+
+    def place_keys(self, panel):
+        """The PIN keypad, lower while the card of what plays is above it."""
+        if panel.size is None:
+            return
+        w, h = panel.size
+        down = mediamodel.lock_layout(w, h, True)["down"] if self.media_shown() else 0
+        panel.keys = [] if self.swipe else mediamodel.keypad(w, h, down)
 
     def set_call(self, card, speaker, redraw=True):
         old = self.call
@@ -474,6 +535,8 @@ class LockClient:
             log("call card: gone")
         self.call = card
         self.speaker = bool(speaker)
+        for panel in self.panels:
+            self.place_keys(panel)
         if redraw:
             self.redraw()
 
@@ -523,6 +586,8 @@ class LockClient:
     def close_emergency(self):
         self.emergency = None
         self.emergency_calling = None
+        for panel in self.panels:
+            self.place_keys(panel)
         self.redraw()
 
     def emergency_press(self, key):
@@ -588,7 +653,7 @@ class LockClient:
     def _configure(self, panel, lock_surface, serial, width, height):
         lock_surface.ack_configure(serial)
         panel.size = (width, height)
-        panel.keys = [] if self.swipe else lockpad.keypad(width, height, top=height * 0.36)
+        self.place_keys(panel)
         self.draw(panel)
 
     def unlock(self):
@@ -617,6 +682,8 @@ class LockClient:
             key = self.emergency_target(panel, x, y)
         elif self.call is not None and self.in_call_line(panel, x, y):
             key = ("call", "card")
+        elif self.media_button(panel, x, y) is not None:
+            key = ("media", self.media_button(panel, x, y))
         else:
             key = None if self.swipe else lockpad.key_at(panel.keys, x, y)
             if (
@@ -660,6 +727,14 @@ class LockClient:
                 self.emergency_act(key)
             else:
                 self.redraw()
+            return
+        if isinstance(key, tuple) and key[0] == "media":
+            if self.swipe and panel.size and lockpad.swipe_unlocks(x - x0, y - y0, panel.size[1]):
+                self.unlock()
+                return
+            if self.media_button(panel, x, y) == key[1]:
+                self.media_press(key[1])
+            self.redraw()
             return
         if isinstance(key, tuple):
             # A call button: pressed where it went down (a swipe from it
@@ -715,6 +790,7 @@ class LockClient:
     # -- drawing ---------------------------------------------------------------------
 
     def redraw(self):
+        self.take_media()
         for panel in self.panels:
             self.draw(panel)
 
@@ -799,12 +875,15 @@ class LockClient:
         return panel.wall or None
 
     def paint(self, ctx, w, h, panel, held):
-        # The shell's look: black (AMOLED), a soft glow of the accent at the
-        # top, a large light clock, the date dimmed (style.css's home screen);
-        # or the wallpaper, dimmed a little more than the home screen's.
+        # The shell's look (look.py's palette): the clock and the keys on the
+        # wallpaper, dimmed a little more than the home screen's, on plain
+        # black, or on the palette's dark gradient.
         ctx.set_source_rgb(0, 0, 0)
         ctx.paint()
         wall = getattr(panel, "wall_now", None)
+        # The words on a picture or on black are light in either style.
+        self.on_light = self.light and wall is None and not self.want["black"]
+        self.wall = self.roles if self.on_light else self.dark_roles
         if wall is not None:
             surface, sw, sh, _buf = wall
             ctx.save()
@@ -814,12 +893,11 @@ class LockClient:
             ctx.restore()
             ctx.set_source_rgba(0, 0, 0, min(0.8, self.want["dim"] / 100.0 + 0.08))
             ctx.paint()
-        else:
-            glow = cairo.RadialGradient(w / 2, -h * 0.1, 0, w / 2, -h * 0.1, h * 0.75)
-            glow.add_color_stop_rgba(0.0, 0.208, 0.518, 0.894, 0.30)
-            glow.add_color_stop_rgba(0.45, 0.208, 0.518, 0.894, 0.07)
-            glow.add_color_stop_rgba(1.0, 0.208, 0.518, 0.894, 0.0)
-            ctx.set_source(glow)
+        elif not self.want["black"]:
+            ground = cairo.LinearGradient(0, 0, 0, h * 0.7)
+            ground.add_color_stop_rgb(0.0, *self.roles["card"])
+            ground.add_color_stop_rgb(1.0, *self.roles["bg"])
+            ctx.set_source(ground)
             ctx.paint()
         if self.emergency is not None and not self.card_shown():
             # The emergency keypad has the whole panel (no clock).
@@ -827,11 +905,11 @@ class LockClient:
             self.paint_emergency(ctx, w, h, held)
             return
         now = time.localtime()
-        ctx.set_source_rgb(0.95, 0.953, 0.96)
-        ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        ctx.set_source_rgb(*self.wall["text"])
+        ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         centred(ctx, time.strftime(timefmt.hm(), now), w / 2, h * 0.17, 84)
         ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-        ctx.set_source_rgba(0.95, 0.953, 0.96, 0.62)
+        ctx.set_source_rgb(*self.wall["text"])
         centred(ctx, time.strftime(timefmt.date_long("%d"), now), w / 2, h * 0.225, 17)
 
         if self.card_shown():
@@ -848,14 +926,17 @@ class LockClient:
                     bh / 1.3,
                     held == ("em", "open"),
                     width=bw,
-                    rgb=(0.88, 0.2, 0.2),
+                    rgb=self.roles["danger"],
                 )
 
+        down = 0
+        if self.media_shown():
+            down = self.paint_media(ctx, w, h, held)
         if self.swipe:
             # The hint and a handle bar at the bottom (swipe it up).
             if self.card_shown() and w > h:
                 return  # on its side the card's buttons take that room
-            ctx.set_source_rgba(0.95, 0.953, 0.96, 0.7)
+            ctx.set_source_rgb(*self.wall["text"])
             ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
             centred(ctx, "Swipe up to unlock", w / 2, h * 0.88, 16)
             bw, bh = 120, 5
@@ -864,7 +945,7 @@ class LockClient:
             ctx.arc(x + bh / 2, y + bh / 2, bh / 2, math.pi / 2, 3 * math.pi / 2)
             ctx.arc(x + bw - bh / 2, y + bh / 2, bh / 2, -math.pi / 2, math.pi / 2)
             ctx.close_path()
-            ctx.set_source_rgba(0.95, 0.953, 0.96, 0.85)
+            ctx.set_source_rgb(*self.wall["text"])
             ctx.fill()
             return
         if self.card_shown():
@@ -873,48 +954,52 @@ class LockClient:
             self.paint_call_line(ctx, w, h)
 
         # The typed digits as dots, or the message.
-        y = h * 0.27
+        y = h * 0.27 + down
         n = len(self.entry.digits)
         if self.entry.waiting(time.time()):
             left = int(math.ceil(self.entry.wait_until - time.time()))
-            ctx.set_source_rgb(1, 0.45, 0.45)
+            ctx.set_source_rgb(*self.wall["danger_text"])
             centred(ctx, "Too many tries: wait %d s" % left, w / 2, y, 17)
         elif n > lockpad.MAX_LEN:
             # longer than a PIN: the recovery key (homecrypt/)
-            ctx.set_source_rgb(1, 1, 1)
+            ctx.set_source_rgb(*self.wall["text"])
             centred(ctx, "Recovery key: %d of %d digits" % (n, lockpad.RECOVERY_LEN), w / 2, y, 17)
         elif n:
             gap = 22
             x0 = w / 2 - gap * (n - 1) / 2
-            ctx.set_source_rgb(1, 1, 1)
             for i in range(n):
-                ctx.arc(x0 + i * gap, y - 6, 6, 0, 2 * math.pi)
-                ctx.fill()
+                for r, ink in (
+                    (8, (0, 0, 0, 0 if self.on_light else 0.7)),
+                    (6, (*self.wall["text"], 1)),
+                ):
+                    ctx.set_source_rgba(*ink)
+                    ctx.arc(x0 + i * gap, y - 6, r, 0, 2 * math.pi)
+                    ctx.fill()
         elif self.entry.message == "wrong":
-            ctx.set_source_rgb(1, 0.45, 0.45)
+            ctx.set_source_rgb(*self.wall["danger_text"])
             centred(ctx, "Wrong PIN", w / 2, y, 17)
         elif os.path.exists(lockpad.HOME_LOCKED):
-            ctx.set_source_rgba(1, 1, 1, 0.6)
+            ctx.set_source_rgb(*self.wall["text"])
             centred(ctx, "Enter PIN to unlock your data", w / 2, y, 17)
         else:
-            ctx.set_source_rgba(1, 1, 1, 0.6)
+            ctx.set_source_rgb(*self.wall["text"])
             centred(ctx, "Enter PIN", w / 2, y, 17)
         finger = self.view.text(time.monotonic()) if self.call is None else None
         if finger is not None:
             # The fingerprint's line, between the prompt and the keypad.
             text, tone = finger
-            ctx.set_source_rgba(*FINGER_RGBA[tone])
+            ctx.set_source_rgb(*self.wall[FINGER_ROLES[tone]])
             ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
             fit(ctx, text, w / 2, y + 24, 14, w * 0.9)
 
         for key, cx, cy, r in panel.keys:
             ctx.arc(cx, cy, r, 0, 2 * math.pi)
             if key == "ok":
-                ctx.set_source_rgba(0.21, 0.52, 0.89, 1.0 if key != held else 0.7)
+                ctx.set_source_rgba(*self.roles["accent"], 1.0 if key != held else 0.7)
             else:
-                ctx.set_source_rgba(1, 1, 1, 0.30 if key == held else 0.12)
+                self.key_ground(ctx, key == held)
             ctx.fill()
-            ctx.set_source_rgb(1, 1, 1)
+            ctx.set_source_rgb(*self.roles["on_accent" if key == "ok" else "text"])
             if key == "back" and theme_icon(ctx, "edit-clear-symbolic", cx, cy, r * 0.8):
                 continue
             label = {"back": "\u232b", "ok": "OK"}.get(key, key)
@@ -926,6 +1011,36 @@ class LockClient:
             size = r * (0.55 if key != "ok" else 0.45)
             # Digits share one baseline (that of "0"), so they sit alike in their circles.
             middle(ctx, label, cx, cy, size, ref="0" if key.isdigit() else None)
+
+    def paint_media(self, ctx, w, h, held):
+        """The card of what plays; how far what is under it moves down."""
+        media = self.media
+        lay = mediamodel.lock_layout(w, h, pin_lock=not self.swipe)
+        x, y, bw, bh = lay["box"]
+        rounded(ctx, x, y, bw, bh, 24)
+        ctx.set_source_rgb(*self.roles["card"])
+        ctx.fill()
+        tx, tw = lay["text"]
+        lines = [(media["title"], 15, cairo.FONT_WEIGHT_BOLD, "text")]
+        if media["artist"]:
+            lines.append((media["artist"], 13, cairo.FONT_WEIGHT_NORMAL, "dim"))
+        # A title alone stands in the middle of the two lines' place.
+        y0 = lay["title_y"] if len(lines) == 2 else (lay["title_y"] + lay["artist_y"]) / 2
+        for i, (words, size, weight, role) in enumerate(lines):
+            ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, weight)
+            ctx.set_source_rgb(*self.roles[role])
+            left(ctx, words, tx, y0 + i * (lay["artist_y"] - lay["title_y"]), size, tw)
+        for action, cx, cy, r in lay["buttons"]:
+            able = action in media["can"]
+            if able:
+                ctx.arc(cx, cy, r, 0, 2 * math.pi)
+                self.key_ground(ctx, held == ("media", action))
+                ctx.fill()
+            ctx.set_source_rgb(*self.roles["text" if able else "faint"])
+            name = ("pause" if media["playing"] else "play") if action == "toggle" else action
+            if not theme_icon(ctx, mediamodel.ICONS[name], cx, cy, r * 0.9):
+                draw_media(ctx, name, cx, cy, r * 0.4)
+        return lay["down"]
 
     def call_status(self):
         call = self.call or {}
@@ -943,11 +1058,11 @@ class LockClient:
         call = self.call
         lay = callsmodel.card_layout(call["kind"], w, h, pin_lock=not self.swipe)
         panel.call_buttons = lay["buttons"]
-        ctx.set_source_rgb(0.95, 0.953, 0.96)
+        ctx.set_source_rgb(*self.wall["text"])
         ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         fit(ctx, call["caller"], w / 2, lay["caller_y"], 30, w * 0.86)
         ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
-        ctx.set_source_rgba(0.95, 0.953, 0.96, 0.7)
+        ctx.set_source_rgb(*self.wall["text"])
         centred(ctx, self.call_status(), w / 2, lay["status_y"], 18)
         pressed = held[1] if isinstance(held, tuple) else None
         labels = {
@@ -961,20 +1076,20 @@ class LockClient:
                 self.paint_pill(ctx, "Enter PIN", cx, cy, r, pressed == name)
                 continue
             if name == "accept":
-                rgb = (0.18, 0.66, 0.34)
+                rgb = CALL_GREEN
             elif name in ("decline", "hangup"):
-                rgb = (0.88, 0.2, 0.2)
+                rgb = self.roles["danger"]
             elif self.speaker:
-                rgb = (0.21, 0.52, 0.89)
+                rgb = self.roles["accent"]
             else:
                 rgb = None
             ctx.arc(cx, cy, r, 0, 2 * math.pi)
             if rgb is None:
-                ctx.set_source_rgba(1, 1, 1, 0.30 if pressed == name else 0.16)
+                self.key_ground(ctx, pressed == name)
             else:
                 ctx.set_source_rgba(rgb[0], rgb[1], rgb[2], 0.7 if pressed == name else 1.0)
             ctx.fill()
-            ctx.set_source_rgb(1, 1, 1)
+            ctx.set_source_rgb(*self.ink_on(rgb))
             icon = {"speaker": "audio-speakers-symbolic", "accept": "call-start-symbolic"}.get(
                 name, "call-stop-symbolic"
             )
@@ -984,9 +1099,20 @@ class LockClient:
                 draw_speaker(ctx, cx, cy, r * 0.5)
             else:
                 draw_handset(ctx, cx, cy, r * 0.56, down=name != "accept")
-            ctx.set_source_rgba(0.95, 0.953, 0.96, 0.85)
+            ctx.set_source_rgb(*self.wall["text"])
             ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
             centred(ctx, labels[name], cx, cy + r + 24, 15)
+
+    def key_ground(self, ctx, pressed):
+        """A key or a button that is nothing special."""
+        ctx.set_source_rgb(*self.roles["card_pressed" if pressed else "card_raised"])
+
+    def ink_on(self, rgb):
+        """The text's colour on a button of this one (None: a plain one)."""
+        for role in ("accent", "danger"):
+            if rgb == self.roles[role]:
+                return self.roles["on_" + role]
+        return self.roles["text"] if rgb is None else (1, 1, 1)
 
     def paint_pill(self, ctx, text, cx, cy, r, pressed, width=None, rgb=None):
         ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
@@ -995,12 +1121,12 @@ class LockClient:
         pw, ph = (width or ext.width + 40), r * 1.3
         rounded(ctx, cx - pw / 2, cy - ph / 2, pw, ph, ph / 2)
         if rgb is None:
-            ctx.set_source_rgba(1, 1, 1, 0.28 if pressed else 0.14)
+            self.key_ground(ctx, pressed)
         else:
-            ctx.set_source_rgba(rgb[0], rgb[1], rgb[2], 0.55 if pressed else 0.85)
+            ctx.set_source_rgba(rgb[0], rgb[1], rgb[2], 0.7 if pressed else 1.0)
         ctx.fill()
-        ctx.set_source_rgb(1, 1, 1)
-        fit(ctx, text, cx, cy + 6, 16, pw - 16)
+        ctx.set_source_rgb(*self.ink_on(rgb))
+        fit(ctx, text, cx, cy + 6, 16, pw - 16, outline=False)
 
     def paint_emergency(self, ctx, w, h, held):
         """The emergency keypad: the title, what is typed (or why it cannot
@@ -1008,7 +1134,7 @@ class LockClient:
         Cancel."""
         e = self.emergency
         lay = emergencymodel.layout(w, h, len(self.offer["suggestions"]))
-        ctx.set_source_rgb(1, 0.55, 0.55)
+        ctx.set_source_rgb(*self.wall["danger_text"])
         ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         title = (
             "Calling %s..." % self.emergency_calling if self.emergency_calling else "Emergency call"
@@ -1016,7 +1142,7 @@ class LockClient:
         centred(ctx, title, w / 2, lay["title_y"], 22)
         ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
         if e.message == "not-emergency":
-            ctx.set_source_rgb(1, 0.45, 0.45)
+            ctx.set_source_rgb(*self.wall["danger_text"])
             fit(
                 ctx,
                 "Only emergency numbers from the lock screen",
@@ -1026,13 +1152,13 @@ class LockClient:
                 w * 0.9,
             )
         elif e.message == "no-shell":
-            ctx.set_source_rgb(1, 0.45, 0.45)
+            ctx.set_source_rgb(*self.wall["danger_text"])
             fit(ctx, "Cannot call now: unlock and use Calls", w / 2, lay["number_y"], 17, w * 0.9)
         elif e.digits:
-            ctx.set_source_rgb(1, 1, 1)
+            ctx.set_source_rgb(*self.wall["text"])
             centred(ctx, e.digits, w / 2, lay["number_y"], 34)
         else:
-            ctx.set_source_rgba(1, 1, 1, 0.55)
+            ctx.set_source_rgb(*self.wall["text"])
             centred(ctx, "Type or choose a number", w / 2, lay["number_y"], 17)
         for i, cx, cy, pw, ph in lay["pills"]:
             number, what = self.offer["suggestions"][i]
@@ -1044,7 +1170,7 @@ class LockClient:
                 ph / 1.3,
                 held == ("em", "pill", i),
                 width=pw,
-                rgb=(0.88, 0.2, 0.2) if number == "112" else None,
+                rgb=self.roles["danger"] if number == "112" else None,
             )
         cx, cy, bw, bh = lay["cancel"]
         self.paint_pill(ctx, "Cancel", cx, cy, bh / 1.3, held == ("em", "cancel"), width=bw)
@@ -1052,11 +1178,11 @@ class LockClient:
             ctx.arc(kx, ky, r, 0, 2 * math.pi)
             pressed = held == ("em", "key", key)
             if key == "call":
-                ctx.set_source_rgba(0.18, 0.66, 0.34, 0.7 if pressed else 1.0)
+                ctx.set_source_rgba(*CALL_GREEN, 0.7 if pressed else 1.0)
             else:
-                ctx.set_source_rgba(1, 1, 1, 0.30 if pressed else 0.12)
+                self.key_ground(ctx, pressed)
             ctx.fill()
-            ctx.set_source_rgb(1, 1, 1)
+            ctx.set_source_rgb(*((1, 1, 1) if key == "call" else self.roles["text"]))
             if key == "call":
                 if not theme_icon(ctx, "call-start-symbolic", kx, ky, r * 0.9):
                     draw_handset(ctx, kx, ky, r * 0.56)
@@ -1064,14 +1190,15 @@ class LockClient:
             if key == "back" and theme_icon(ctx, "edit-clear-symbolic", kx, ky, r * 0.8):
                 continue
             ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
-            centred(ctx, "\u232b" if key == "back" else key, kx, ky + r * 0.28, r * 0.55)
+            text = "\u232b" if key == "back" else key
+            centred(ctx, text, kx, ky + r * 0.28, r * 0.55, outline=False)
 
     def paint_call_line(self, ctx, w, h):
         """A PIN lock's call that is up, above the keypad: a tap on it brings
         the card back."""
         x, y, bw, bh = callsmodel.call_line_box(w, h)
         rounded(ctx, x, y, bw, bh, bh / 2)
-        ctx.set_source_rgba(0.18, 0.66, 0.34, 0.9)
+        ctx.set_source_rgba(*CALL_GREEN, 1.0)
         ctx.fill()
         ctx.set_source_rgb(1, 1, 1)
         ctx.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
@@ -1097,7 +1224,7 @@ def call_socket(environ=None):
         return None
 
 
-def fit(ctx, text, x, y, size, width):
+def fit(ctx, text, x, y, size, width, outline=True):
     """`centred`, smaller until it fits `width` (then cut short)."""
     while size > 12:
         ctx.set_font_size(size)
@@ -1107,7 +1234,34 @@ def fit(ctx, text, x, y, size, width):
     ctx.set_font_size(size)
     while len(text) > 4 and ctx.text_extents(text).x_advance > width:
         text = text[:-2].rstrip() + "\u2026"
-    centred(ctx, text, x, y, size)
+    centred(ctx, text, x, y, size, outline)
+
+
+def left(ctx, text, x, y, size, width):
+    """A line from x on, cut short where it does not fit."""
+    ctx.set_font_size(size)
+    if ctx.text_extents(text).x_advance > width:
+        while text and ctx.text_extents(text + "\u2026").x_advance > width:
+            text = text[:-1].rstrip()
+        text += "\u2026"
+    ctx.move_to(x, y)
+    ctx.show_text(text)
+
+
+def draw_media(ctx, name, cx, cy, s):
+    """Play, pause, previous, next (drawn: the theme had none to draw)."""
+    turn = -1 if name == "previous" else 1
+    if name == "pause":
+        for x in (-0.75, 0.2):
+            ctx.rectangle(cx + x * s, cy - s, s * 0.55, 2 * s)
+    else:
+        ctx.move_to(cx - turn * s * 0.75, cy - s)
+        ctx.line_to(cx + turn * s * 0.85, cy)
+        ctx.line_to(cx - turn * s * 0.75, cy + s)
+        ctx.close_path()
+        if name != "play":
+            ctx.rectangle(cx + turn * s * 0.95 - s * 0.15, cy - s, s * 0.3, 2 * s)
+    ctx.fill()
 
 
 def rounded(ctx, x, y, w, h, r):
@@ -1183,10 +1337,28 @@ def release(buffer, data):
     data.close()
 
 
-def centred(ctx, text, x, y, size):
+def bright(source):
+    """Whether a plain colour is a light one."""
+    r, g, b, _a = source.get_rgba()
+    return 0.3 * r + 0.6 * g + 0.1 * b > 0.5
+
+
+def centred(ctx, text, x, y, size, outline=True):
+    """Text around x. The dark outline keeps it readable on any wallpaper; on
+    the dark grounds it does not show; on a button, and around dark words on
+    a light ground, it is left out."""
     ctx.set_font_size(size)
     ext = ctx.text_extents(text)
     ctx.move_to(x - ext.width / 2 - ext.x_bearing, y)
+    if outline and bright(ctx.get_source()):
+        ink = ctx.get_source()
+        ctx.text_path(text)
+        ctx.set_source_rgba(0, 0, 0, 0.7)
+        ctx.set_line_width(4)
+        ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+        ctx.stroke()
+        ctx.set_source(ink)
+        ctx.move_to(x - ext.width / 2 - ext.x_bearing, y)
     ctx.show_text(text)
 
 
@@ -1195,7 +1367,7 @@ def middle(ctx, text, x, cy, size, ref=None):
     `ref`) on cy, not its baseline."""
     ctx.set_font_size(size)
     ext = ctx.text_extents(ref or text)
-    centred(ctx, text, x, cy - (ext.y_bearing + ext.height / 2), size)
+    centred(ctx, text, x, cy - (ext.y_bearing + ext.height / 2), size, outline=False)
 
 
 def set_pin():

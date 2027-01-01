@@ -65,12 +65,30 @@ def prompt_panel(state):
     return lit[0] if lit else None
 
 
-def answer(output, mode, remember):
+def margin(state, output):
+    """What stays free at a display's sides and at its top and bottom, px: a
+    TV may cut its edges off (duo-wc's `external_margin`)."""
+    m = (display(state, output) or {}).get("margin") or (0, 0)
+    return tuple(m) if len(m) == 2 else (0, 0)
+
+
+def phone_input(state):
+    """Whether a desk without a mouse gets the phone as its keyboard and
+    touchpad; None: an older duo-wc, which cannot."""
+    return displays(state).get("input")
+
+
+def answer(output, mode, remember, phone=None):
     """The requests for an answer: [(request, args)]. `mode` is "desk" or
-    "mirror"; remembered, it is what the next display is used as too."""
+    "mirror"; remembered, it is what the next display is used as too.
+    `phone`: the phone as a desk's keyboard and touchpad, when that was
+    changed (told first: duo-wc turns it on with the desk)."""
     if mode not in ("desk", "mirror"):
         raise ValueError(mode)
-    out = [("set_display", {"output": output, "mode": mode})]
+    out = []
+    if phone is not None and mode == "desk":
+        out.append(("set_external", {"input": "on" if phone else "off"}))
+    out.append(("set_display", {"output": output, "mode": mode}))
     if remember:
         out.append(("set_external", {"on_connect": mode}))
     return out

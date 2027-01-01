@@ -168,18 +168,25 @@ def parse_wpctl_volume(text):
     return round(float(m.group(1)) * 100), "MUTED" in text
 
 
-def volume():
-    ok, out = run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
-    return parse_wpctl_volume(out) if ok else (None, False)
+# The page runs these without blocking the window (main.run_async): wpctl and
+# pactl each wait for the sound server.
+SINK = "@DEFAULT_AUDIO_SINK@"
+GET_VOLUME = ["wpctl", "get-volume", SINK]
+LIST_SINKS = ["pactl", "-f", "json", "list", "sinks"]
+GET_DEFAULT_SINK = ["pactl", "get-default-sink"]
 
 
-def set_volume(percent):
+def set_volume_command(percent):
     percent = max(0, min(100, int(percent)))
-    return run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "%.2f" % (percent / 100)])[0]
+    return ["wpctl", "set-volume", SINK, "%.2f" % (percent / 100)]
 
 
-def set_mute(muted):
-    return run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if muted else "0"])[0]
+def set_mute_command(muted):
+    return ["wpctl", "set-mute", SINK, "1" if muted else "0"]
+
+
+def set_default_sink_command(name):
+    return ["pactl", "set-default-sink", name]
 
 
 def parse_sinks(text):
@@ -189,20 +196,6 @@ def parse_sinks(text):
     except ValueError:
         return []
     return [(s.get("name", ""), s.get("description") or s.get("name", "")) for s in sinks]
-
-
-def sinks():
-    ok, out = run(["pactl", "-f", "json", "list", "sinks"])
-    return parse_sinks(out) if ok else []
-
-
-def default_sink():
-    ok, out = run(["pactl", "get-default-sink"])
-    return out.strip() if ok else None
-
-
-def set_default_sink(name):
-    return run(["pactl", "set-default-sink", name])[0]
 
 
 # -- date and time --------------------------------------------------------------
@@ -226,21 +219,21 @@ def parse_busctl_props(names, text):
 TIMEDATE_PROPS = ("Timezone", "NTP", "NTPSynchronized", "CanNTP")
 
 
-def timedate():
-    """timedated's settings. Property by property: `timedatectl show` fails
-    here ("Failed to parse bus message: Input/output error": the RTC
-    property cannot be read on this phone)."""
-    ok, out = run(
-        [
-            "busctl",
-            "get-property",
-            "org.freedesktop.timedate1",
-            "/org/freedesktop/timedate1",
-            "org.freedesktop.timedate1",
-        ]
-        + list(TIMEDATE_PROPS)
-    )
-    return parse_busctl_props(TIMEDATE_PROPS, out) if ok else {}
+# timedated's settings. Property by property: `timedatectl show` fails here
+# ("Failed to parse bus message: Input/output error": the RTC property cannot
+# be read on this phone).
+GET_TIMEDATE = [
+    "busctl",
+    "get-property",
+    "org.freedesktop.timedate1",
+    "/org/freedesktop/timedate1",
+    "org.freedesktop.timedate1",
+    *TIMEDATE_PROPS,
+]
+
+
+def parse_timedate(text):
+    return parse_busctl_props(TIMEDATE_PROPS, text)
 
 
 def timezones():

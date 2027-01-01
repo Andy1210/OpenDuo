@@ -104,13 +104,25 @@ class Geometry(unittest.TestCase):
 
 
 class Choice(unittest.TestCase):
+    def test_plain_black(self):
+        self.assertTrue(wallpaper.resolve({"source": "black"})["black"])
+        # a picture of the day replaces it, as it does any choice
+        self.assertFalse(wallpaper.resolve({"source": "file", "file": "/gone"})["black"])
+
     def test_parse_and_default(self):
         self.assertEqual(
             wallpaper.parse("# c\nmode = span # x\nbing=on\n"), {"mode": "span", "bing": "on"}
         )
         r = wallpaper.resolve({})
         self.assertEqual(
-            r, {"path": None, "mode": "same", "dim": wallpaper.DEFAULT_DIM, "caption": None}
+            r,
+            {
+                "path": None,
+                "mode": "same",
+                "dim": wallpaper.DEFAULT_DIM,
+                "caption": None,
+                "black": False,
+            },
         )
 
     def test_file_must_exist(self):

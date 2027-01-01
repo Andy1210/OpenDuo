@@ -64,7 +64,7 @@ depends = ["python3", "sudo", "python3-gi", "gir1.2-gtk-4.0", "gir1.2-gtk4layers
            "libglib2.0-bin", "librsvg2-common", "libnotify-bin", "gir1.2-graphene-1.0",
            "xdg-desktop-portal", "xdg-desktop-portal-gtk", "python3-pywayland", "python3-cffi-backend",
            "wayland-protocols", "python3-cairo", "python3-gi-cairo", "gir1.2-adw-1",
-           "gir1.2-gweather-4.0", "gir1.2-pango-1.0", "fonts-cantarell", "gir1.2-modemmanager-1.0",
+           "gir1.2-ecal-2.0", "gir1.2-gweather-4.0", "gir1.2-pango-1.0", "fonts-cantarell", "gir1.2-modemmanager-1.0",
            "gir1.2-gdkpixbuf-2.0", "libjxl-gdk-pixbuf", "gnome-backgrounds"]
 reboot = true
 check = ["/usr/local/lib/duo-shell/duo-shell", "/usr/local/lib/duo-shell/protocols",
@@ -117,9 +117,12 @@ arch = "all"
 summary = "OpenDuo's screen sharing (the portal backend's launcher, chooser and gate)"
 description = """Screen casting and screenshots through xdg-desktop-portal-wlr, with the
 compositor's own chooser and the screenshot gate."""
-depends = ["xdg-desktop-portal-wlr", "grim", "python3"]
+depends = ["xdg-desktop-portal-wlr", "grim", "python3", "python3-gi", "gir1.2-gstreamer-1.0",
+           "gstreamer1.0-pipewire", "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good",
+           "gstreamer1.0-plugins-bad", "gstreamer1.0-libav"]
 # (duo-screencast-test is a developer tool: installed only in developer mode)
 check = ["/usr/local/lib/duo-screencast/portal", "/usr/local/lib/duo-screencast/bin/grim",
+         "/usr/local/lib/duo-screencast/record",
          "/etc/systemd/user/xdg-desktop-portal-wlr.service"]
 
 [package.openduo-battery-surface-duo2]

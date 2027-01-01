@@ -67,6 +67,7 @@ class Shell:
     def __init__(self):
         self.pinned = ["foot.desktop", "org.gnome.TextEditor.desktop"]
         self.wc_state = {
+            "displays": {"input": True},
             "laptop": {"on": True, "desk": "DSI-1", "keys": "DSI-2"},
             "windows": [
                 {"id": 1, "app_id": "foot", "minimized": False, "placement": {"output": "DSI-1"}},
@@ -95,6 +96,9 @@ class Shell:
 
     def toggle_quick(self, monitor):
         pass
+
+    def pinned_on(self, _output):
+        return self.pinned
 
     def toggle_pin(self, d):
         return True
@@ -156,12 +160,15 @@ def run():
     _min = prompt.get_child().measure(Gtk.Orientation.HORIZONTAL, -1)[0]
     check("prompt's minimum %d fits 538" % _min, _min <= 538)
     check("prompt names the display", "TV" in prompt.body.get_label())
+    check("prompt offers the phone as its keyboard", prompt.phone.get_visible())
     prompt.remember.set_active(True)
+    prompt.phone.set_active(False)
     prompt.choose("desk")
     check(
         "prompt answers %s" % SENT,
         SENT
         == [
+            ("set_external", {"input": "off"}),
             ("set_display", {"output": "DP-1", "mode": "desk"}),
             ("set_external", {"on_connect": "desk"}),
         ],

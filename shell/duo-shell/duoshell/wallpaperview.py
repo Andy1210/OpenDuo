@@ -25,11 +25,13 @@ def log(*a):
 class WallpaperWatch:
     def __init__(self, shell):
         self.shell = shell
-        self.key = None  # what is shown now (path, mtime, mode, dim)
+        self.key = None  # what is shown now (path, mtime, mode, dim, black)
         self.timer = None
         self.generation = 0
         # What the home screens show: (texture, dim, mode), or None.
         self.current = None
+        self.black = False
+        self.plain = True  # no picture and not black: the palette's own ground
         self.monitors = []
         for directory in (wallpaper.config_dir(), wallpaper.bing_dir()):
             try:
@@ -51,6 +53,13 @@ class WallpaperWatch:
         ):
             self.schedule()
 
+    def ground_changed(self):
+        """Another colour for the words on it, maybe."""
+        plain = self.current is None and not self.black
+        if plain != self.plain:
+            self.plain = plain
+            self.shell.shell_colours()
+
     def schedule(self, delay_ms=300):
         if self.timer is not None:
             GLib.source_remove(self.timer)
@@ -61,13 +70,6 @@ class WallpaperWatch:
         self.apply()
         return False
 
-    def layout_changed(self):
-        """duo-wc's layout changed (a rotation, a pose, the hinge gap): each
-        home screen draws its part of the picture anew."""
-        panels = wallpicture.layout()
-        for home in self.shell.homes.values():
-            home.wall.set_layout(panels)
-
     def apply(self, force=False):
         """Show what the config says on every home screen."""
         want = wallpaper.resolve(wallpaper.read_conf())
@@ -75,13 +77,15 @@ class WallpaperWatch:
         for home in homes.values():
             # The Bing picture's "i" (only while a Bing picture shows).
             home.set_caption(want.get("caption"))
+            home.set_ground(want["black"])
+        self.black = want["black"]
         mtime = None
         if want["path"]:
             try:
                 mtime = os.stat(want["path"]).st_mtime
             except OSError:
                 want["path"] = None
-        key = (want["path"], mtime, want["mode"], want["dim"])
+        key = (want["path"], mtime, want["mode"], want["dim"], want["black"])
         if key == self.key and not force:
             # A home screen made since (a panel came back) gets it too.
             if self.current is not None:
@@ -96,6 +100,7 @@ class WallpaperWatch:
             self.current = None
             for home in homes.values():
                 home.set_wallpaper(None, 0)
+            self.ground_changed()
             return
         path, mode, dim = want["path"], want["mode"], want["dim"]
         started = time.monotonic()
@@ -113,12 +118,14 @@ class WallpaperWatch:
                 self.current = None
                 for home in self.shell.homes.values():
                     home.set_wallpaper(None, 0)
+                self.ground_changed()
                 return False
             self.current = (Gdk.Texture.new_for_pixbuf(pb), dim, mode)
             panels = wallpicture.layout()
             for home in self.shell.homes.values():
                 home.wall.set_layout(panels)
                 home.set_wallpaper(*self.current)
+            self.ground_changed()
             return False
 
         threading.Thread(target=work, daemon=True).start()

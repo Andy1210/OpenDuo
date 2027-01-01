@@ -22,7 +22,7 @@ import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, Gtk  # noqa: E402
 from gtk_battery_page import render, spin  # noqa: E402
 
 OUT = os.environ.get("OUT", "/tmp")
@@ -90,11 +90,7 @@ def main():
     st = {}
 
     def activate(a):
-        css = Gtk.CssProvider()
-        css.load_from_string(dmain.CSS)
-        Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        )
+        dmain.dress({"palette": "green"}, light=False)
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         st["app"] = a
 

@@ -11,7 +11,8 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/../../scripts/lib/remote.sh"
 
-packages="xdg-desktop-portal-wlr grim"
+packages="xdg-desktop-portal-wlr grim gir1.2-gstreamer-1.0 gstreamer1.0-pipewire"
+packages="$packages gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav"
 
 stage=$(duo2_stage duo-screencast)
 duo2_ssh "rm -rf $stage"

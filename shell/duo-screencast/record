@@ -1,0 +1,181 @@
+#!/usr/bin/python3 -I
+"""Record one panel into an MP4 file: what the quick menu's tile starts
+(shell/duo-shell, shots.py).
+
+    record FILE [--silent]
+
+The chooser asks which panel, as for every share (docs/SCREENCAST.md). On
+standard output, one line each: `recording` once pictures arrive, then
+`saved`, `cancelled` (nobody picked a panel) or `failed REASON`. SIGINT,
+SIGTERM, the end of standard input, a full disk or the portal ending the
+share finish the file. Recorded as FILE.part, renamed at the end.
+"""
+
+import os
+import shutil
+import signal
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import gi  # noqa: E402
+
+gi.require_version("Gst", "1.0")
+from gi.repository import GLib, Gst  # noqa: E402
+
+from duoscreencast import cast, recording  # noqa: E402
+
+START_S = 10  # the first bytes in the file by then, or the next encoder
+
+
+def say(*words):
+    print(*words, flush=True)
+
+
+def note(*words):
+    print("record:", *words, file=sys.stderr, flush=True)
+
+
+class Recorder:
+    def __init__(self, source, out, sound):
+        self.cast, self.out, self.part, self.sound = source, out, out + ".part", sound
+        self.loop = GLib.MainLoop()
+        self.pipeline = None
+        self.running = self.stopping = False
+        self.timer = None
+        self.error = None
+
+    def run(self):
+        """True once a file was written."""
+        panel = self.cast.props.get("size")
+        sounds = [True, False] if self.sound else [False]
+        for sound in sounds:  # no sound is no reason for no picture
+            tries = recording.pipelines(has, panel, 0, 0, self.part, sound)
+            for i in range(len(tries)):
+                if self.stopping:
+                    return False
+                fd = self.cast.remote()
+                name, text = recording.pipelines(has, panel, fd, self.cast.node, self.part, sound)[i]
+                note("%s, sound: %s" % (name, sound))
+                try:
+                    done = self.attempt(text)
+                finally:
+                    os.close(fd)
+                if done:
+                    return True
+                note("%s: %s" % (name, self.error))
+        self.error = self.error or "no encoder"
+        return False
+
+    def attempt(self, text):
+        self.error, self.running = None, False
+        try:
+            self.pipeline = Gst.parse_launch(text)
+        except GLib.Error as e:  # a setting this GStreamer does not know
+            self.error = e.message
+            return False
+        self.pipeline.get_by_name("file").set_property("location", self.part)
+        bus = self.pipeline.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message::eos", lambda *_a: self.loop.quit())
+        bus.connect("message::error", self._failed)
+        self.ticks = 0
+        self.timer = GLib.timeout_add(200, self._tick)
+        self.pipeline.set_state(Gst.State.PLAYING)
+        self.loop.run()
+        GLib.source_remove(self.timer)
+        bus.remove_signal_watch()
+        self.pipeline.set_state(Gst.State.NULL)
+        self.pipeline = None
+        return self.running and os.path.exists(self.part)
+
+    def _tick(self):
+        self.ticks += 1
+        if not self.running:
+            if os.path.exists(self.part) and os.path.getsize(self.part) > 1000:
+                self.running = True
+                say("recording")
+            elif self.ticks > START_S * 5:
+                self.error = "no picture in %d s" % START_S
+                self.loop.quit()
+        elif self.ticks % 25 == 0:
+            if shutil.disk_usage(os.path.dirname(self.part)).free < recording.LOW_DISK:
+                note("the disk is nearly full")
+                self.stop()
+        return True
+
+    def _failed(self, _bus, message):
+        error, _debug = message.parse_error()
+        self.error = error.message
+        if self.running and not self.stopping:
+            note("stopped by an error: %s" % error.message)
+            self.stop()  # what there is so far is finished
+        else:
+            self.loop.quit()
+
+    def stop(self, *_args):
+        """The file's end is written, then the loop ends (20 s at most)."""
+        if not self.stopping:
+            self.stopping = True
+            if self.pipeline is not None:
+                if self.running:
+                    self.pipeline.send_event(Gst.Event.new_eos())
+                    GLib.timeout_add_seconds(20, self.loop.quit)
+                else:
+                    self.loop.quit()
+        return True
+
+    def left(self, *_args):
+        """The shell is gone: once is enough (a closed pipe stays closed)."""
+        self.stop()
+        return False
+
+
+def has(element):
+    return Gst.ElementFactory.find(element) is not None
+
+
+def main(argv):
+    out = next((a for a in argv[1:] if not a.startswith("--")), None)
+    if out is None or not os.path.isdir(os.path.dirname(os.path.abspath(out))):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    out = os.path.abspath(out)
+    Gst.init(None)
+    try:
+        source = cast.Cast()
+    except cast.Refused as e:
+        say("cancelled" if e.code == 1 else "failed %s" % e)
+        return 1
+    except KeyboardInterrupt:  # ended while it asks
+        say("cancelled")
+        return 1
+    except (GLib.Error, RuntimeError) as e:
+        say("failed %s" % (getattr(e, "message", None) or e))
+        return 1
+    recorder = Recorder(source, out, "--silent" not in argv)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, recorder.stop)
+    if not os.isatty(0):
+        GLib.io_add_watch(0, GLib.PRIORITY_DEFAULT, GLib.IO_HUP | GLib.IO_ERR, recorder.left)
+    source.on_closed(recorder.stop)
+    written = False
+    try:
+        written = recorder.run()
+    finally:
+        try:
+            source.close()
+        except GLib.Error:
+            pass  # it ended by itself
+    if written:
+        os.replace(recorder.part, out)
+        say("saved")
+        return 0
+    if os.path.exists(recorder.part):
+        os.unlink(recorder.part)
+    say("cancelled" if recorder.stopping else "failed %s" % recorder.error)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -10,94 +10,176 @@ msgstr ""
 msgid "Starting Android apps…"
 msgstr ""
 
+#: duoshell/appmenu.py:52
+msgid "New window"
+msgstr ""
+
+#: duoshell/appmenu.py:53
+msgid "Open on the other display"
+msgstr ""
+
+#: duoshell/appmenu.py:54
+msgid "Open on this display"
+msgstr ""
+
+#: duoshell/appmenu.py:55
+msgid "Open across both displays"
+msgstr ""
+
+#: duoshell/appmenu.py:56
+msgid "Open as a small window"
+msgstr ""
+
+#: duoshell/appmenu.py:57
+msgid "Fill the display"
+msgstr ""
+
+#: duoshell/appmenu.py:58
+msgid "Full screen"
+msgstr ""
+
+#: duoshell/appmenu.py:59
+msgid "Leave full screen"
+msgstr ""
+
+#: duoshell/appmenu.py:60
+msgid "Pair with another app"
+msgstr ""
+
+#: duoshell/appmenu.py:61
+msgid "Swap the displays"
+msgstr ""
+
+#: duoshell/appmenu.py:62
+msgid "Delete this pair"
+msgstr ""
+
+#: duoshell/appmenu.py:63
+msgid "Edit home screen"
+msgstr ""
+
+#: duoshell/appmenu.py:64
+msgid "Add to home screen"
+msgstr ""
+
+#: duoshell/appmenu.py:65
+msgid "Pin to the taskbar"
+msgstr ""
+
+#: duoshell/appmenu.py:65
+msgid "Pin to the dock"
+msgstr ""
+
+#: duoshell/appmenu.py:66
+msgid "Unpin from the taskbar"
+msgstr ""
+
+#: duoshell/appmenu.py:66
+msgid "Unpin from the dock"
+msgstr ""
+
+#: duoshell/appmenu.py:67
+msgid "Close all windows"
+msgstr ""
+
+#. Translators: %s is a window's title.
+#: duoshell/appmenu.py:199
+#, python-format
+msgid "Close %s"
+msgstr ""
+
 #. Translators: an Android app (Waydroid) named like a host app.
 #: duoshell/apps.py:49
 #, python-format
 msgid "%s (Android)"
 msgstr ""
 
-#: duoshell/bar.py:75 duoshell/bar.py:76
+#: duoshell/bar.py:60 duoshell/bar.py:61
 msgid "Location in use"
 msgstr ""
 
-#: duoshell/bar.py:80 duoshell/bar.py:81 duoshell/quickmenu.py:276
+#: duoshell/bar.py:65 duoshell/bar.py:66 duoshell/quickmenu.py:333
 msgid "Do not disturb"
 msgstr ""
 
-#: duoshell/bar.py:89 duoshell/quickmenu.py:239
-msgid "Keyboard"
-msgstr ""
-
-#: duoshell/bar.py:93 duoshell/dock.py:130 duoshell/taskbar.py:52 duoshell/taskbar.py:53
-msgid "Apps"
-msgstr ""
-
-#: duoshell/bar.py:95 duoshell/dock.py:120 duoshell/quickmenu.py:242
-msgid "Windows"
-msgstr ""
-
-#: duoshell/bar.py:132 duoshell/home.py:492
-msgid "Opens the alarms"
-msgstr ""
-
-#: duoshell/bar.py:184 duoshell/quickmenu.py:259 duoshell/quickmenu.py:608 duoshell/quickmenu.py:619
+#: duoshell/bar.py:90 duoshell/quickmenu.py:315 duoshell/quickmenu.py:813 duoshell/quickmenu.py:824
 msgid "Airplane mode"
 msgstr ""
 
-#: duoshell/bar.py:185 duoshell/quickmenu.py:603
+#: duoshell/bar.py:91 duoshell/quickmenu.py:808
 msgid "SIM locked"
 msgstr ""
 
-#: duoshell/bar.py:186
+#: duoshell/bar.py:92
 msgid "Searching"
 msgstr ""
 
-#: duoshell/bar.py:187
+#: duoshell/bar.py:93
 msgid "Mobile network off"
 msgstr ""
 
-#: duoshell/bar.py:198
+#: duoshell/bar.py:103
 msgid "WiFi connected"
 msgstr ""
 
 #. Translators: WiFi network name and signal strength in dBm.
-#: duoshell/bar.py:201
+#: duoshell/bar.py:106
 #, python-format
 msgid "%(ssid)s, %(rssi)d dBm"
 msgstr ""
 
-#: duoshell/bar.py:203 duoshell/quickmenu.py:503
+#: duoshell/bar.py:108 duoshell/quickmenu.py:707
 msgid "No WiFi device"
 msgstr ""
 
-#: duoshell/bar.py:205
+#: duoshell/bar.py:110
 msgid "WiFi not connected"
 msgstr ""
 
-#: duoshell/bar.py:211
+#: duoshell/bar.py:116
 msgid "No Bluetooth adapter"
 msgstr ""
 
-#: duoshell/bar.py:214
+#: duoshell/bar.py:119
 msgid "Bluetooth on"
 msgstr ""
 
-#: duoshell/bar.py:217
+#: duoshell/bar.py:122
 msgid "Bluetooth off"
 msgstr ""
 
 #. Translators: battery level in the status bar.
-#: duoshell/bar.py:225 duoshell/home.py:571
+#: duoshell/bar.py:130 duoshell/home.py:616
 #, python-format
 msgid "%d%%"
 msgstr ""
 
-#: duoshell/bar.py:227 duoshell/home.py:573
+#: duoshell/bar.py:132 duoshell/home.py:617
 msgid "Charging"
 msgstr ""
 
-#: duoshell/bar.py:227
+#: duoshell/bar.py:132
 msgid "On battery"
+msgstr ""
+
+#: duoshell/bar.py:164 duoshell/quickmenu.py:293
+msgid "Keyboard"
+msgstr ""
+
+#: duoshell/bar.py:168 duoshell/dock.py:140 duoshell/taskbar.py:52 duoshell/taskbar.py:53
+msgid "Apps"
+msgstr ""
+
+#: duoshell/bar.py:171 duoshell/dock.py:135 duoshell/quickmenu.py:296
+msgid "Windows"
+msgstr ""
+
+#: duoshell/bar.py:184 duoshell/bar.py:185
+msgid "Stop recording"
+msgstr ""
+
+#: duoshell/bar.py:214 duoshell/home.py:566
+msgid "Opens the alarms"
 msgstr ""
 
 #. Translators: %s is an app's name or a window's title.
@@ -119,7 +201,7 @@ msgstr ""
 msgid "Force close"
 msgstr ""
 
-#: duoshell/confirm.py:86 duoshell/confirm.py:58 duoshell/confirm.py:147 duoshell/quickmenu.py:364
+#: duoshell/confirm.py:86 duoshell/confirm.py:58 duoshell/confirm.py:147 duoshell/quickmenu.py:492
 msgid "Cancel"
 msgstr ""
 
@@ -148,7 +230,7 @@ msgstr ""
 msgid "An app asks to change the eSIM."
 msgstr ""
 
-#: duoshell/confirm.py:113 duoshell/simpin.py:89
+#: duoshell/confirm.py:113 duoshell/shots.py:54 duoshell/simpin.py:89
 msgid "Delete"
 msgstr ""
 
@@ -176,7 +258,7 @@ msgstr ""
 msgid "Duo Settings asks for it. Every open app closes; the screen is dark for a few seconds."
 msgstr ""
 
-#: duoshell/confirm.py:130 duoshell/quickmenu.py:339 duoshell/quickmenu.py:857
+#: duoshell/confirm.py:130 duoshell/quickmenu.py:481 duoshell/quickmenu.py:1121
 msgid "Restart"
 msgstr ""
 
@@ -184,118 +266,118 @@ msgstr ""
 msgid "Yes"
 msgstr ""
 
-#: duoshell/deskmenu.py:72 duoshell/deskmenu.py:73 duoshell/launcher.py:165 duoshell/launcher.py:166
+#: duoshell/deskmenu.py:81 duoshell/deskmenu.py:82 duoshell/launcher.py:131 duoshell/launcher.py:132
 msgid "Search apps"
 msgstr ""
 
-#: duoshell/deskmenu.py:86 duoshell/launcher.py:210 duoshell/launcher.py:263
+#: duoshell/deskmenu.py:95 duoshell/launcher.py:176 duoshell/launcher.py:248
 msgid "No apps found"
 msgstr ""
 
-#: duoshell/deskmenu.py:94 duoshell/home.py:241 duoshell/quickmenu.py:337
+#: duoshell/deskmenu.py:103 duoshell/home.py:314 duoshell/quickmenu.py:275
 msgid "Settings"
 msgstr ""
 
-#: duoshell/deskmenu.py:97 duoshell/home.py:243
+#: duoshell/deskmenu.py:106 duoshell/home.py:316
 msgid "Leave laptop mode"
 msgstr ""
 
-#: duoshell/displayprompt.py:46
+#: duoshell/displayprompt.py:49
 msgid "A display is connected"
 msgstr ""
 
-#: duoshell/displayprompt.py:51 duoshell/displayprompt.py:94
+#: duoshell/displayprompt.py:54 duoshell/displayprompt.py:101
 msgid "How should it be used?"
 msgstr ""
 
-#: duoshell/displayprompt.py:58 duoshell/quickmenu.py:596
+#: duoshell/displayprompt.py:61 duoshell/quickmenu.py:801
 msgid "Desktop"
 msgstr ""
 
-#: duoshell/displayprompt.py:59 duoshell/quickmenu.py:596
+#: duoshell/displayprompt.py:62 duoshell/quickmenu.py:801
 msgid "Mirror"
 msgstr ""
 
-#: duoshell/displayprompt.py:62
+#: duoshell/displayprompt.py:65
 msgid "Remember my choice"
 msgstr ""
 
+#: duoshell/displayprompt.py:70
+msgid "The phone as keyboard and touchpad"
+msgstr ""
+
 #. Translators: %s is the display's own name (a TV's model).
-#: duoshell/displayprompt.py:92
+#: duoshell/displayprompt.py:99
 #, python-format
 msgid "%s: how should it be used?"
 msgstr ""
 
-#: duoshell/dock.py:206 duoshell/taskbar.py:195
-msgid "Cannot pin this app"
+#: duoshell/home.py:54
+msgid "Today"
 msgstr ""
 
-#: duoshell/dock.py:209 duoshell/taskbar.py:198
-msgid "Pinned"
+#: duoshell/home.py:56
+msgid "Tomorrow"
 msgstr ""
 
-#: duoshell/dock.py:209 duoshell/taskbar.py:198
-msgid "Unpinned"
+#: duoshell/home.py:63
+msgid "All day"
 msgstr ""
 
-#: duoshell/home.py:76
+#: duoshell/home.py:145 duoshell/tour.py:223
 msgid "Done"
 msgstr ""
 
-#: duoshell/home.py:126
+#: duoshell/home.py:195
 msgid "About this picture"
 msgstr ""
 
-#: duoshell/home.py:242
+#: duoshell/home.py:315
 msgid "Wallpaper"
 msgstr ""
 
-#: duoshell/home.py:330
+#: duoshell/home.py:403
 msgid "Learn more"
 msgstr ""
 
-#: duoshell/home.py:402
+#: duoshell/home.py:476
 msgid "Drop here for a new page"
 msgstr ""
 
-#: duoshell/home.py:443
+#: duoshell/home.py:512
 msgid "Remove from home screen"
 msgstr ""
 
-#: duoshell/home.py:566 duoshell/home.py:563
+#: duoshell/home.py:602 duoshell/home.py:599
 msgid "Weather"
 msgstr ""
 
-#: duoshell/home.py:567
+#: duoshell/home.py:602
 msgid "Add a place"
 msgstr ""
 
-#: duoshell/home.py:573
+#: duoshell/home.py:609
+msgid "Event"
+msgstr ""
+
+#: duoshell/home.py:617
 msgid "Battery"
 msgstr ""
 
-#: duoshell/launcher.py:181 duoshell/launcher.py:182 duoshell/quickmenu.py:221 duoshell/quickmenu.py:405 duoshell/quickmenu.py:222
+#: duoshell/home.py:680
+msgid "Icon removed from the home screen"
+msgstr ""
+
+#: duoshell/launcher.py:147 duoshell/launcher.py:148 duoshell/quickmenu.py:460 duoshell/quickmenu.py:461
 msgid "Close"
 msgstr ""
 
-#: duoshell/launcher.py:326
+#: duoshell/launcher.py:311
 msgid "Show as a grid"
 msgstr ""
 
-#: duoshell/launcher.py:326
+#: duoshell/launcher.py:311
 msgid "Show as a list"
-msgstr ""
-
-#: duoshell/launcher.py:534
-msgid "Add to home screen"
-msgstr ""
-
-#: duoshell/launcher.py:542
-msgid "Unpin from the dock"
-msgstr ""
-
-#: duoshell/launcher.py:542
-msgid "Pin to the dock"
 msgstr ""
 
 #: duoshell/location.py:271
@@ -311,243 +393,373 @@ msgstr ""
 msgid "Don't allow"
 msgstr ""
 
-#: duoshell/notifications.py:86
+#: duoshell/main.py:887
+msgid "Pick the app for the other display"
+msgstr ""
+
+#: duoshell/main.py:904
+msgid "Pair added to the home screen"
+msgstr ""
+
+#: duoshell/main.py:927
+msgid "Pair deleted"
+msgstr ""
+
+#: duoshell/main.py:965
+msgid "Icon removed from the dock"
+msgstr ""
+
+#: duoshell/mediacard.py:43
+msgid "Previous"
+msgstr ""
+
+#: duoshell/mediacard.py:45 duoshell/tour.py:197 duoshell/tour.py:223
+msgid "Next"
+msgstr ""
+
+#: duoshell/mediacard.py:71
+msgid "Pause"
+msgstr ""
+
+#: duoshell/mediacard.py:71 duoshell/mediacard.py:44
+msgid "Play"
+msgstr ""
+
+#: duoshell/notifications.py:81
+msgid "now"
+msgstr ""
+
+#. Translators: a notification came this many minutes ago (short).
+#: duoshell/notifications.py:84
+#, python-format
+msgid "%d min"
+msgstr ""
+
+#. Translators: a notification came this many hours ago (short).
+#: duoshell/notifications.py:87
+#, python-format
+msgid "%d h"
+msgstr ""
+
+#. Translators: the day a notification came, a GLib.DateTime format.
+#: duoshell/notifications.py:89
+#, python-format
+msgid "%-d %b"
+msgstr ""
+
+#: duoshell/notifications.py:107
 msgid "Notification"
 msgstr ""
 
+#: duoshell/notifications.py:388
+#, python-format
+msgid "Notification closed"
+msgid_plural "%d notifications closed"
+msgstr[0] ""
+msgstr[1] ""
+
+#: duoshell/overviewlabels.py:50
+msgid "Close all"
+msgstr ""
+
 #. Translators: an overview card whose window was asked to close.
-#: duoshell/overviewlabels.py:83
+#: duoshell/overviewlabels.py:117
 msgid "Closing…"
 msgstr ""
 
 #. Translators: an overview card whose app does not answer.
-#: duoshell/overviewlabels.py:86
+#: duoshell/overviewlabels.py:120
 msgid "Not responding"
 msgstr ""
 
-#: duoshell/quickmenu.py:233
+#: duoshell/pairs.py:75
+msgid "Opens both apps, one on each display"
+msgstr ""
+
+#: duoshell/quickmenu.py:276
+msgid "Lock"
+msgstr ""
+
+#: duoshell/quickmenu.py:277
+msgid "Power"
+msgstr ""
+
+#: duoshell/quickmenu.py:284
 msgid "WiFi"
 msgstr ""
 
-#: duoshell/quickmenu.py:234
+#: duoshell/quickmenu.py:287
 msgid "Bluetooth"
 msgstr ""
 
-#: duoshell/quickmenu.py:236
+#: duoshell/quickmenu.py:290
 msgid "Auto-rotate"
 msgstr ""
 
-#: duoshell/quickmenu.py:241
+#: duoshell/quickmenu.py:295
 msgid "Hinge gap"
 msgstr ""
 
-#: duoshell/quickmenu.py:244
+#: duoshell/quickmenu.py:298
 msgid "Panels"
 msgstr ""
 
-#: duoshell/quickmenu.py:246
+#: duoshell/quickmenu.py:300
 msgid "Laptop mode"
 msgstr ""
 
-#: duoshell/quickmenu.py:249
+#: duoshell/quickmenu.py:303
 msgid "Display"
 msgstr ""
 
-#: duoshell/quickmenu.py:252
+#: duoshell/quickmenu.py:307
 msgid "Mobile data"
 msgstr ""
 
-#: duoshell/quickmenu.py:254
+#: duoshell/quickmenu.py:310
 msgid "Hotspot"
 msgstr ""
 
-#: duoshell/quickmenu.py:264
+#: duoshell/quickmenu.py:320
 msgid "Location"
 msgstr ""
 
-#: duoshell/quickmenu.py:270
+#: duoshell/quickmenu.py:326
 msgid "Sound"
 msgstr ""
 
-#: duoshell/quickmenu.py:280
+#: duoshell/quickmenu.py:337
 msgid "Flashlight"
 msgstr ""
 
-#: duoshell/quickmenu.py:316
+#: duoshell/quickmenu.py:340
+msgid "Screenshot"
+msgstr ""
+
+#: duoshell/quickmenu.py:343
+msgid "Record screen"
+msgstr ""
+
+#: duoshell/quickmenu.py:389 duoshell/quickmenu.py:587
+msgid "More"
+msgstr ""
+
+#: duoshell/quickmenu.py:404
 msgid "Brightness"
 msgstr ""
 
-#: duoshell/quickmenu.py:322
+#: duoshell/quickmenu.py:409
 msgid "Auto"
 msgstr ""
 
-#: duoshell/quickmenu.py:324 duoshell/quickmenu.py:326
+#: duoshell/quickmenu.py:412 duoshell/quickmenu.py:414
 msgid "Automatic brightness"
 msgstr ""
 
-#: duoshell/quickmenu.py:338
-msgid "Screen off"
+#: duoshell/quickmenu.py:421
+msgid "Volume"
 msgstr ""
 
-#: duoshell/quickmenu.py:340 duoshell/quickmenu.py:868
-msgid "Power off"
-msgstr ""
-
-#: duoshell/quickmenu.py:381
+#: duoshell/quickmenu.py:430
 msgid "Notifications"
 msgstr ""
 
-#: duoshell/quickmenu.py:383
+#: duoshell/quickmenu.py:432
 msgid "Clear all"
 msgstr ""
 
-#: duoshell/quickmenu.py:391
+#: duoshell/quickmenu.py:442
 msgid "No notifications"
 msgstr ""
 
-#: duoshell/quickmenu.py:505
+#: duoshell/quickmenu.py:480
+msgid "Screen off"
+msgstr ""
+
+#: duoshell/quickmenu.py:482 duoshell/quickmenu.py:1132
+msgid "Power off"
+msgstr ""
+
+#: duoshell/quickmenu.py:582
+msgid "Less"
+msgstr ""
+
+#. Translators: the button for more tiles, and those of them that are on.
+#: duoshell/quickmenu.py:585
+#, python-format
+msgid "More (on: %s)"
+msgstr ""
+
+#: duoshell/quickmenu.py:709
 msgid "Off (hotspot on)"
 msgstr ""
 
-#: duoshell/quickmenu.py:511
+#: duoshell/quickmenu.py:715
 msgid "Not connected"
 msgstr ""
 
-#: duoshell/quickmenu.py:515
+#: duoshell/quickmenu.py:719
 msgid "No adapter"
 msgstr ""
 
-#: duoshell/quickmenu.py:527
+#: duoshell/quickmenu.py:731
 msgid "Sensors only log"
 msgstr ""
 
-#: duoshell/quickmenu.py:529
+#: duoshell/quickmenu.py:733
 msgid "Locked"
 msgstr ""
 
-#: duoshell/quickmenu.py:535
+#: duoshell/quickmenu.py:739
 msgid "No geoclue"
 msgstr ""
 
-#: duoshell/quickmenu.py:538
+#: duoshell/quickmenu.py:742
 msgid "In use"
 msgstr ""
 
-#: duoshell/quickmenu.py:546
+#: duoshell/quickmenu.py:750
 msgid "No feedbackd"
 msgstr ""
 
-#: duoshell/quickmenu.py:549
+#: duoshell/quickmenu.py:753
 msgid "Sound and vibration"
 msgstr ""
 
-#: duoshell/quickmenu.py:550
+#: duoshell/quickmenu.py:754
 msgid "Sound only"
 msgstr ""
 
-#: duoshell/quickmenu.py:551
+#: duoshell/quickmenu.py:755
 msgid "Vibration only"
 msgstr ""
 
-#: duoshell/quickmenu.py:552
+#: duoshell/quickmenu.py:756
 msgid "Silent"
 msgstr ""
 
-#: duoshell/quickmenu.py:574
+#: duoshell/quickmenu.py:779
 msgid "Shown"
 msgstr ""
 
-#: duoshell/quickmenu.py:574
+#: duoshell/quickmenu.py:779
 msgid "Hidden"
 msgstr ""
 
-#: duoshell/quickmenu.py:579
-msgid "Overview"
-msgstr ""
-
-#: duoshell/quickmenu.py:583 duoshell/quickmenu.py:605 duoshell/quickmenu.py:621 duoshell/quickmenu.py:660 duoshell/quickmenu.py:525 duoshell/quickmenu.py:577 duoshell/quickmenu.py:633 duoshell/quickmenu.py:519 duoshell/quickmenu.py:565 duoshell/quickmenu.py:538
+#: duoshell/quickmenu.py:788 duoshell/quickmenu.py:810 duoshell/quickmenu.py:826 duoshell/quickmenu.py:896 duoshell/quickmenu.py:729 duoshell/quickmenu.py:782 duoshell/quickmenu.py:838 duoshell/quickmenu.py:723 duoshell/quickmenu.py:769 duoshell/quickmenu.py:907 duoshell/quickmenu.py:742 duoshell/quickmenu.py:209
 msgid "On"
 msgstr ""
 
-#: duoshell/quickmenu.py:584 duoshell/quickmenu.py:604 duoshell/quickmenu.py:620 duoshell/quickmenu.py:661 duoshell/quickmenu.py:577 duoshell/quickmenu.py:633 duoshell/quickmenu.py:519 duoshell/quickmenu.py:541 duoshell/quickmenu.py:565 duoshell/quickmenu.py:507
+#: duoshell/quickmenu.py:789 duoshell/quickmenu.py:809 duoshell/quickmenu.py:825 duoshell/quickmenu.py:897 duoshell/quickmenu.py:782 duoshell/quickmenu.py:838 duoshell/quickmenu.py:723 duoshell/quickmenu.py:745 duoshell/quickmenu.py:769 duoshell/quickmenu.py:907 duoshell/quickmenu.py:711 duoshell/quickmenu.py:209
 msgid "Off"
 msgstr ""
 
-#: duoshell/quickmenu.py:585
+#: duoshell/quickmenu.py:790
 msgid "Needs both panels"
 msgstr ""
 
-#: duoshell/quickmenu.py:586 duoshell/quickmenu.py:560
+#: duoshell/quickmenu.py:791 duoshell/quickmenu.py:764
 msgid "Not available"
 msgstr ""
 
-#: duoshell/quickmenu.py:602
+#: duoshell/quickmenu.py:807
 msgid "No SIM"
 msgstr ""
 
-#: duoshell/quickmenu.py:606 duoshell/quickmenu.py:509
+#: duoshell/quickmenu.py:811 duoshell/quickmenu.py:713
 msgid "Connected"
 msgstr ""
 
-#: duoshell/quickmenu.py:607
+#: duoshell/quickmenu.py:812
 msgid "Waiting for the network"
 msgstr ""
 
-#: duoshell/quickmenu.py:618
+#: duoshell/quickmenu.py:823
 msgid "Not installed"
 msgstr ""
 
-#: duoshell/quickmenu.py:622
+#: duoshell/quickmenu.py:827
 msgid "No mobile data"
 msgstr ""
 
-#: duoshell/quickmenu.py:638
+#: duoshell/quickmenu.py:828
+#, python-format
+msgid "%d device"
+msgid_plural "%d devices"
+msgstr[0] ""
+msgstr[1] ""
+
+#: duoshell/quickmenu.py:843
 msgid "Both"
 msgstr ""
 
-#: duoshell/quickmenu.py:638
+#: duoshell/quickmenu.py:843
 msgid "Left only"
 msgstr ""
 
-#: duoshell/quickmenu.py:638
+#: duoshell/quickmenu.py:843
 msgid "Right only"
 msgstr ""
 
-#: duoshell/quickmenu.py:639 duoshell/quickmenu.py:531
+#: duoshell/quickmenu.py:844 duoshell/quickmenu.py:735
 msgid "No duo-posed"
 msgstr ""
 
-#: duoshell/quickmenu.py:658
+#: duoshell/quickmenu.py:894
 msgid "No flashlight"
 msgstr ""
 
-#: duoshell/quickmenu.py:659
+#: duoshell/quickmenu.py:895
 msgid "No access"
 msgstr ""
 
-#: duoshell/quickmenu.py:737
+#: duoshell/quickmenu.py:992
 msgid "Starting…"
 msgstr ""
 
-#: duoshell/quickmenu.py:743
+#: duoshell/quickmenu.py:998
 #, python-format
 msgid "Not started: %s"
 msgstr ""
 
-#: duoshell/quickmenu.py:856
+#: duoshell/quickmenu.py:1120
 msgid "Restart the phone now?"
 msgstr ""
 
-#: duoshell/quickmenu.py:860
+#: duoshell/quickmenu.py:1124
 msgid "The hotspot cannot run beside this WiFi connection. Switch WiFi off for it? (An ssh session over WiFi drops.)"
 msgstr ""
 
-#: duoshell/quickmenu.py:865
+#: duoshell/quickmenu.py:1129
 msgid "Switch WiFi off"
 msgstr ""
 
-#: duoshell/quickmenu.py:867
+#: duoshell/quickmenu.py:1131
 msgid "Power off the phone now?"
+msgstr ""
+
+#: duoshell/shots.py:49
+msgid "Not deleted"
+msgstr ""
+
+#: duoshell/shots.py:54
+msgid "Open"
+msgstr ""
+
+#: duoshell/shots.py:134
+msgid "Screenshot failed"
+msgstr ""
+
+#: duoshell/shots.py:138
+msgid "Screenshot saved"
+msgstr ""
+
+#: duoshell/shots.py:258
+msgid "Recording saved"
+msgstr ""
+
+#: duoshell/shots.py:264
+msgid "Recording failed"
 msgstr ""
 
 #: duoshell/simpin.py:236 duoshell/simpin.py:107
@@ -566,7 +778,7 @@ msgstr ""
 msgid "The call could not be placed."
 msgstr ""
 
-#: duoshell/simpin.py:249
+#: duoshell/simpin.py:249 duoshell/tour.py:37
 msgid "Back"
 msgstr ""
 
@@ -651,4 +863,56 @@ msgstr ""
 
 #: duoshell/taskbar.py:90
 msgid "Quick settings"
+msgstr ""
+
+#: duoshell/tour.py:24
+msgid "Home"
+msgstr ""
+
+#: duoshell/tour.py:25
+msgid "Swipe up from the bottom edge. On the home screen the same swipe opens all apps, a slow short one shows the dock."
+msgstr ""
+
+#: duoshell/tour.py:30
+msgid "Running apps"
+msgstr ""
+
+#: duoshell/tour.py:30
+msgid "Swipe up and hold."
+msgstr ""
+
+#: duoshell/tour.py:32
+msgid "To the other display"
+msgstr ""
+
+#: duoshell/tour.py:33
+msgid "Swipe up, then flick to the side. Let go on the sign at the hinge for both displays."
+msgstr ""
+
+#: duoshell/tour.py:37
+msgid "Swipe in from the left or the right edge."
+msgstr ""
+
+#: duoshell/tour.py:38
+msgid "Quick menu"
+msgstr ""
+
+#: duoshell/tour.py:38
+msgid "Swipe down from the top edge."
+msgstr ""
+
+#: duoshell/tour.py:40
+msgid "Hold an app"
+msgstr ""
+
+#: duoshell/tour.py:41
+msgid "Its menu opens it on the other display, as a small window or as a pair."
+msgstr ""
+
+#: duoshell/tour.py:196
+msgid "Skip"
+msgstr ""
+
+#: duoshell/undo.py:36
+msgid "Undo"
 msgstr ""

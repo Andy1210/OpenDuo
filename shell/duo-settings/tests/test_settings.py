@@ -435,6 +435,15 @@ class Helper(unittest.TestCase):
         self.assertEqual(helper.display_request(["on_connect", "mirror"]), {"on_connect": "mirror"})
         self.assertEqual(helper.display_request(["mirror", "both"]), {"mirror": "both"})
         self.assertEqual(helper.display_request(["mirror", "DSI-2"]), {"mirror": "DSI-2"})
+        for good in (
+            ["scale", "auto"],
+            ["scale", "1.25"],
+            ["mode", "3840x2160@60"],
+            ["margin", "10"],
+            ["side", "above"],
+            ["input", "off"],
+        ):
+            self.assertEqual(helper.display_request(good), {good[0]: good[1]})
         for bad in (
             [],
             ["on_connect"],
@@ -442,6 +451,11 @@ class Helper(unittest.TestCase):
             ["mirror", "DP-1"],
             ["mirror", "both", "x"],
             ["use", "desk"],
+            ["scale", "9"],
+            ["mode", "big"],
+            ["mode", "1920x1080@60\n"],
+            ["margin", "50"],
+            ["side", "up"],
         ):
             self.assertIsNone(helper.display_request(bad), bad)
 
@@ -1001,9 +1015,21 @@ class Appearance(unittest.TestCase):
         self.assertEqual(ap.scheme_for(dict(auto, mode="light"), 23 * 60), "light")
         self.assertEqual(ap.scheme_for(dict(auto, mode="dark"), 12 * 60), "dark")
         self.assertEqual(ap.gsettings_for("light")["color-scheme"], "prefer-light")
-        self.assertEqual(
-            ap.gsettings_for("dark"), {"color-scheme": "prefer-dark", "gtk-theme": "Adwaita-dark"}
-        )
+        dark = ap.gsettings_for("dark")
+        self.assertEqual(dark["color-scheme"], "prefer-dark")
+        self.assertEqual(dark["gtk-theme"], "Adwaita-dark")
+        # The text size and the motion only once they were changed here: one
+        # set with another tool before the update stays.
+        plain = ap.look_words(ap.look.DEFAULT)
+        self.assertEqual(plain, ["1", "full"])
+        self.assertEqual(ap.told(None), plain)
+        self.assertEqual(ap.look_gsettings(ap.told(None), plain), {})
+        mine = ap.look_words(dict(ap.look.DEFAULT, text="larger", motion="less"))
+        self.assertEqual(mine, ["1.3", "less"])
+        both = {"text-scaling-factor": 1.3, "enable-animations": False}
+        self.assertEqual(ap.look_gsettings(plain, mine), both)
+        self.assertEqual(ap.look_gsettings(ap.told("1.3 less\n"), mine), {})
+        self.assertEqual(ap.look_gsettings(mine, ["1", "less"]), {"text-scaling-factor": 1.0})
 
     def test_qt_file(self):
         from duosettings import appearance as ap

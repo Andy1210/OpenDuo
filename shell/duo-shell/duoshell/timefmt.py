@@ -40,6 +40,13 @@ def date_long(day="%-d"):
     return "%A, " + day + " %B"
 
 
+def day_month():
+    """The day and the month's name, in the locale's order (beside the
+    weekday on its own)."""
+    without_year = full_date_formats()[1]
+    return without_year.replace("%A,", "").replace(", %A", "").replace("%A", "").strip()
+
+
 # The full date with the weekday, the way each language of the generated
 # locales writes it: (with the year,
 # without it). GLib.DateTime.format / strftime strings; %B is the month's

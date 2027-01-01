@@ -6,7 +6,8 @@ Wayland app id (`foot`, `org.gnome.TextEditor`) is matched to a desktop file
 by id, then by StartupWMClass, then by the executable's name; a window
 nothing matches still shows (by its app id, with a generic icon).
 
-The pinned list lives in ~/.config/duo-shell/dock.json ({"pinned": [...]}).
+The pinned lists live in ~/.config/duo-shell/dock.json: "pinned", and once
+used "separate" and "shared" (Lists).
 """
 
 import json
@@ -23,6 +24,10 @@ DEFAULT_PINNED = [
     "org.gnome.Epiphany.desktop",
 ]
 MAX_DEFAULT = 4
+# Windows that only ask something and go again (duo-screencast's chooser).
+QUESTIONS = ("org.duo2os.ScreencastChooser",)
+PANELS = ("DSI-1", "DSI-2")
+ONE_LIST = ("same", "left", "right")  # the modes with the one "same" list
 
 
 def config_path():
@@ -34,24 +39,98 @@ def default_pinned(available):
     return [d for d in DEFAULT_PINNED if d in available][:MAX_DEFAULT]
 
 
-def load_pinned(path, available):
-    """The saved list (apps no longer installed dropped), else the defaults."""
+class Lists:
+    """The docks' pinned apps. Each mode of Settings > Appearance keeps its
+    own arrangement, so changing the mode loses none:
+
+    - same: one list, on both panels;
+    - separate: a list for each panel;
+    - shared: the list of the one wide dock;
+    - left, right (a dock on that display only): the "same" list.
+
+    A mode used for the first time starts from the "same" list. Whatever is
+    no panel of the phone (a desk's taskbar) shows the "same" list. An app
+    that is not installed now keeps its place in the file."""
+
+    def __init__(self, same, separate=None, shared=None):
+        self.same = list(same)
+        self.separate = {k: list(v) for k, v in (separate or {}).items()}
+        self.shared = None if shared is None else list(shared)
+
+    def of(self, mode, output, available=None):
+        """What the dock on `output` pins (only the installed ones)."""
+        if is_external(output) or mode in ONE_LIST:
+            pinned = self.same
+        elif mode == "shared":
+            pinned = self.same if self.shared is None else self.shared
+        else:
+            pinned = self.separate.get(output, self.same)
+        return [d for d in pinned if available is None or d in available]
+
+    def put(self, mode, output, pinned):
+        if is_external(output) or mode in ONE_LIST:
+            if mode not in ONE_LIST:
+                self.freeze(mode)
+            self.same = list(pinned)
+        elif mode == "shared":
+            self.shared = list(pinned)
+        else:
+            self.freeze(mode)
+            self.separate[output] = list(pinned)
+
+    def freeze(self, mode):
+        """The mode in use has its own list from now on: a later change of
+        the "same" list (or of the other panel's) does not reach it."""
+        if mode == "shared" and self.shared is None:
+            self.shared = list(self.same)
+        if mode == "separate":
+            for panel in PANELS:
+                self.separate.setdefault(panel, list(self.same))
+
+    def toggle(self, mode, output, desktop_id):
+        """Pin (at the end) or unpin; whether it is pinned now."""
+        pinned = toggle_pin(self.of(mode, output), desktop_id)
+        self.put(mode, output, pinned)
+        return desktop_id in pinned
+
+
+def _names(value):
+    """A saved list, or None when it is none."""
+    if not isinstance(value, list):
+        return None
+    return list(dict.fromkeys(d for d in value if isinstance(d, str)))
+
+
+def load_lists(path, available):
+    """The saved lists, else the defaults. A file of an older version has
+    only "pinned", the list every mode starts from."""
+    data = None
     try:
         with open(path) as f:
             data = json.load(f)
-        pinned = data.get("pinned")
-        if isinstance(pinned, list):
-            return [d for d in pinned if isinstance(d, str) and d in available]
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError):
         pass
-    return default_pinned(available)
+    data = data if isinstance(data, dict) else {}
+    same = _names(data.get("pinned"))
+    separate = data.get("separate") if isinstance(data.get("separate"), dict) else {}
+    separate = {k: _names(v) for k, v in separate.items()}
+    return Lists(
+        default_pinned(available) if same is None else same,
+        {k: v for k, v in separate.items() if v is not None},
+        _names(data.get("shared")),
+    )
 
 
-def save_pinned(path, pinned):
+def save_lists(path, lists):
+    data = {"pinned": lists.same}
+    if lists.separate:
+        data["separate"] = lists.separate
+    if lists.shared is not None:
+        data["shared"] = lists.shared
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".new"
     with open(tmp, "w") as f:
-        json.dump({"pinned": list(pinned)}, f, indent=2)
+        json.dump(data, f, indent=2)
         f.write("\n")
     os.replace(tmp, path)
 
@@ -61,6 +140,75 @@ def toggle_pin(pinned, desktop_id):
     if desktop_id in pinned:
         return [d for d in pinned if d != desktop_id]
     return list(pinned) + [desktop_id]
+
+
+# -- one dock across both panels --------------------------------------------------
+
+
+def in_view(state):
+    """The phone's panels in front of the user as panels: lit (both, when
+    nothing is), and neither laptop mode's keyboard nor its desk."""
+    lit = (state or {}).get("lit") or []
+    return [
+        p
+        for p in PANELS
+        if (p in lit or not any(q in lit for q in PANELS))
+        and not is_desk(state, p)
+        and not is_laptop_keys(state, p)
+    ]
+
+
+def order(layout):
+    """(first, second, side by side) of the two panels: left and right, or
+    upper and lower; in their own order while their places are not known."""
+    if any(p not in layout for p in PANELS):
+        return (*PANELS, False)
+    a, b = PANELS
+    ax, aw, bx, bw = layout[a][0], layout[a][2], layout[b][0], layout[b][2]
+    if ax + aw <= bx:
+        return a, b, True
+    if bx + bw <= ax:
+        return b, a, True
+    return (*sorted(PANELS, key=lambda p: layout[p][1]), False)
+
+
+def place(mode, wants, layout, in_use, view=PANELS):
+    """How each panel shows its dock, from `wants` ({panel: "home",
+    "overview" or None}, what dockmodel.wanted says), the panels' places
+    ({panel: (x, y, w, h)}) and the panel in use. A dict panel -> "whole",
+    "left", "right" or None (no dock there).
+
+    "left" and "right" have it on that display only (the upper one is the
+    left one), unless the other is alone in `view` (in_view).
+
+    The shared dock: with both panels showing one
+    side by side, each shows its half; one above the other, there is one dock,
+    on the panel in use; with one panel lit, or a window on the other, that
+    one has it all."""
+    out = {p: "whole" if w else None for p, w in wants.items()}
+    if mode in ("left", "right") and len(view) == 2:
+        first, second, _beside = order(layout)
+        out.update({p: None for p in (second if mode == "left" else first,) if p in out})
+        return out
+    both = [p for p in PANELS if out.get(p)]
+    if mode != "shared" or len(both) < 2 or any(p not in layout for p in both):
+        return out
+    first, second, beside = order(layout)
+    if beside:
+        out[first], out[second] = "left", "right"
+    else:
+        a, b = both
+        out[a if in_use not in both else b if in_use == a else a] = None
+    return out
+
+
+def part(entries, side):
+    """The entries of a half of the shared dock (all of them on a whole one).
+    The left half takes one more: the Apps button is at the right's end."""
+    if side not in ("left", "right"):
+        return list(entries)
+    cut = (len(entries) + 2) // 2
+    return entries[:cut] if side == "left" else entries[cut:]
 
 
 def match_app(app_id, index):
@@ -130,6 +278,64 @@ def items(pinned, windows, index):
     return out
 
 
+def _shows(window, panel):
+    """Whether a window that is not set aside takes (part of) a panel."""
+    place = window.get("placement")
+    if window.get("minimized") or window.get("accessory") or window.get("small"):
+        return False
+    return place == "span" or (isinstance(place, dict) and place.get("output") == panel)
+
+
+def remember(places, state):
+    """`places` ({app_id: panel}) with where the apps are now; an app across
+    both panels keeps the one it had."""
+    out = dict(places)
+    for w in (state or {}).get("windows") or []:
+        place = w.get("placement")
+        if w.get("app_id") and isinstance(place, dict) and place.get("output") in PANELS:
+            out[w["app_id"]] = place["output"]
+    return out
+
+
+def target(choice, dock, tapped, state, app_id, last=None):
+    """The panel an app opens on when it is tapped in the dock on `tapped`;
+    None: it runs and comes to the front where it is.
+
+    `choice` (Settings > Appearance): "tapped", the display that was tapped (a
+    running app comes over); "free", the one with nothing on it, else as
+    "last"; "last", where the app was (`last`), else the tapped one; "auto":
+    the tapped one where both displays have a dock, else "free"."""
+    view = in_view(state)
+    if tapped not in view:
+        return tapped  # a desk's own, or nothing known
+    if choice == "auto":
+        choice = "tapped" if dock in ("same", "separate") else "free"
+    windows = (state or {}).get("windows") or []
+    mine = [w for w in windows if app_id and w.get("app_id") == app_id]
+    if len(view) < 2 or choice == "tapped":
+        return tapped
+    if mine:
+        return None
+    if choice == "free":
+        free = [p for p in view if not any(_shows(w, p) for w in windows)]
+        if len(free) == 1:
+            return free[0]
+    return last if last in view else tapped
+
+
+def window_for(state, app_id, panel):
+    """(the app's window to show on `panel`, whether it has to move there):
+    the newest one already there or across both, else the newest one."""
+    mine = [w for w in (state or {}).get("windows") or [] if w.get("app_id") == app_id]
+    for w in reversed(mine):
+        place = w.get("placement")
+        if w.get("small"):
+            return w["id"], False  # it floats: to the front where it lies
+        if place == "span" or (isinstance(place, dict) and place.get("output") == panel):
+            return w["id"], False
+    return (mine[-1]["id"], True) if mine else (None, False)
+
+
 def is_external(output):
     """An external display (a monitor or a TV on the USB-C port), not one of
     the phone's panels (DSI-1, DSI-2)."""
@@ -169,8 +375,8 @@ def is_laptop_keys(state, output):
 
 def windows_on(windows, output, state=None):
     """The windows a dock lists: on a desk only its own (the desk's
-    taskbar), on a panel all of them."""
-    windows = windows or []
+    taskbar), on a panel all of them. A question is no app."""
+    windows = [w for w in windows or [] if w.get("app_id") not in QUESTIONS]
     if not (is_external(output) or is_desk(state, output)):
         return windows
     return [

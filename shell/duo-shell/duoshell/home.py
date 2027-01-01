@@ -3,13 +3,16 @@
 A wlr-layer-shell surface on the BACKGROUND layer of each panel (below every
 window: it shows where no window is, so "home" is duo-wc setting the panel's
 windows aside, a long swipe up from the bottom edge). Pages of app icons
-(Adw.Carousel: swipe sideways; dots below), the first one with the widgets
-above its icons: the clock and the date, the weather (GNOME Weather's first
-place) and the battery. The dock stands at the bottom (dock.py, mode
+(Adw.Carousel: swipe sideways; dots below), the first one of the left
+panel with the widgets above its icons: the clock and the date, the weather (GNOME Weather's first
+place) and the next event of the calendars (agenda.py), or the battery while
+there is none. The dock stands at the bottom (dock.py, mode
 "home").
 
 - **tap** an icon: the app starts on this panel;
-- **touch and hold** an icon (or the empty page): edit mode. The icons
+- **touch and hold** an icon: its menu (appmenu.py), while the finger is
+  still down; moving on from there carries the icon. "Edit home screen" in
+  the menu, or holding the empty page: edit mode. The icons
   show a remove badge, and one can be carried to another place, to another
   page (held at the page's left or right edge, the page turns; past the last
   page a new one starts) and is put down where the finger lets go. "Done",
@@ -27,19 +30,84 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from gi.repository import Gtk4LayerShell as LayerShell  # noqa: E402
 
+from . import agendamodel, appmenu, deskmodel, homemodel, status, timefmt, wc  # noqa: E402
 from . import apps as applist  # noqa: E402
-from . import deskmodel, homemodel, status, timefmt, wc  # noqa: E402
 from .i18n import _  # noqa: E402
 from .wallpicture import WallPicture  # noqa: E402
+from .widgets import app_plate, set_icon  # noqa: E402
 
-DOCK_RESERVE = 92
+DOCK_RESERVE = 104  # the dock's 86 px, 14 below it
 # The status bar's height (bar.py): the home surface covers the whole panel
 # (its wallpaper under the bar too) and keeps this much free at the top.
 BAR_HEIGHT = 48
 LONG_PRESS_MS = 450
 PICK_SLOP = 10
+CARRY_SLOP = 18  # from where the finger was when the menu came
 FLIP_MS = 550
-ICON = 56
+ICON = 62
+
+
+def event_day(event):
+    """ "Today", "Tomorrow", or the weekday."""
+    day = agendamodel.day_of(event, GLib.get_real_time() / 1e6)
+    if day == "today":
+        return _("Today")
+    if day == "tomorrow":
+        return _("Tomorrow")
+    return GLib.DateTime.new_from_unix_local(int(event["start"])).format("%A") or ""
+
+
+def event_time(event):
+    """ "10:30 - 11:00", or "All day"."""
+    if event["all_day"]:
+        return _("All day")
+    start, end = (
+        GLib.DateTime.new_from_unix_local(int(event[k])).format(timefmt.hm()) or ""
+        for k in ("start", "end")
+    )
+    return start if start == end else "%s - %s" % (start, end)
+
+
+class _Card(Gtk.Button):
+    """A widget of the first page: a large line with a small one under it, an
+    icon beside or a small line over them. Set only what changed: the page
+    is not drawn again for a minute's tick."""
+
+    def __init__(self, css, on_tap):
+        super().__init__()
+        self.shown = None
+        self.add_css_class("home-card")
+        self.add_css_class(css)
+        self.set_can_focus(False)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        text.set_valign(Gtk.Align.CENTER)
+        text.set_hexpand(True)
+        self.over, self.main, self.sub = (Gtk.Label(xalign=0) for _i in range(3))
+        for label, name in ((self.over, "over"), (self.main, "main"), (self.sub, "sub")):
+            label.add_css_class("card-" + name)
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            text.append(label)
+        self.icon = Gtk.Image()
+        self.icon.set_pixel_size(40)
+        row.append(text)
+        row.append(self.icon)
+        self.set_child(row)
+        self.connect("clicked", lambda _b: on_tap())
+
+    def show(self, icon, main, sub, over="", words=False):
+        """`words`: the large line is a title, not a figure."""
+        if self.shown == (icon, main, sub, over, words):
+            return
+        self.shown = (icon, main, sub, over, words)
+        self.main.set_label(main)
+        self.sub.set_label(sub)
+        self.over.set_label(over)
+        self.over.set_visible(bool(over))
+        (self.add_css_class if words else self.remove_css_class)("words")
+        self.icon.set_visible(icon is not None)
+        if icon is not None:
+            set_icon(self.icon, icon)
 
 
 class HomeScreen(Gtk.Window):
@@ -49,6 +117,7 @@ class HomeScreen(Gtk.Window):
         self.monitor = monitor
         self.editing = False
         self.press = None
+        self.swiped = False  # the finger of this touch went across the page
         self.carry = None
         self.flip_timer = None
         self.pages = []
@@ -188,7 +257,7 @@ class HomeScreen(Gtk.Window):
     def set_wallpaper(self, texture, dim, mode="same"):
         """The picture (a Gdk.Texture of the whole picture, this panel's part
         cut as it is drawn, `mode` same or span) and the per cent of black over
-        it; None = the default gradient."""
+        it; None = none (set_ground says what is there then)."""
         if texture is None:
             self.wall.set_picture(None, mode)
             self.wall.set_visible(False)
@@ -201,6 +270,10 @@ class HomeScreen(Gtk.Window):
             % (max(0, min(100, dim)) / 100.0)
         )
         self.veil.set_visible(dim > 0)
+
+    def set_ground(self, black):
+        """Without a picture: plain black, or the palette's dark gradient."""
+        (self.add_css_class if black else self.remove_css_class)("black")
 
     def connector(self):
         return self.monitor.get_connector()
@@ -369,14 +442,15 @@ class HomeScreen(Gtk.Window):
         self.pages = []
         _index, infos = self.shell.app_index()
         for p, apps in enumerate(self._layout()):
-            columns, _rows = homemodel.grid_shape(p, self.landscape)
-            beside = p == 0 and self.landscape
+            widgets = homemodel.has_widgets(self.connector(), p)
+            columns, _rows = homemodel.grid_shape(p, self.landscape, self.connector())
+            beside = widgets and self.landscape
             page = Gtk.Box(
                 orientation=Gtk.Orientation.HORIZONTAL if beside else Gtk.Orientation.VERTICAL
             )
             page.add_css_class("home-page")
             page.set_hexpand(True)
-            if p == 0:
+            if widgets:
                 page.append(self._header(stacked=beside))
             grid = Gtk.Grid()
             grid.set_hexpand(True)
@@ -386,7 +460,7 @@ class HomeScreen(Gtk.Window):
             grid.set_vexpand(True)
             grid.set_valign(Gtk.Align.FILL)
             cells = []
-            for i in range(homemodel.capacity(p)):
+            for i in range(homemodel.capacity(p, self.connector())):
                 app = apps[i] if i < len(apps) else None
                 cell = self._cell(app, infos.get(app) if app else None)
                 grid.attach(cell, i % columns, i // columns, 1, 1)
@@ -417,19 +491,14 @@ class HomeScreen(Gtk.Window):
         return False
 
     def _cell(self, app, info):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         box.add_css_class("home-cell")
         box.set_valign(Gtk.Align.CENTER)
         if app is None:
             box.set_size_request(-1, 96)
             return box
         icon_box = Gtk.Overlay()
-        image = Gtk.Image()
-        if info is not None and info.get_icon() is not None:
-            image.set_from_gicon(info.get_icon())
-        else:
-            image.set_from_icon_name("application-x-executable")
-        image.set_pixel_size(ICON)
+        image = app_plate(info, ICON)
         image.add_css_class("home-icon")
         icon_box.set_child(image)
         icon_box.set_halign(Gtk.Align.CENTER)
@@ -454,16 +523,21 @@ class HomeScreen(Gtk.Window):
         label.set_lines(2)
         label.set_ellipsize(Pango.EllipsizeMode.END)
         label.set_max_width_chars(10)
-        # As wide at its minimum as at its natural size: a wrapping label is
-        # otherwise taller at its minimum width (more lines) than at its
-        # natural one, the page's minimum height came out larger than its
-        # natural height, and GTK warned at every layout ("Trying to measure
-        # HomeScreen for height of 686, but it needs at least 707").
-        label.set_width_chars(10)
         label.set_justify(Gtk.Justification.CENTER)
         label.add_css_class("home-label")
+        label.set_valign(Gtk.Align.START)
+        # Room for two lines under every icon, and always as wide: a name that
+        # takes one line in a wide cell and two in a narrow one otherwise makes
+        # the page's least height more than its height as laid out, and GTK
+        # warns at every layout ("Trying to measure HomeScreen for height of
+        # 676, but it needs at least 697"). The icons of a row stand level too.
+        room = Gtk.Label(label="\n", width_chars=10, max_width_chars=10)
+        room.add_css_class("home-label")
+        name_box = Gtk.Overlay()
+        name_box.set_child(room)
+        name_box.add_overlay(label)
         box.append(icon_box)
-        box.append(label)
+        box.append(name_box)
         box.update_property([Gtk.AccessibleProperty.LABEL], [name])
         click = Gtk.GestureClick()
         click.connect("released", lambda g, n, x, y: self._tapped(app, info))
@@ -501,56 +575,19 @@ class HomeScreen(Gtk.Window):
             homogeneous=True,
         )
         cards.add_css_class("home-cards")
-
-        self.weather_icon = Gtk.Image()
-        self.weather_icon.set_pixel_size(30)
-        self.weather_main = Gtk.Label(xalign=0)
-        self.weather_main.add_css_class("card-main")
-        self.weather_sub = Gtk.Label(xalign=0)
-        self.weather_sub.add_css_class("card-sub")
-        self.weather_sub.set_ellipsize(Pango.EllipsizeMode.END)
-        weather = self._card(
-            self.weather_icon,
-            self.weather_main,
-            self.weather_sub,
-            lambda: self.launch_card("weather"),
-        )
-
-        self.battery_icon = Gtk.Image()
-        self.battery_icon.set_pixel_size(30)
-        self.battery_main = Gtk.Label(xalign=0)
-        self.battery_main.add_css_class("card-main")
-        self.battery_sub = Gtk.Label(xalign=0)
-        self.battery_sub.add_css_class("card-sub")
-        battery = self._card(
-            self.battery_icon,
-            self.battery_main,
-            self.battery_sub,
-            lambda: self.launch_card("battery"),
-        )
-        cards.append(weather)
-        cards.append(battery)
+        self.weather_card = _Card("weather", lambda: self.launch_card("weather"))
+        # The next event, or the battery while there is none.
+        self.second_card = _Card("event", lambda: self.launch_card(self.second))
+        self.second = "battery"
+        cards.append(self.weather_card)
+        cards.append(self.second_card)
         header.append(cards)
         self.header = header
         return header
 
-    def _card(self, icon, main, sub, on_tap):
-        card = Gtk.Button()
-        card.add_css_class("home-card")
-        card.set_can_focus(False)
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        text.set_valign(Gtk.Align.CENTER)
-        text.append(main)
-        text.append(sub)
-        row.append(icon)
-        row.append(text)
-        card.set_child(row)
-        card.connect("clicked", lambda _b: on_tap())
-        return card
-
     def update_widgets(self):
-        """The clock, the weather and the battery (from the shell's state)."""
+        """The clock, the weather and the next event or the battery (from the
+        shell's state)."""
         if self.header is None:
             return
         now = GLib.DateTime.new_now_local()
@@ -559,34 +596,51 @@ class HomeScreen(Gtk.Window):
         weather = self.shell.weather
         if weather is not None and weather.place_set:
             main, sub = weather.lines
-            self.weather_main.set_label(main)
-            self.weather_sub.set_label(sub or _("Weather"))
-            self.weather_icon.set_from_icon_name(weather.icon)
+            self.weather_card.show(weather.icon, main, sub or _("Weather"))
         else:
-            self.weather_main.set_label(_("Weather"))
-            self.weather_sub.set_label(_("Add a place"))
-            self.weather_icon.set_from_icon_name("weather-few-clouds-symbolic")
+            self.weather_card.show(
+                "weather-few-clouds-symbolic", _("Weather"), _("Add a place"), words=True
+            )
+        agenda = getattr(self.shell, "agenda", None)
+        event = agenda.event if agenda is not None else None
+        if event is not None:
+            self.second = "event"
+            self.second_card.show(
+                None, event["title"] or _("Event"), event_time(event), event_day(event), words=True
+            )
+            return
+        self.second = "battery"
         percent, state = self.shell.state.get("battery") or (None, None)
-        self.battery_icon.set_from_icon_name(status.battery_icon(percent, state))
-        self.battery_main.set_label(_("%d%%") % percent if percent is not None else "--")
-        charging = state in ("Charging", "Full")
-        self.battery_sub.set_label(_("Charging") if charging else _("Battery"))
+        self.second_card.show(
+            status.battery_icon(percent, state),
+            _("%d%%") % percent if percent is not None else "--",
+            _("Charging") if state in ("Charging", "Full") else _("Battery"),
+        )
 
     # -- launching ------------------------------------------------------------------
 
+    def _no_tap(self):
+        """A release that is no tap: icons being moved, or a finger that went
+        across the page. GTK's click gesture tells a release over the same
+        icon even when the finger moved on the way (seen on a home screen of
+        one page, where nothing else takes the swipe)."""
+        return self.editing or self.carry is not None or self.swiped
+
     def _tapped(self, app, info):
-        if self.editing or self.carry is not None:
+        if self._no_tap():
             return
         self.launch_info(app, info)
 
     def _clock_tapped(self):
-        if self.editing or self.carry is not None:
+        if self._no_tap():
             return
         self.shell.open_alarms(self.connector())
 
     def launch_card(self, card):
         """A widget tapped: its app, on its page when it has one
         (homemodel.CARDS: the battery card opens Settings' Battery page)."""
+        if self._no_tap():
+            return
         desktop_id, action = homemodel.CARDS[card]
         _index, infos = self.shell.app_index()
         self.launch_info(desktop_id, infos.get(desktop_id), action)
@@ -594,26 +648,9 @@ class HomeScreen(Gtk.Window):
     def launch_info(self, app, info, action=None):
         if info is None:
             return
-        self.shell.expect_window(self.connector(), app)
-        context = self.get_display().get_app_launch_context()
-        try:
-            if (
-                action
-                and isinstance(info, Gio.DesktopAppInfo)
-                and action in (info.list_actions() or [])
-            ):
-                # The desktop file's action (e.g. `duo-settings battery`),
-                # with the same launch context: the window comes here.
-                info.launch_action(action, context)
-            else:
-                info.launch([], context)
-            print(
-                "duo-shell: home launched %s%s on %s"
-                % (app, " (%s)" % action if action else "", self.connector()),
-                flush=True,
-            )
-        except GLib.Error as e:
-            print("duo-shell: launching %s failed: %s" % (app, e.message), flush=True)
+        if not isinstance(info, Gio.DesktopAppInfo) or action not in (info.list_actions() or []):
+            action = None
+        self.shell.launch_on(self.connector(), info, action)
 
     # -- editing --------------------------------------------------------------------
 
@@ -631,7 +668,16 @@ class HomeScreen(Gtk.Window):
         self.populate()
 
     def remove_app(self, app):
-        self.shell.set_home_layout(homemodel.remove(self.shell.home_layout, app))
+        """Off the home screen, with a way back while nothing else moved."""
+        before = self.shell.home_layout
+        after = homemodel.remove(before, app)
+        self.shell.set_home_layout(after)
+
+        def back():
+            if self.shell.home_layout is after:
+                self.shell.set_home_layout(before)
+
+        self.shell.undo.offer(self.connector(), _("Icon removed from the home screen"), back)
 
     def _hit(self, x, y):
         """(page, index, app, cell) under a point of `main`, or None."""
@@ -646,7 +692,16 @@ class HomeScreen(Gtk.Window):
         return None
 
     def _begin(self, gesture, x, y):
-        self.press = {"x": x, "y": y, "hit": self._hit(x, y), "moved": False, "timer": None}
+        self.swiped = False
+        self.press = {
+            "x": x,
+            "y": y,
+            "hit": self._hit(x, y),
+            "moved": False,
+            "timer": None,
+            "at": (0, 0),  # the finger, from where it went down
+            "menu": None,  # where it was when the app's menu came
+        }
         if not self.editing:
             self.press["timer"] = GLib.timeout_add(LONG_PRESS_MS, self._long_press, gesture)
 
@@ -658,26 +713,49 @@ class HomeScreen(Gtk.Window):
         if press["moved"]:
             return False
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-        press["moved"] = True  # no tap on the release
-        # What was under the finger when it went down (the page is built
-        # anew for the edit mode).
+        press["moved"] = self.swiped = True  # no tap on the release
         hit = press["hit"]
-        self.set_editing(True)
-        if hit is not None and hit[2] is not None:
-            self._pick_up(hit[2], press["x"], press["y"])
+        if hit is None or hit[2] is None:
+            self.set_editing(True)
+            return False
+        press["menu"] = press["at"]
+        self.app_menu(hit[2], hit[3])
         return False
+
+    def app_menu(self, app, cell):
+        """An icon held: the app's menu. This surface goes under the status
+        bar too, the menu's begins below it."""
+        self.shell.open_app_menu(
+            self.connector(),
+            app,
+            None,
+            appmenu.anchor_of(cell, 0, -BAR_HEIGHT),
+            extra={"edit-home": lambda: self.set_editing(True)},
+        )
 
     def _update(self, gesture, dx, dy):
         press = self.press
         if press is None:
             return
         x, y = press["x"] + dx, press["y"] + dy
+        press["at"] = (dx, dy)
         if self.carry is not None:
             self._carry_to(x, y)
+            return
+        if press["menu"] is not None:
+            mx, my = press["menu"]
+            if ((dx - mx) ** 2 + (dy - my) ** 2) ** 0.5 > CARRY_SLOP:
+                # Held, then moved: the icon comes along. What was under the
+                # finger is taken before the page is built anew.
+                press["menu"] = None
+                self.shell.close_app_menu(self.connector())
+                self.set_editing(True)
+                self._pick_up(press["hit"][2], x, y)
             return
         far = (dx * dx + dy * dy) ** 0.5 > PICK_SLOP
         if not far:
             return
+        self.swiped = True
         if not press["moved"]:
             press["moved"] = True
             if press["timer"] is not None:
@@ -705,12 +783,7 @@ class HomeScreen(Gtk.Window):
     def _pick_up(self, app, x, y):
         _index, infos = self.shell.app_index()
         info = infos.get(app)
-        image = Gtk.Image()
-        if info is not None and info.get_icon() is not None:
-            image.set_from_gicon(info.get_icon())
-        else:
-            image.set_from_icon_name("application-x-executable")
-        image.set_pixel_size(ICON + 12)
+        image = app_plate(info, ICON + 12)
         image.add_css_class("home-floating")
         self.floating.put(image, x - (ICON + 12) / 2, y - (ICON + 12) / 2)
         self.carry = {"app": app, "widget": image, "slot": None}
@@ -735,7 +808,7 @@ class HomeScreen(Gtk.Window):
         ok, bounds = grid.compute_bounds(self.main)
         if not ok:
             return
-        columns, rows = homemodel.grid_shape(page, self.landscape)
+        columns, rows = homemodel.grid_shape(page, self.landscape, self.connector())
         slot = homemodel.slot_at(
             x - bounds.get_x(),
             y - bounds.get_y(),

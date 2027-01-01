@@ -44,6 +44,9 @@ CATEGORY_EVENTS = {
     "email.arrived": "message-new-email",
     "x-gnome.alarm": "alarm-clock-elapsed",
 }
+# One short pulse (0.65 for 20 ms in this phone's theme, no sound): a
+# window being carried has reached a place where it can be put down.
+TICK_EVENT = "window-close"
 URGENCY_LOW, URGENCY_NORMAL, URGENCY_CRITICAL = 0, 1, 2
 
 

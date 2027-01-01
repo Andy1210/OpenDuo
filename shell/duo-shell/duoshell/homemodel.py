@@ -7,8 +7,10 @@ Apps are named by their desktop file id. The layout lives in
     {"panels": {"DSI-1": [["org.gnome.TextEditor.desktop", ...], [...]],
                 "DSI-2": [[...]]}}
 
-The first page of a panel has the widgets (clock, weather, battery) above
-its icons, so it holds fewer of them ([`capacity`]). Pages fill in order: an
+The first page of the left panel has the widgets (clock, weather, next event)
+above its icons, so it holds fewer of them ([`capacity`]). The other panel
+never has them, also when it is the one in use: its icons would move down as
+they came (the status bar has the time and the battery there, barmodel). Pages fill in order: an
 icon pushed off a full page goes to the next one, empty pages at the end go
 away (one page always stays).
 """
@@ -16,6 +18,7 @@ away (one page always stays).
 import json
 import os
 
+NO_WIDGETS = "DSI-2"  # the right panel
 COLUMNS = 4
 FIRST_ROWS = 3
 ROWS = 5
@@ -56,6 +59,7 @@ DEFAULTS = {
 # page (the desktop file's "battery" action: `duo-settings battery`).
 CARDS = {
     "weather": ("org.gnome.Weather.desktop", None),
+    "event": ("org.gnome.Calendar.desktop", None),
     "battery": ("org.duo2os.Settings.desktop", "battery"),
 }
 
@@ -65,23 +69,27 @@ def config_path():
     return os.path.join(base, "duo-shell", "home.json")
 
 
-def capacity(page):
-    """How many icons page `page` (0 = the first) holds."""
-    return COLUMNS * (FIRST_ROWS if page == 0 else ROWS)
+def has_widgets(panel, page=0):
+    return page == 0 and panel != NO_WIDGETS
 
 
-def grid_shape(page, landscape=False):
+def capacity(page, panel=None):
+    """How many icons page `page` (0 = the first) of a panel holds."""
+    return COLUMNS * (FIRST_ROWS if has_widgets(panel, page) else ROWS)
+
+
+def grid_shape(page, landscape=False, panel=None):
     """(columns, rows) of page `page`'s icon grid; icon i of the page sits
     at (i % columns, i // columns). The pages hold as many icons either
     way (capacity): a rotation only lays them out again."""
-    if page == 0:
+    if has_widgets(panel, page):
         return COLUMNS, FIRST_ROWS
     if landscape:
         return LANDSCAPE_COLUMNS, LANDSCAPE_ROWS
     return COLUMNS, ROWS
 
 
-def normalize(pages):
+def normalize(pages, panel=None):
     """Pages that fit: duplicates (the later ones) and empty pages go, the
     overflow of a page goes on at the start of the next one; at least one
     page stays."""
@@ -97,12 +105,12 @@ def normalize(pages):
     out, carry = [], []
     for page in clean:
         page, carry = carry + page, []
-        cap = capacity(len(out))
+        cap = capacity(len(out), panel)
         if len(page) > cap:
             page, carry = page[:cap], page[cap:]
         out.append(page)
     while carry:
-        cap = capacity(len(out))
+        cap = capacity(len(out), panel)
         out.append(carry[:cap])
         carry = carry[cap:]
     return out or [[]]
@@ -110,7 +118,7 @@ def normalize(pages):
 
 def default_layout(panels, available):
     """Each panel's first page from DEFAULTS (installed ones only)."""
-    return {p: normalize([[a for a in DEFAULTS.get(p, []) if a in available]]) for p in panels}
+    return {p: normalize([[a for a in DEFAULTS.get(p, []) if a in available]], p) for p in panels}
 
 
 def load(path, panels, available):
@@ -129,7 +137,8 @@ def load(path, panels, available):
                             [a for a in page if a in available]
                             for page in pages
                             if isinstance(page, list)
-                        ]
+                        ],
+                        panel,
                     )
     except (OSError, ValueError, AttributeError):
         pass
@@ -172,13 +181,13 @@ def move(layout, app, panel, page, index):
         pages.append([])
     target = pages[page]
     target.insert(max(0, min(index, len(target))), app)
-    return {name: normalize(pgs) for name, pgs in out.items()}
+    return {name: normalize(pgs, name) for name, pgs in out.items()}
 
 
 def remove(layout, app):
     """The layout without `app` (wherever it was)."""
     return {
-        p: normalize([[a for a in page if a != app] for page in pages])
+        p: normalize([[a for a in page if a != app] for page in pages], p)
         for p, pages in layout.items()
     }
 
@@ -190,7 +199,7 @@ def add(layout, panel, app):
     if any(app in page for page in pages):
         return layout
     for p, page in enumerate(pages):
-        if len(page) < capacity(p):
+        if len(page) < capacity(p, panel):
             return move(layout, app, panel, p, len(page))
     return move(layout, app, panel, len(pages), 0)
 

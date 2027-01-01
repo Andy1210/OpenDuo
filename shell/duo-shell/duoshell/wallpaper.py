@@ -2,7 +2,9 @@
 
 ~/.config/duo-shell/wallpaper.conf (key = value, written by Duo Settings):
 
-    source = default | file      default: the shell's dark gradient
+    source = default | black | file
+                                 default: the palette's dark gradient;
+                                 black: plain black
     file   = /path/to/picture    used when source = file
     mode   = same | span         same: the picture on each panel;
                                  span: one picture across both panels
@@ -81,8 +83,8 @@ def bing_current(directory=None):
 
 
 def resolve(conf, bing_directory=None):
-    """What to show: {"path": str | None, "mode": "same" | "span", "dim": 0-70}.
-    path None = the default look."""
+    """What to show: {"path": str | None, "mode": "same" | "span", "dim": 0-70,
+    "black": bool}. path None = no picture: plain black, or the default look."""
     mode = conf.get("mode", "same")
     if mode not in MODES:
         mode = "same"
@@ -100,7 +102,8 @@ def resolve(conf, bing_directory=None):
         candidate = conf.get("file", "")
         if candidate and os.path.isfile(candidate):
             path = candidate
-    return {"path": path, "mode": mode, "dim": dim, "caption": caption}
+    black = path is None and conf.get("source") == "black"
+    return {"path": path, "mode": mode, "dim": dim, "caption": caption, "black": black}
 
 
 def bing_caption(meta):

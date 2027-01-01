@@ -83,6 +83,11 @@ class Haptics:
         if mode is not None:
             self.set_mode(model.with_vibration(mode, not model.vibrates(mode)))
 
+    def tick(self):
+        """A finger reached something (hapticsmodel.TICK_EVENT)."""
+        if self.on:
+            self.trigger(model.TICK_EVENT)
+
     def trigger(self, event):
         if self.bus is None or not event:
             return

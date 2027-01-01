@@ -117,6 +117,21 @@ def main():
     Gio.bus_get_sync = real_get
     dev = page.bt.devices()[0]
 
+    # A search tells the signal strength over and over: the rows stay.
+    def device_told(**props):
+        page.bt.objects[PATH]["org.bluez.Device1"].update(props)
+        page.changed_soon()
+        spin(400)
+
+    rows = list(page.near_rows)
+    device_told(RSSI=-60)
+    if len(rows) != 1 or page.near_rows != rows:
+        failures.append("a new signal strength rebuilt the rows")
+    device_told(Name="Buds 2")
+    if [r.get_title() for r in page.near_rows] != ["Buds 2"]:
+        failures.append("a new name is not shown")
+    device_told(Name="Buds")
+
     page.pair(dev)
     bus.answer_pair("AuthenticationRejected")
     spin(500)

@@ -76,9 +76,10 @@ layouts Hungarian + English, completion on).
   **Grid or list** (2026-11-07, like Microsoft Launcher; `launchermodel.py`):
   the button left of the close button switches to an alphabetical list (the
   app's full name, a letter header over each section) with an **A-Z index**
-  down the right edge (22 px in from the glass: duo-wc's edge strip would
-  hold a touch there back as a possible back swipe): a tap or a scrub jumps
-  to that letter's section (a missing letter: the next one), a big letter
+  down the right edge, of the letters that have apps only (it takes a touch
+  up to the glass's edge, its letters stand 22 px in): a tap or a scrub puts
+  that letter's section at the top (the list has room under its last app, so
+  the last sections get there too), a big letter
   in an accent disc follows the finger; search filters both (the list hides
   its letters and the index while searching). The choice is
   `~/.config/duo-shell/launcher.conf` (`view = grid | list`), also in Duo
@@ -92,6 +93,8 @@ layouts Hungarian + English, completion on).
   panel's windows aside; on a panel that shows home already it is the app
   grid), a swipe that **stops and holds** opens duo-wc's task overview (the
   dock comes with it); with the quick menu down, any swipe up closes it.
+  **With the app grid (or a desk's app menu) open, any swipe up but the hold closes it**
+  and does nothing else; a long one while the grid is still closing brings it back.
   From the **top**, a swipe down opens the quick menu (over a fullscreen app
   too). From a **side**, inwards: back; when a shell surface is up on that
   panel duo-wc leaves it to the shell (`to: shell`): the quick menu, the
@@ -107,10 +110,17 @@ layouts Hungarian + English, completion on).
   the date (`timefmt`; a tap on them opens GNOME Clocks on its Alarms page,
   below), the **weather** (GNOME Weather's first place, through
   libgweather, every 30 min while lit; no place: "Add a place", a tap opens
-  Weather) and the **battery** (a tap opens Duo Settings on its Battery
-  page: the desktop file's `battery` action, `homemodel.CARDS`). The dock stands at its bottom (dock mode
+  Weather) and the **next event** of the calendars (`agenda.py`,
+  `agendamodel.py`: evolution-data-server through its GI, on a thread, a
+  week ahead; a tap opens Calendar), or while there is none the **battery**
+  (a tap opens Duo Settings on its Battery page: the desktop file's
+  `battery` action, `homemodel.CARDS`). The clock, the date and the labels
+  have a hard dark edge, so they read over a white picture too. The status
+  bar has no ground of its own over it. The dock stands at its bottom (dock mode
   `home`). Tap an icon: the app starts on this panel (`expect_window`, GTK's
-  launch context). **Touch and hold** an icon (or the page): edit mode, the
+  launch context). **Touch and hold** an icon: its menu (below); moving on
+  with the finger still down carries the icon. The menu's "Edit home screen",
+  or holding the empty page: edit mode, the
   icons get a remove badge and can be carried (to another slot, to another
   page by holding them at the page's edge; past the last page a new one),
   "Done" or Back ends it. **Swipe up** on a page: the app grid. Apps come
@@ -132,12 +142,21 @@ layouts Hungarian + English, completion on).
   copyright) and **Learn more**, which opens Bing's page in the default
   browser on this panel (`wallpaper.bing_caption`).
 - **Quick menu** (`quickmenu.py`), one per panel: an overlay surface over the
-  whole panel, keyboard none (the window's text field keeps the focus). Tiles,
-  **three to a row** (2026-11-13; two took most of a portrait panel: 7 rows of
-  68 px, now 5), blue = on; the title and its status line are centred on the
-  icon, an empty status line takes no room, and a line too long for the
-  ~164 px tile wraps to a second line (between words; inside a word only when
-  one word does not fit), ellipsized only past that (`tests/gtk_quick_tiles.py`
+  whole panel, keyboard none (the window's text field keeps the focus). One
+  solid sheet (`slide.py`, `slidemodel.py`): it follows the finger that pulls
+  the bar down, or comes by itself; only its position moves. It is kept up to
+  date while hidden and reads the system after the motion, so that opening it
+  builds nothing. On top the day, the date and round **Settings**, **Lock**
+  (with a PIN: the lock screen, then dark) and **Power** (Screen off,
+  Restart, Power off; the last two ask) buttons. Then the tiles
+  (`quickpages.WIDE`, `SMALL`, `MORE`): four wide ones with a status line,
+  four small ones, the seldom used ones behind **More**, which names those
+  that are on. On = the accent and a full pill, off = dark with tighter
+  corners; a small tile has a status line only when it is neither on nor
+  off. Under them the thick brightness and volume sliders (`slider.py`; the
+  volume is the volume keys' own, `volumeosd.VolumeKeys`), then the
+  notifications. A long line wraps to a second one, ellipsized only past that
+  (`tests/gtk_quick_tiles.py`
   below): **WiFi** (the radio, rfkill; "Off (hotspot
   on)" while the hotspot holds the WiFi client off, and a tap then asks the
   hotspot for it back instead of switching the radio), **Mobile data**
@@ -190,9 +209,16 @@ layouts Hungarian + English, completion on).
   and Panels -> Rotation & poses, Keyboard, Hinge gap -> Display, Laptop
   mode, Display -> External display; Airplane mode, Flashlight and Windows
   have none: a long press there is a tap), with `duo-settings PAGE` and the
-  launch context of the Settings button. Closed by the arrow
-  at the top, the handle at the bottom (both also by dragging up), a swipe
-  up from the bottom edge, Back, or the screen going off; it slides up.
+  launch context of the Settings button. Closed by a **swipe up anywhere on it** (`slide.follow_push`,
+  `slidemodel.push`): on a tile, a slider, the header or empty space the
+  sheet follows the finger from where the swipe is known (8 px, GTK's own
+  threshold) and nothing under it is pressed; let go, it leaves or comes back
+  by the finger's speed, at rest by its place (a quarter out closes), and a
+  finger catches it on its way. A sideways drag is the slider's or the
+  card's; while the list below can scroll it does, and the swipe begun at its
+  end closes. Also by the handle at the bottom, a swipe
+  up from the bottom edge, Back, or the screen going off. The app grid does
+  the same downwards from the top of its list.
   **Without a touch** (tests, screenshots; 2026-11-13, `shellbus.py`): the
   shell owns `org.duo2os.Shell` on the **system** bus, and root may call
   `OpenQuickMenu(output)` (the swipe's own `Shell.open_quick`) and
@@ -205,6 +231,36 @@ layouts Hungarian + English, completion on).
   own the name and only root call it, and the shell checks the caller's uid
   again (`GetConnectionUnixUser`). Without the policy the name is not had and
   the shell logs it.
+- **Screenshots and recordings** (`shots.py`, `shotsmodel.py`): the tiles
+  Screenshot and Record screen, duo-wc's `screenshot_keys` (the power key and
+  volume down together; a step volume down made first is taken back) and the
+  pen's button. A screenshot is of the panel it was asked on, or of both where the
+  window in front lies over both; the recorder is duo-screencast's
+  (docs/SCREENCAST.md). While it runs the status bar shows for how long, and a tap
+  there ends it. The notification of the file opens it or moves it to the
+  wastebasket.
+- **The gestures, once** (`tourmodel.py`, `tour.py`): a card of six pages after the first unlocking,
+  over a home screen still in use, so each can be tried; duo-wc's `edge_swipe` event of the page's
+  own gesture goes on to the next. Done or skipped leaves `~/.local/state/duo-shell/tour-done`;
+  Settings asks again with `~/.config/duo2/show-tour`.
+- **App pairs** (`pairmodel.py`, `pairs.py`, `main.open_pair`): "Pair with another app" in an app's
+  menu opens the app grid to pick the second one. A pair is a desktop file of its own
+  (`~/.local/share/applications/openduo-pair-*.desktop`, its apps in `X-OpenDuo-Pair`) with a
+  picture of both icons, so the home screen, the dock and the search have it like any app. The app
+  held keeps its display; its menu has "Swap the displays" and "Delete this pair". A running app
+  comes over, one not running is started; duo-wc's launch hint knows one window, so each new one is
+  moved to its panel when it comes.
+- **Undo** (`undo.py`): a pill at the bottom of the panel for 5 s after a
+  notification is closed in the list ("Clear all" too) or an icon leaves the home screen or the
+  dock. The app hears `NotificationClosed` only when the pill is gone.
+- **Media controls** (`media.py`, `mediamodel.py`, `mediacard.py`): the MPRIS players
+  on the session bus, nothing polled. The quick menu has a card of the one that
+  plays (of several the one that began last, else the one paused last): cover,
+  title, who, previous / play or pause / next; a tap on it brings the player's
+  window forward. The lock screen has the same under the date (its keypad moves
+  down for it), sent over the call card's channel; only the three buttons come
+  back. A cover is shown only when it is a file here, and what is played is never
+  logged. `tests/media_bus.py` tries the watcher on a real bus.
 - **Notifications** (`notifications.py`, `notifystore.py`):
   `org.freedesktop.Notifications` on the session bus (spec 1.2: actions,
   body, persistence, icons; `ActionInvoked`, `ActivationToken`,
@@ -241,9 +297,17 @@ layouts Hungarian + English, completion on).
   so there is no favourites rule. Alarms ring in every case (Clocks plays
   them itself). Callers' numbers stay in the shell's memory (the repeat
   rule), never written or logged.
-- **Dock** (`dock.py`, `dockmodel.py`): an overlay surface along a panel's
-  bottom with the windows button, the pinned apps, the running ones not
-  pinned (a dot under every running app), and the apps button. **Peek**: a
+- **Dock** (`dock.py`, `dockmodel.py`): a surface along a panel's
+  bottom with the pinned apps, the running ones not
+  pinned (a dot under every running app), and the apps button (away from the
+  home screen the windows button too); more than fit scroll sideways.
+  Settings > Appearance has five modes: **same** (both panels, one list),
+  **left** / **right** (that list on one display only; a short swipe up
+  still peeks on the other),
+  **separate** (a list for each panel) and **shared** (one dock over both
+  panels, its halves meeting at the hinge; `dockmodel.place`: one above the
+  other, or only one panel showing a dock, it is a whole one on the panel in
+  use). Each mode keeps its own list (`dockmodel.Lists`). **Peek**: a
   short swipe up shows it on that panel for 5 s, in every pose (span too:
   the standing span taskbar is gone, 2026-11-07, the owner); **with the
   overview**: on every panel the overview is on. **Never over a fullscreen
@@ -252,20 +316,56 @@ layouts Hungarian + English, completion on).
   the front (duo-wc hides the dock there itself too; `dockmodel.wanted`,
   `may_peek`).
   Tap a running app: its frontmost window comes forward (duo-wc's
-  `activate_window`); another app starts on this panel. Hold an app 0.6 s
-  and let go: pin / unpin. The row is rebuilt only when what it shows
+  `activate_window`); another app starts on this panel. Hold an app: its
+  menu (below), where it is pinned and unpinned. The row is rebuilt only when what it shows
   changes (`dockmodel.signature`): a row rebuilt while a finger goes down
   has no buttons in place yet (GTK lays them out at the next frame), so
   the press landed on the row. That was **the lost first tap**: touching
   the dock made duo-wc raise the window under it, the window list
   changed, and the dock rebuilt itself under the finger. Both sides are
   fixed (duo-wc no longer raises a window for a touch on a layer surface). The pinned list is
-  `~/.config/duo-shell/dock.json` (default: foot, Text Editor, Files,
+  `~/.config/duo-shell/dock.json` (`pinned`, and once used `separate` and `shared`; default: foot, Text Editor, Files,
   Firefox: those installed). A window's app id is matched to its desktop
   file by id, StartupWMClass or executable. **On a desk** (an external
   display, laptop mode's desk panel: `dockmodel.is_desk`) there is no
   dock: the desk has its own taskbar (below); **laptop mode's keyboard
   panel** has no dock at all (no peek either).
+- **Carrying a window**: duo-wc's `drop_target` event (a carried window over a
+  new place to be put down) gives one short, light vibration through feedbackd
+  (`haptics.tick`), none with the vibration switched off.
+- **The app menu** (`appmenumodel.py` pure, `appmenu.py`): what holding an
+  app shows, the same in the dock, on the home screen, in the app grid and
+  list, on a desk's taskbar and in its app menu (a right click too). It comes
+  up while the finger is still down; the lift presses nothing (the long press
+  claims the touch: `appmenu.on_hold`). From top to bottom, only what works
+  for that app: its **open windows** by title, frontmost first, each with a
+  close button (more than five scroll); **New window**; **Open on the other
+  display** (or "on this display" when its window is over there) and **across
+  both displays**; the desktop file's own actions (an Android app's settings
+  page is one); **Edit home screen** / **Add to home screen** where it was
+  held; **Pin** / **Unpin** (of the dock's mode and panel); **Close all**
+  with two windows or more.
+  - *New window* shows for a running app whose desktop file has a
+    `new-window` action, else only where a second start is known to open one
+    (`starts_again`): `SingleMainWindow=false`, `Terminal=true`, or one of the
+    few in `ALWAYS_NEW` (foot, xterm: a process a window). `DBusActivatable`,
+    `SingleMainWindow=true` (or `X-GNOME-SingleWindow`) and Android apps say
+    no, and so does silence: Electron apps, for one, only bring their window
+    forward and nothing in the file tells.
+  - The displays: a running app's front window is moved by duo-wc's
+    `move_window`; an app not running starts with `expect_window`. That hint
+    names one output, so across both the shell spreads the app's first new
+    window when it comes (`appmenumodel.Spread`): one step may be seen.
+  - "Open as a small window" is in the model, not shown (`SMALL_WINDOW`):
+    duo-wc cannot do it yet.
+  - The surface covers the panel's free room (overlay layer, exclusive zone 0:
+    clear of the bar, the taskbar and the on-screen keyboard); the card stays
+    14 px from its edges, the hinge among them. Closed by a tap beside it or
+    on a bar, back, any edge swipe, the overview, a window coming to the
+    front, a lock, a dark panel, a turn or another pose; Escape on a desk.
+    Its layer namespace is `duo-confirm` until duo-wc's `BACK_CLOSES` knows a
+    name of its own. Windows closing, opening and changing their titles
+    change the rows in place.
 - **A desk** (`deskmodel.py` pure, `taskbar.py`, `deskmenu.py`, home.py's
   desk mode; 2026-11-13, the owner: "a desktop, not the phone's home
   screen", for laptop mode and a TV alike). An external display and laptop
@@ -281,7 +381,8 @@ layouts Hungarian + English, completion on).
   the front window's app lit; a click starts an app with no window there,
   brings its window to the front, and sets it aside when it is in front
   already: duo-wc's `minimize_window`, `deskmodel.tap_action`; a right
-  click or a long press pins or unpins), and the **tray** (WiFi, battery,
+  click or a long press opens its menu, below; so it does on an app of the
+  app menu), and the **tray** (WiFi, battery,
   the time and the date; a click opens the quick menu on that desk). The
   **app menu** (`duo-deskmenu`, overlay, keyboard on demand) is a card at
   the bottom left over a see-through surface (a click beside it closes
@@ -717,6 +818,7 @@ for `pen_input = all`.
 | `duo-shell` | entry script (loads libgtk4-layer-shell, runs `duoshell.main`) |
 | `duoshell/main.py` | the `Shell`: monitors, bars, grids, timers, duo-wc events |
 | `duoshell/bar.py`, `duoshell/launcher.py` | the status bar, the app grid |
+| `duoshell/barmodel.py` | which part of the status bar each panel carries (`bar` in look.conf: split, same, left, right) |
 | `duoshell/quickpages.py` | which Settings page a quick-menu tile's long press opens, the command line, the click that ends a long press (pure, `tests/test_quickpages.py`: every page exists in Duo Settings, every key is a tile) |
 | `duoshell/audioroute.py`, `duoshell/audioroutemodel.py` | a Bluetooth or USB output that connects becomes the output (`pactl subscribe`, then `pactl set-default-sink`; not during a call, then after it); WirePlumber falls back to the speaker when it goes (pure rules, `tests/test_audioroutemodel.py`) |
 | `duoshell/quickmenu.py`, `duoshell/system.py` | the quick menu; WiFi / backlight / duo-posed readers and the helper call (pure parsers) |
@@ -725,6 +827,8 @@ for `pen_input = all`.
 | `duoshell/hotspot.py`, `duoshell/hotspotmodel.py` | the quick menu's Hotspot tile: `duo2-hotspot` with the shell's grant, the state file watched; what the tile says (pure, `tests/test_hotspotmodel.py`) |
 | `duoshell/notifications.py`, `duoshell/notifystore.py` | the notification daemon and banners; the notifications as data (pure) |
 | `duoshell/dock.py`, `duoshell/dockmodel.py` | the dock; pinned + running apps (pure) |
+| `duoshell/appmenu.py`, `duoshell/appmenumodel.py` | the menu of a held app, everywhere; what is in it, New window's rule, the displays, where it stands (pure, `tests/test_appmenumodel.py`) |
+| `tests/gtk_app_menu.py`, `tests/touchscreen.py` | the app menu in each place with real touches: held, let go, tapped, carried; the finger, a viewer of the broadway display in the test's own process |
 | `duoshell/displayprompt.py`, `duoshell/displaymodel.py` | "Desktop or Mirror?" for a display plugged in; the quick menu's Display tile (pure, `tests/test_displaymodel.py`) |
 | `duoshell/taskbar.py`, `duoshell/deskmenu.py`, `duoshell/deskmodel.py` | a desk's taskbar and app menu; what a desk shows, the menu's search, a taskbar click (pure, `tests/test_deskmodel.py`) |
 | `duoshell/overviewlabels.py`, `duoshell/overviewmodel.py` | titles and icons on duo-wc's overview cards; what they say and where (pure) |
@@ -759,7 +863,13 @@ for `pen_input = all`.
 | `duoshell/wc.py` | duo-wc's control socket: requests and the event stream |
 | `duoshell/trust.py` | the session's trust factory: trusted control and Wayland connections, non-dumpable (docs/hardware/security.md) |
 | `duoshell/i18n.py` | gettext domain `duo-shell` |
-| `duoshell/style.css` | the look: one dark theme, one accent (Adwaita blue), rounded cards, Cantarell, one spacing scale, spring-like motion (black where nothing is: AMOLED) |
+| `duoshell/style.css` | the look: the palette's roles (`look.py`), flat grouped cards, Cantarell, only position and opacity move |
+| `duoshell/look.py`, `duoshell/plate.py` | the user's palette, icon shape and dock mode, the colour tables (pure); the icons on their plates. Both also in duo-settings |
+| `duoshell/slide.py`, `duoshell/slidemodel.py`, `duoshell/slider.py` | a full-panel sheet's motion: one critically damped spring that starts at the finger's speed, whose a swipe is (its rules pure); the thick sliders |
+| `tests/gtk_sheet_swipe.py` | the quick menu pushed up from a tile, a slider, the header, the list's end, and the app grid pushed down, with real touches |
+| `duoshell/agenda.py`, `duoshell/agendamodel.py` | the home screen's next event (which one: pure) |
+| `tests/gtk_lock.py` | the lock screen's drawing: keypad, calls, emergency keypad, on the gradient, on black, over a white wallpaper |
+| `tests/gtk_home.py`, `tests/fakeshell.py`, `tests/gtk_pictures.py` | the home screen and the dock laid out; the stand-in shell; pictures of the real surfaces |
 | `duoshell/home.py`, `duoshell/homemodel.py` | the home screen; its pages as data (pure) |
 | `duoshell/wallpaper.py`, `duoshell/wallpaperview.py`, `duoshell/wallpicture.py`, `duoshell/bing.py`, `duo-wallpaper-bing`, `systemd/` | the wallpaper (choice, geometry, decoding; the watcher that hands the picture to the home screens; the home screen's widget that cuts its part as it draws); the Bing parsing / retention (pure) and the daily fetch + its user service and timer |
 | `duoshell/weather.py` | the weather widget's data (libgweather, GNOME Weather's place) |
@@ -767,6 +877,8 @@ for `pen_input = all`.
 | `po/duo-shell.pot`, `po/update-pot.py` | translation template and its generator |
 | `90_duo2-os.gschema.override` | GNOME defaults: on-screen keyboard on, dark |
 | `tests/` | unit tests (`python3 -m unittest discover -s tests`) |
+| `tests/gtk_quick_menu.py` | the quick menu's and the bar's work (`tests/run-gtk.sh tests/gtk_quick_menu.py`): nothing new draws nothing, a changed notification touches only its card, "Clear all" is one change |
+| `duoshell/latest.py`, `tests/test_latest.py` | the brightness slider's writes: one at a time, the newest next (the same file as Duo Settings') |
 | `tests/run-gtk.sh`, `tests/gtk.Dockerfile`, `tests/gtk_quick_tiles.py` | the quick menu's tiles under GTK 4 + the shell's CSS (Debian trixie, broadway, in a container): every tile with each of its status lines, English and a Hungarian sample, at 538 px; no line cut short or over two lines, tiles >= 48 px; the long press (the tile under it and its page, a greyed tile too, none without a page, the click that ends it swallowed); pictures to `/tmp/duo-shell-gtk` |
 
 ## Install and run
@@ -825,13 +937,57 @@ through evemu clones of the touchscreens (`compositor/duo-wc/tools/touch.py`):
 - Rotation (DSI-2 at 90): the bar and the keyboard follow the landscape panel.
 - `span`: the spanning window starts below both bars.
 
+## How smooth it is
+
+`scripts/duo2-ui-smooth` measures it on the phone, from outside, in about a minute and a
+half (`scripts/ui-smooth.py`, whose head says what it does and reads): per action the
+time to the first new picture, frames, late frames, the longest gap, every stretch of
+16 ms or more in which the shell's or Settings' main loop did not run with the Python
+functions it was in, and CPU time per process. Before: the phone upright, unlocked, a
+panel with no window on it, Settings closed. **Not run on the phone yet** (2026-12-31):
+only its judgement is tested (`scripts/tests/test_ui_smooth.py`) and the whole tour
+against stand-ins in a container.
+
+The rules the code follows: nothing on the main loop waits for a process, a socket or
+a bus (a thread, `Gio.Subprocess`, an asynchronous call); a slider writes one value at
+a time (`latest.py`); a surface told the same state again draws nothing
+(`widgets.set_icon`); a list changes the rows that changed; what a swipe opens exists
+before the swipe (`Shell.schedule_prebuild`), and the app grid has been drawn once
+(`AppGrid.warm`: two frames on its panel, unlocked and lit, at 0.5 % opacity, without
+touches or the keyboard; realizing alone leaves the surface, the styles, the first
+layout, the shaders and the pictures to the first swipe). A sheet's first frame shows
+the motion's first step, not an empty panel. **What this gains on the phone is not
+measured yet**: `scripts/duo2-ui-smooth`, "app grid: open (first time)", was ~310 ms.
+
+## The look
+
+Settings > Appearance writes `~/.config/duo2/look.conf` (`look.py`, the same
+file in duo-shell and Duo Settings; a test compares them):
+
+    palette = green | blue | amber | burgundy | grey
+    icons   = circle | square | squircle | rounded | none
+    dock    = same | separate | shared | left | right
+    bar     = split | same | left | right
+
+A missing or broken file means the first of each. The shell watches it and
+follows at once. Each palette is one table of roles (`bg`, `card`, `text`,
+`accent`...), which `style.css` names as `@sd_accent` and so on; every text on
+its ground has a contrast of at least 4.5:1 (`tests/test_look.py`). Nothing
+comes from the wallpaper. App icons stand on a plate of the chosen shape
+(`plate.py`): drawn once at the panel's pixels on a thread and kept as a
+texture, so scrolling draws no shape. Not tested on the phone yet.
+
+`tests/run-gtk.sh tests/gtk_pictures.py OUT` draws the home screens and the
+quick menu from the real code (`PALETTE`, `ICONS`, `DOCK`, `GROUND`;
+`APP_ICONS` = a directory of app icons).
+
 ## Wallpaper
 
 The home screen (both panels) and the lock screen show a picture (scaled to
 cover, 28 % black over it for the clock and the widgets, a little more on the
-lock screen) or, by default, the dark gradient look. The choice is
+lock screen) or, by default, a dark gradient of the palette, or plain black. The choice is
 `~/.config/duo-shell/wallpaper.conf` (`key = value`, written by Duo
-Settings > Wallpaper): `source = default | file`, `file = /path`,
+Settings > Wallpaper): `source = default | black | file`, `file = /path`,
 `mode = same | span`, `bing = on | off`, `bing_market`, `dim` (per cent).
 `same` shows the picture on each panel; `span` lays one picture over the box
 around both panels, the hinge gap inside it (`wallpaper.source_rect`, from

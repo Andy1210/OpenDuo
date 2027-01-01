@@ -11,7 +11,8 @@ top=$(dirname "$here")
 out=${2:-/tmp/duo-shell-gtk}
 mkdir -p "$out"
 docker build -q -t duo-shell-gtk -f "$here/gtk.Dockerfile" "$here" >/dev/null
-docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e OUT=/out -v "$top":/src:ro -v "$out":/out \
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e OUT=/out -e PALETTE -e TEXT -e STYLE -e ICONS -e DOCK -e GROUND -e DIALOGS -v "$top":/src:ro -v "$out":/out \
+    ${APP_ICONS:+-v "$APP_ICONS":/icons:ro} \
     duo-shell-gtk sh -c '
 mkdir -p /tmp/rt && chmod 700 /tmp/rt
 XDG_RUNTIME_DIR=/tmp/rt gtk4-broadwayd :5 >/dev/null 2>&1 &

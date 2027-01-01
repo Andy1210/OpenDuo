@@ -268,11 +268,7 @@ def main():
     state = {}
 
     def activate(a):
-        css = Gtk.CssProvider()
-        css.load_from_string(dmain.CSS)
-        Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        )
+        dmain.dress({"palette": "green"}, light=False)
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         win = dmain.Window(a)
         win.set_default_size(538, 757)

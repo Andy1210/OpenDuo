@@ -17,6 +17,9 @@
 #                                                  duo-appearance; exit 3 when
 #                                                  Android does not run (or is
 #                                                  frozen, or still booting)
+#   duo2-android-task look SCALE full|less        Android's text size (1 to 1.5)
+#                                                  and whether it animates: the
+#                                                  same page, the same exit 3
 #
 # Waydroid runs every app in Android's freeform mode (so that each can be a
 # window of its own); Android's own maximize turns a task into a fullscreen
@@ -48,16 +51,29 @@ ints() {
 
 [ "$(id -u)" = 0 ] || die "run as root (sudo)"
 action=${1:-}
-if [ "$action" = night ]; then
-    [ $# -eq 2 ] || die "usage: night yes|no"
-    case $2 in yes | no) ;; *) die "night: yes or no, not '$2'" ;; esac
+if [ "$action" = night ] || [ "$action" = look ]; then
+    if [ "$action" = night ]; then
+        [ $# -eq 2 ] || die "usage: night yes|no"
+        case $2 in yes | no) ;; *) die "night: yes or no, not '$2'" ;; esac
+    else
+        [ $# -eq 3 ] || die "usage: look SCALE full|less"
+        case $2 in 1 | 1.[0-4] | 1.[0-4][0-9] | 1.5) ;; *) die "look: a text size from 1 to 1.5, not '$2'" ;; esac
+        case $3 in full) speed=1 ;; less) speed=0 ;; *) die "look: full or less, not '$3'" ;; esac
+    fi
     # Only into a running container: a frozen one would hold `waydroid shell`.
     [ "$(lxc-info -P /var/lib/waydroid/lxc -n waydroid -sH 2>/dev/null)" = RUNNING ] ||
         { echo "duo2-android-task: Android does not run" >&2; exit 3; }
     [ "$(timeout 20 waydroid shell -- getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] ||
         { echo "duo2-android-task: Android is still starting" >&2; exit 3; }
-    timeout 20 waydroid shell -- cmd uimode night "$2"
-    exit $?
+    if [ "$action" = night ]; then
+        timeout 20 waydroid shell -- cmd uimode night "$2"
+        exit $?
+    fi
+    timeout 20 waydroid shell -- settings put system font_scale "$2"
+    for key in window_animation_scale transition_animation_scale animator_duration_scale; do
+        timeout 20 waydroid shell -- settings put global "$key" "$speed"
+    done
+    exit 0
 fi
 pkg=${2:-}
 case $pkg in
@@ -149,6 +165,6 @@ restore)
     timeout 20 waydroid shell -- am task resize "$id" "$1" "$2" "$3" "$4"
     ;;
 *)
-    die "usage: fill PACKAGE WIDTH HEIGHT | restore PACKAGE | fit PACKAGE WIDTH HEIGHT | night yes|no"
+    die "usage: fill PACKAGE WIDTH HEIGHT | restore PACKAGE | fit PACKAGE WIDTH HEIGHT | night yes|no | look SCALE full|less"
     ;;
 esac

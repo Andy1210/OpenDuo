@@ -23,10 +23,13 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 from duosettings import appearance as ap  # noqa: E402
+from duosettings import look  # noqa: E402
 
 KDEGLOBALS = os.path.join(os.path.expanduser("~"), ".config", "kdeglobals")
 STATE_DIR = os.path.join(os.path.expanduser("~"), ".local", "state", "duo2")
 ANDROID_STATE = os.path.join(STATE_DIR, "appearance-android")
+ANDROID_LOOK = ANDROID_STATE + "-look"  # the text size and the motion it was told
+GTK_LOOK = os.path.join(STATE_DIR, "appearance-gtk-look")  # and the GTK apps
 CGROUP = "/sys/fs/cgroup/lxc.payload.waydroid"
 TASK = "/usr/local/sbin/duo2-android-task"
 
@@ -41,6 +44,13 @@ def read(path):
             return f.read()
     except OSError:
         return None
+
+
+def write(path, line):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        f.write(line + "\n")
+    os.replace(path + ".tmp", path)
 
 
 def now_minutes():
@@ -62,12 +72,27 @@ def apply_gsettings(scheme):
         return False
     changed = False
     keys = settings.props.settings_schema.list_keys()
-    for key, value in ap.gsettings_for(scheme).items():
-        if key in keys and settings.get_string(key) != value:
-            settings.set_string(key, value)
+    want = ap.look_words(look.load())
+    had = ap.told(read(GTK_LOOK))
+    values = {**ap.gsettings_for(scheme), **ap.look_gsettings(had, want)}
+    for key, value in values.items():
+        if key in keys and settings.get_value(key).unpack() != value:
+            settings[key] = value
             changed = True
     Gio.Settings.sync()
+    if had != want:
+        write(GTK_LOOK, " ".join(want))
     return changed
+
+
+def apply_shell(scheme):
+    """The word the shell, the lock screen and duo-wc read; True when it
+    changed. First, so that a Settings window turned by GSettings finds it."""
+    path = look.scheme_path()
+    if (read(path) or "").strip() == scheme:
+        return False
+    write(path, scheme)
+    return True
 
 
 def notify_kde():
@@ -117,30 +142,37 @@ def android_running():
 
 
 def apply_android(scheme, force=False):
-    """'applied', 'same', 'not running' or 'failed'."""
-    if not force and (read(ANDROID_STATE) or "").strip() == scheme:
+    """'applied', 'same', 'not running' or 'failed'. The text size and the
+    motion only when they were changed here: Android keeps them, and has
+    settings of its own for them."""
+    todo = []
+    if force or (read(ANDROID_STATE) or "").strip() != scheme:
+        todo.append((ANDROID_STATE, scheme, ["night", "yes" if scheme == "dark" else "no"]))
+    want = ap.look_words(look.load())
+    if ap.told(read(ANDROID_LOOK)) != want:
+        todo.append((ANDROID_LOOK, " ".join(want), ["look", *want]))
+    if not todo:
         return "same"
     if not android_running() or not os.path.exists(TASK):
         return "not running"
-    r = subprocess.run(
-        ["sudo", "-n", TASK, "night", "yes" if scheme == "dark" else "no"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    if r.returncode != 0:
-        log("Android night mode: %s" % (r.stderr.strip() or r.returncode))
-        return "failed"
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(ANDROID_STATE + ".tmp", "w") as f:
-        f.write(scheme + "\n")
-    os.replace(ANDROID_STATE + ".tmp", ANDROID_STATE)
-    return "applied"
+    result = "applied"
+    for state, value, words in todo:
+        r = subprocess.run(
+            ["sudo", "-n", TASK, *words], capture_output=True, text=True, timeout=120
+        )
+        if r.returncode != 0:
+            log("Android %s: %s" % (words[0], r.stderr.strip() or r.returncode))
+            result = "failed"
+            continue
+        write(state, value)
+    return result
 
 
 def apply(prefs):
     scheme = ap.scheme_for(prefs, now_minutes())
     parts = []
+    if apply_shell(scheme):
+        parts.append("shell")
     if apply_gsettings(scheme):
         parts.append("GTK")
     if apply_kde(scheme):

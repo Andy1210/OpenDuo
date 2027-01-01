@@ -9,6 +9,7 @@ toggle in the drawer's header and by Duo Settings; read when the drawer
 opens.
 """
 
+import math
 import os
 
 from .apps import fold
@@ -67,33 +68,18 @@ def sections(names):
     return [(letter, sorted(by[letter], key=fold)) for letter in INDEX if letter in by]
 
 
-def letter_at(y, height, letters=INDEX):
-    """The index letter under a finger at `y` on an index `height` tall
-    (clamped to the first and the last)."""
-    if not letters:
+def letter_at(y, middles):
+    """The index letter drawn nearest to a finger at `y`. `middles`: the
+    letters shown, each with the middle of where it stands."""
+    if not middles:
         return None
-    if height <= 0:
-        return letters[0]
-    i = int(y / height * len(letters))
-    return letters[max(0, min(len(letters) - 1, i))]
+    return min(middles, key=lambda m: abs(m[1] - y))[0]
 
 
-def section_for(letter, present):
-    """Where a tap on `letter` jumps: that letter's section, else the next
-    one that exists, else the last one (`present`: the letters that have
-    apps, in index order). None when there is nothing."""
-    if not present:
-        return None
-    if letter in present:
-        return letter
-    try:
-        at = INDEX.index(letter)
-    except ValueError:
-        return present[0]
-    for candidate in INDEX[at + 1 :]:
-        if candidate in present:
-            return candidate
-    return present[-1]
+def room_below(page, height, last):
+    """Empty pixels under a list `height` tall, for its last section (which
+    starts at `last`) to reach the top of a view `page` tall."""
+    return max(0, math.ceil(page - (height - last)))
 
 
 def front_outputs(message):

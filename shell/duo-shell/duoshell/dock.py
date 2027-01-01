@@ -1,6 +1,7 @@
 """The dock: pinned and running apps along the bottom of a panel.
 
-A wlr-layer-shell surface on the overlay layer, anchored to the bottom.
+A wlr-layer-shell surface on the overlay layer (the home screen's dock: the
+top one, under the app grid), anchored to the bottom.
 Three ways it shows (main.Shell decides):
 
 - **peek**: a short swipe up from the panel's bottom edge (duo-wc's
@@ -19,10 +20,15 @@ state (`fullscreen`), and hides the dock there itself too.
 
 A long swipe up is the app grid, a swipe that holds is the overview (both
 duo-wc's gestures), so the three do not compete. Tap an app: a running one
-comes to the front (duo-wc's activate_window), another starts on this panel.
-Hold an app (LONG_PRESS_S or more) and let go: pin or unpin it (timed on
-the button's own click). The first button opens the overview, the last the
-app grid.
+comes to the front (duo-wc's activate_window), another starts; on which
+  display: dockmodel.target.
+Hold an app: its menu (appmenu.py), while the finger is still down. The last
+button is the app grid;
+where the dock is not the home screen's, the first opens the overview.
+
+In the shared mode of Settings > Appearance the two panels' docks are the
+halves of one (dockmodel.place): they meet at the hinge, their icons keep
+clear of it. More apps than fit scroll sideways.
 
 The row is rebuilt only when what it shows changes (dockmodel.signature): a
 row rebuilt while a finger goes down has no buttons in place yet (GTK lays
@@ -35,13 +41,20 @@ rebuilt itself under the finger (both are fixed).
 from gi.repository import Gio, GLib, Gtk
 from gi.repository import Gtk4LayerShell as LayerShell
 
-from . import apps, dockmodel, wc
+from . import appmenu, apps, dockmodel, wc
 from .i18n import _
-from .widgets import icon_button
+from .widgets import app_plate, icon_button
 
-DOCK_HEIGHT = 64
-LONG_PRESS_S = 0.6
-MARGIN = 8
+# duo-wc keeps 84 px for the dock under the overview: the pill and its margin
+# stay within them there. On the home screen it has more room (home.py).
+HEIGHT = {"home": 86}
+DOCK_HEIGHT = 68
+MARGINS = {"home": (16, 14)}  # sides, bottom
+MARGIN = (8, 8)
+PLATE = {"home": 62}
+PLATE_SMALL = 48
+PADDING = 18  # inside the pill's round ends
+HINGE_ROOM = 26  # a half's icons from the hinge
 PEEK_MS = 5000
 
 
@@ -67,7 +80,6 @@ class Dock(Gtk.Window):
         self.monitor = monitor
         self.mode = None
         self.timer = None
-        self.toast_timer = None
         # What the row shows now (dockmodel.signature), so it is rebuilt only
         # when that changes: rebuilding under a finger loses its tap (the new
         # buttons have no place until the next frame).
@@ -80,24 +92,21 @@ class Dock(Gtk.Window):
         LayerShell.set_monitor(self, monitor)
         for edge in (LayerShell.Edge.BOTTOM, LayerShell.Edge.LEFT, LayerShell.Edge.RIGHT):
             LayerShell.set_anchor(self, edge, True)
-        for edge in (LayerShell.Edge.BOTTOM, LayerShell.Edge.LEFT, LayerShell.Edge.RIGHT):
-            LayerShell.set_margin(self, edge, MARGIN)
         LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.NONE)
-        self.set_default_size(-1, DOCK_HEIGHT)
+        self.side = "whole"
+        self.dressed = None  # the (mode, side) the pill is laid out for
 
         self.row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        self.row.set_halign(Gtk.Align.CENTER)
         self.row.set_valign(Gtk.Align.CENTER)
-        self.toast = Gtk.Label()
-        self.toast.add_css_class("toast")
-        self.toast.set_halign(Gtk.Align.CENTER)
-        self.toast.set_valign(Gtk.Align.START)
-        self.toast.set_visible(False)
-        overlay = Gtk.Overlay()
-        overlay.set_child(self.row)
-        overlay.add_overlay(self.toast)
-        overlay.set_size_request(-1, DOCK_HEIGHT)
-        self.set_child(overlay)
+        self.grid_button = None  # in the row, or beside it (_fit)
+        self.scroll = Gtk.ScrolledWindow()
+        self.scroll.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
+        self.scroll.set_child(self.row)
+        self.pill = Gtk.Box()
+        self.pill.add_css_class("pill")
+        self.scroll.set_hexpand(True)
+        self.pill.append(self.scroll)
+        self.set_child(self.pill)
 
     def connector(self):
         return self.monitor.get_connector()
@@ -106,28 +115,58 @@ class Dock(Gtk.Window):
         index, infos = self.shell.app_index()
         st = self.shell.wc_state or {}
         windows = dockmodel.windows_on(st.get("windows"), self.connector(), st)
-        entries = dockmodel.items(self.shell.pinned, windows, index)
-        shown = dockmodel.signature(entries)
+        pinned = self.shell.pinned_on(self.connector())
+        entries = dockmodel.part(dockmodel.items(pinned, windows, index), self.side)
+        shown = (self.mode == "home", self.side, dockmodel.signature(entries))
         if not force and shown == self.shown and self.row.get_first_child() is not None:
             return
         self.shown = shown
+        if self.grid_button is not None and self.grid_button.get_parent() is self.pill:
+            self.pill.remove(self.grid_button)
+        self.grid_button = None
         child = self.row.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
             self.row.remove(child)
             child = nxt
-        self.row.append(
-            icon_button("focus-windows-symbolic", _("Windows"), self.overview, "dock-tool")
-        )
-        pinned_done = False
+        # The home screen has the status bar's Windows button above it.
+        if self.mode != "home" and self.side != "right":
+            self._add(
+                icon_button("focus-windows-symbolic", _("Windows"), self.overview, "dock-tool")
+            )
         for item in entries:
-            if not item.pinned and not pinned_done:
-                pinned_done = True
-                sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
-                sep.add_css_class("dock-sep")
-                self.row.append(sep)
-            self.row.append(self._app_button(item, infos.get(item.desktop_id)))
-        self.row.append(icon_button("view-app-grid-symbolic", _("Apps"), self.apps, "dock-tool"))
+            self._add(self._app_button(item, infos.get(item.desktop_id)))
+        if self.side != "left":
+            tool = icon_button("view-app-grid-symbolic", _("Apps"), self.apps, "dock-tool")
+            plate = tool.get_child()
+            plate.add_css_class("tool-plate")
+            plate.set_halign(Gtk.Align.CENTER)
+            plate.set_valign(Gtk.Align.CENTER)
+            self._add(tool)
+            self.grid_button = tool
+        self._fit()
+
+    def _add(self, button):
+        """The buttons share the row evenly; too many of them scroll."""
+        button.set_hexpand(True)
+        button.set_halign(Gtk.Align.CENTER)
+        self.row.append(button)
+
+    def _fit(self):
+        """When the buttons are too many for the row, the Apps button stands
+        beside it: it never scrolls out of reach."""
+        tool = self.grid_button
+        if tool is None or tool.get_parent() is not self.row:
+            return
+        sides = MARGINS.get(self.mode, MARGIN)[0] * (2 if self.side == "whole" else 1)
+        ends = self.scroll.get_margin_start() + self.scroll.get_margin_end()
+        room = self.monitor.get_geometry().width - sides - ends
+        if self.row.measure(Gtk.Orientation.HORIZONTAL, -1)[1] <= room:
+            return
+        self.row.remove(tool)
+        tool.set_hexpand(False)
+        tool.set_margin_end(self.scroll.get_margin_end())
+        self.pill.append(tool)
 
     def _app_button(self, item, info):
         button = Gtk.Button()
@@ -136,19 +175,11 @@ class Dock(Gtk.Window):
         # The icon centred in the button (like the tool buttons' icons), the
         # running dot over the bottom padding.
         box = Gtk.Overlay()
-        image = Gtk.Image()
-        if info is not None and info.get_icon() is not None:
-            image.set_from_gicon(info.get_icon())
-        else:
-            image.set_from_icon_name("application-x-executable")
-        image.set_pixel_size(40)
+        image = app_plate(info, PLATE.get(self.mode, PLATE_SMALL))
         dot = Gtk.Box()
         dot.add_css_class("dot")
         dot.set_halign(Gtk.Align.CENTER)
         dot.set_valign(Gtk.Align.END)
-        dot.set_margin_bottom(1)
-        image.set_halign(Gtk.Align.CENTER)
-        image.set_valign(Gtk.Align.CENTER)
         dot.set_opacity(1.0 if item.running else 0.0)
         box.set_child(image)
         box.add_overlay(dot)
@@ -156,26 +187,9 @@ class Dock(Gtk.Window):
         name = apps.info_label(info, item.app_id or "")
         button.set_tooltip_text(name)
         button.update_property([Gtk.AccessibleProperty.LABEL], [name])
-        # When the finger went down: the button's own "clicked" comes on the
-        # release, and how long it was held says tap or hold.
-        held = {"at": None}
-        down = Gtk.GestureClick()
-        down.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        down.connect("pressed", lambda *_a: self._pressed(held, item))
-        button.add_controller(down)
-        button.connect("clicked", lambda _b: self._clicked(item, info, held))
+        button.connect("clicked", lambda _b: self.tap(item, info))
+        appmenu.on_hold(button, lambda: self.app_menu(button, item))
         return button
-
-    def _pressed(self, held, item):
-        held["at"] = GLib.get_monotonic_time()
-        print("duo-shell: dock: pressed %s" % (item.desktop_id or item.app_id), flush=True)
-
-    def _clicked(self, item, info, held):
-        at, held["at"] = held["at"], None
-        if at is not None and (GLib.get_monotonic_time() - at) / 1e6 >= LONG_PRESS_S:
-            self.long_press(item)
-        else:
-            self.tap(item, info)
 
     # -- actions ----------------------------------------------------------------------
 
@@ -183,31 +197,47 @@ class Dock(Gtk.Window):
         self.keep()
         if item.running and item.app_id:
             try:
-                wc.request("activate_window", app_id=item.app_id)
+                self.show_app(item.app_id)
             except (OSError, RuntimeError, ValueError) as e:
                 print("duo-shell: activate %s: %s" % (item.app_id, e), flush=True)
             self.shell.dock_used(self)
             return
         if info is None:
             return
-        self.shell.expect_window(self.connector(), item.desktop_id)
-        try:
-            info.launch([], self.get_display().get_app_launch_context())
-            print(
-                "duo-shell: dock launched %s on %s" % (item.desktop_id, self.connector()),
-                flush=True,
-            )
-        except GLib.Error as e:
-            print("duo-shell: launching %s failed: %s" % (item.desktop_id, e.message), flush=True)
+        panel = self.shell.dock_target(self.connector(), item) or self.connector()
+        self.shell.launch_on(panel, info)
         self.shell.dock_used(self)
 
-    def long_press(self, item):
-        if not item.desktop_id:
-            self.show_toast(_("Cannot pin this app"))
+    def show_app(self, app_id):
+        """A running app to the front, on the display it belongs on."""
+        panel = self.shell.dock_target(self.connector(), None, app_id)
+        window, move = None, False
+        if panel is not None:
+            window, move = dockmodel.window_for(self.shell.wc_state, app_id, panel)
+        if window is None:
+            wc.request("activate_window", app_id=app_id)
             return
-        pinned = self.shell.toggle_pin(item.desktop_id)
-        self.show_toast(_("Pinned") if pinned else _("Unpinned"))
-        self.keep()
+        if move:
+            wc.request("move_window", window=window, target=panel)
+        wc.request("activate_window", window=window)
+
+    def app_menu(self, button, item):
+        sides, bottom = MARGINS.get(self.mode, MARGIN)
+        x, _y, width, _h = appmenu.anchor_of(button, 0 if self.side == "right" else sides)
+        height = self.get_height()
+        anchor = (x, -bottom - height, width, height)  # clear of the whole pill
+        if self.timer is not None:
+            GLib.source_remove(self.timer)  # a peek stays while its menu is up
+            self.timer = None
+        self.shell.open_app_menu(
+            self.connector(),
+            item.desktop_id,
+            item.app_id,
+            anchor,
+            from_bottom=True,
+            used=lambda: self.shell.dock_used(self),
+            closed=self.keep,
+        )
 
     def overview(self):
         try:
@@ -227,30 +257,39 @@ class Dock(Gtk.Window):
         if self.mode == "peek":
             self.hide_dock()
 
-    def show_toast(self, text):
-        self.toast.set_label(text)
-        self.toast.set_visible(True)
-        if self.toast_timer is not None:
-            GLib.source_remove(self.toast_timer)
-        self.toast_timer = GLib.timeout_add(1400, self._toast_done)
-
-    def _toast_done(self):
-        self.toast_timer = None
-        self.toast.set_visible(False)
-        return False
-
     # -- showing ----------------------------------------------------------------------
 
-    def show_dock(self, mode):
+    def _dress(self, mode, side):
+        """The pill's size, ends and distance from the edges."""
+        if self.dressed == (mode, side):
+            return
+        self.dressed = (mode, side)
+        for name in ("left", "right"):
+            (self.pill.add_css_class if name == side else self.pill.remove_css_class)(name)
+        (self.add_css_class if mode == "home" else self.remove_css_class)("home")
+        # On the home screen under the app grid (the top layer too, shown
+        # later): it need not go and come back with it. Else over all.
+        LayerShell.set_layer(
+            self, LayerShell.Layer.TOP if mode == "home" else LayerShell.Layer.OVERLAY
+        )
+        sides, bottom = MARGINS.get(mode, MARGIN)
+        LayerShell.set_margin(self, LayerShell.Edge.BOTTOM, bottom)
+        LayerShell.set_margin(self, LayerShell.Edge.LEFT, 0 if side == "right" else sides)
+        LayerShell.set_margin(self, LayerShell.Edge.RIGHT, 0 if side == "left" else sides)
+        self.scroll.set_margin_start(HINGE_ROOM if side == "right" else PADDING)
+        self.scroll.set_margin_end(HINGE_ROOM if side == "left" else PADDING)
+        self.set_default_size(-1, HEIGHT.get(mode, DOCK_HEIGHT))
+
+    def show_dock(self, mode, side="whole"):
         """mode: 'peek', 'overview', 'home' (standing on the home screen) or
-        'taskbar'."""
+        'taskbar'; side: all of it, or the left or right half of the shared
+        dock (dockmodel.place)."""
         self.remove_css_class("closing")
-        self.mode = mode
-        if mode == "home":
-            self.add_css_class("home")
-        else:
-            self.remove_css_class("home")
-        LayerShell.set_exclusive_zone(self, DOCK_HEIGHT if mode == "taskbar" else 0)
+        self.mode, self.side = mode, side
+        self._dress(mode, side)
+        # -1: at the panel's edge whatever else takes room there. The on-screen
+        # keyboard comes up over it (and pushed it up, even put away).
+        LayerShell.set_exclusive_zone(self, DOCK_HEIGHT if mode == "taskbar" else -1)
         self.populate()
         self.present()
         if self.timer is not None:
@@ -278,7 +317,8 @@ class Dock(Gtk.Window):
             self.timer = None
         peeked = self.mode == "peek"
         self.mode = None
-        LayerShell.set_exclusive_zone(self, 0)
+        self.shell.close_app_menu(self.connector())
+        LayerShell.set_exclusive_zone(self, -1)
         if peeked and self.get_visible():
             # A peek sinks away (CSS, 160 ms); other modes go at once.
             self.add_css_class("closing")

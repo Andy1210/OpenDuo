@@ -11,7 +11,8 @@ keyboard none. Left to right:
   this desk that are not pinned; a dot under a running one, the front
   window's app lit. A click starts an app that has no window here, brings
   its window to the front, and sets it aside when it already is in front
-  (deskmodel.tap_action); a right click or a long press pins or unpins it;
+  (deskmodel.tap_action); a right click or a long press opens its menu
+  (appmenu.py);
 - the **tray** (right): WiFi, the battery, the time and the date; a click
   opens the quick menu on this desk.
 """
@@ -19,11 +20,11 @@ keyboard none. Left to right:
 from gi.repository import GLib, Gtk
 from gi.repository import Gtk4LayerShell as LayerShell
 
-from . import apps, deskmodel, dockmodel, penscroll, status, timefmt, wc
+from . import appmenu, apps, deskmodel, displaymodel, dockmodel, penscroll, status, timefmt, wc
 from .i18n import _
+from .widgets import set_icon
 
 HEIGHT = 48
-LONG_PRESS_S = 0.6
 
 
 class Taskbar(Gtk.Window):
@@ -32,7 +33,6 @@ class Taskbar(Gtk.Window):
         self.shell = shell
         self.monitor = monitor
         self.shown = None
-        self.toast_timer = None
         self.add_css_class("duo-taskbar")
         self.set_decorated(False)
         LayerShell.init_for_window(self)
@@ -90,20 +90,12 @@ class Taskbar(Gtk.Window):
         self.tray.update_property([Gtk.AccessibleProperty.LABEL], [_("Quick settings")])
         self.tray.connect("clicked", lambda _b: shell.toggle_quick(self.monitor))
 
-        self.toast = Gtk.Label()
-        self.toast.add_css_class("toast")
-        self.toast.set_halign(Gtk.Align.CENTER)
-        self.toast.set_valign(Gtk.Align.CENTER)
-        self.toast.set_visible(False)
-
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         bar.append(start)
         bar.append(self.tray)
         bar.set_size_request(-1, HEIGHT)
-        overlay = Gtk.Overlay()
-        overlay.set_child(bar)
-        overlay.add_overlay(self.toast)
-        self.set_child(overlay)
+        self.set_child(bar)
+        appmenu.closes_menus(self, shell)
 
     def connector(self):
         return self.monitor.get_connector()
@@ -112,10 +104,18 @@ class Taskbar(Gtk.Window):
         st = self.shell.wc_state or {}
         return dockmodel.windows_on(st.get("windows"), self.connector(), st)
 
+    def keep_clear(self):
+        """Off the edges a TV cuts off."""
+        x, y = displaymodel.margin(self.shell.wc_state, self.connector())
+        LayerShell.set_margin(self, LayerShell.Edge.LEFT, x)
+        LayerShell.set_margin(self, LayerShell.Edge.RIGHT, x)
+        LayerShell.set_margin(self, LayerShell.Edge.BOTTOM, y)
+
     def populate(self, force=False):
+        self.keep_clear()
         index, infos = self.shell.app_index()
         windows = self._windows()
-        entries = dockmodel.items(self.shell.pinned, windows, index)
+        entries = dockmodel.items(self.shell.pinned_on(self.connector()), windows, index)
         shown = deskmodel.taskbar_signature(entries, windows)
         if not force and shown == self.shown and self.row.get_first_child() is not None:
             return
@@ -162,24 +162,9 @@ class Taskbar(Gtk.Window):
         name = apps.info_label(info, item.app_id or "")
         button.set_tooltip_text(name)
         button.update_property([Gtk.AccessibleProperty.LABEL], [name])
-        held = {"at": None}
-        down = Gtk.GestureClick()
-        down.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        down.connect("pressed", lambda *_a: held.__setitem__("at", GLib.get_monotonic_time()))
-        button.add_controller(down)
-        secondary = Gtk.GestureClick()
-        secondary.set_button(3)
-        secondary.connect("pressed", lambda *_a: self.pin(item))
-        button.add_controller(secondary)
-        button.connect("clicked", lambda _b: self._clicked(item, info, held))
+        button.connect("clicked", lambda _b: self.tap(item, info))
+        appmenu.on_hold(button, lambda: self.app_menu(button, item))
         return button
-
-    def _clicked(self, item, info, held):
-        at, held["at"] = held["at"], None
-        if at is not None and (GLib.get_monotonic_time() - at) / 1e6 >= LONG_PRESS_S:
-            self.pin(item)
-        else:
-            self.tap(item, info)
 
     def tap(self, item, info):
         action, window = deskmodel.tap_action(self._windows(), item.app_id)
@@ -190,12 +175,15 @@ class Taskbar(Gtk.Window):
         else:
             self.shell.desk_launch(self.connector(), info, self.get_display())
 
-    def pin(self, item):
-        if not item.desktop_id:
-            self.show_toast(_("Cannot pin this app"))
-            return
-        pinned = self.shell.toggle_pin(item.desktop_id)
-        self.show_toast(_("Pinned") if pinned else _("Unpinned"))
+    def app_menu(self, button, item):
+        # The free room ends where the taskbar begins.
+        self.shell.open_app_menu(
+            self.connector(),
+            item.desktop_id,
+            item.app_id,
+            appmenu.anchor_of(button),
+            from_bottom=True,
+        )
 
     def _wc(self, name, **args):
         try:
@@ -203,25 +191,13 @@ class Taskbar(Gtk.Window):
         except (OSError, RuntimeError, ValueError) as e:
             print("duo-shell: taskbar: %s: %s" % (name, e), flush=True)
 
-    def show_toast(self, text):
-        self.toast.set_label(text)
-        self.toast.set_visible(True)
-        if self.toast_timer is not None:
-            GLib.source_remove(self.toast_timer)
-        self.toast_timer = GLib.timeout_add(1400, self._toast_done)
-
-    def _toast_done(self):
-        self.toast_timer = None
-        self.toast.set_visible(False)
-        return False
-
     def update(self, st):
         """The tray from the shell's state (main.Shell.state, as the bar's)."""
         now = GLib.DateTime.new_now_local()
         self.clock.set_label(now.format(timefmt.hm()) or "")
         self.date.set_label(now.format("%x") or "")
         wifi = st.get("wifi") or {}
-        self.wifi.set_from_icon_name(status.wifi_icon(wifi))
+        set_icon(self.wifi, status.wifi_icon(wifi))
         percent, state = st.get("battery") or (None, None)
-        self.battery.set_from_icon_name(status.battery_icon(percent, state))
+        set_icon(self.battery, status.battery_icon(percent, state))
         self.percent.set_label(deskmodel.tray_battery(st.get("battery")))

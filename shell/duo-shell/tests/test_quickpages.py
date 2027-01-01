@@ -28,7 +28,7 @@ def tile_keys():
     """The keys the quick menu gives its tiles (Tile(..., "key"))."""
     with open(QUICKMENU) as f:
         text = f.read()
-    return set(re.findall(r"self\.\w+,\s*\"(\w+)\",?\s*\)", text))
+    return set(re.findall(r"self\.\w+,\s*\"(\w+)\",?\s*(?:wide=True,?\s*)?\)", text))
 
 
 class Pages(unittest.TestCase):
@@ -80,6 +80,19 @@ class Pages(unittest.TestCase):
         self.assertTrue(qp.swallow_click(100.0, 100.4))
         self.assertFalse(qp.swallow_click(100.0, 100.0 + qp.HOLD_SWALLOW_S))
         self.assertFalse(qp.swallow_click(100.0, 99.0))  # (a clock that went back)
+
+
+class Places(unittest.TestCase):
+    def test_every_tile_has_one_place(self):
+        placed = qp.WIDE + qp.SMALL + qp.MORE
+        self.assertEqual(len(placed), len(set(placed)))
+        self.assertEqual(set(placed), tile_keys())
+
+    def test_cells(self):
+        cells = qp.cells(4, 4)
+        self.assertEqual(cells[:4], [(0, 0, 2), (2, 0, 2), (0, 1, 2), (2, 1, 2)])
+        self.assertEqual(cells[4:], [(0, 2, 1), (1, 2, 1), (2, 2, 1), (3, 2, 1)])
+        self.assertEqual(qp.cells(0, 5)[4], (0, 1, 1))
 
 
 if __name__ == "__main__":
