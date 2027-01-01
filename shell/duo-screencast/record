@@ -55,7 +55,9 @@ class Recorder:
                 if self.stopping:
                     return False
                 fd = self.cast.remote()
-                name, text = recording.pipelines(has, panel, fd, self.cast.node, self.part, sound)[i]
+                name, text = recording.pipelines(has, panel, fd, self.cast.node, self.part, sound)[
+                    i
+                ]
                 note("%s, sound: %s" % (name, sound))
                 try:
                     done = self.attempt(text)
