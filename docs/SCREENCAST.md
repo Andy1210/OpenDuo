@@ -57,6 +57,26 @@ duo-wc (compositor/duo-wc/src/capture.rs, screencopy.rs)
   duo-wc's event stream has `capturing` (the panels being captured) for a
   status-bar indicator in the shell (not drawn yet).
 
+## The recorder (the quick menu's "Record screen")
+
+`shell/duo-screencast/record FILE` is an app of the portal like any other: the
+chooser asks which panel, then GStreamer (in the process, `recording.py` has
+the pipelines) writes an MP4. The video core encodes (`v4l2h264enc`, the panel
+in full size, 30 fps); where it does not start, openh264 or x264 take a picture
+of 1280 lines at most. The sound is the default output's monitor (what the
+phone plays), never the microphone; without a sound it records the picture
+alone. SIGINT, SIGTERM, the end of standard input (the shell went), less than
+500 MB of free disk or the end of the share finish the file, which has its
+name only then (`.part` before). The shell starts it
+(`shell/duo-shell/duoshell/shots.py`) and ends it when the screen goes off.
+
+`shell/duo-screencast/tests/record_trial.py` runs it in a container with a test picture and
+a tone. The whole way was tried on the phone once, with sound. Not yet tried: a
+panel turned while it records, and how warm a long one gets.
+
+A screenshot by tile, keys or pen does not go through the portal: the shell
+asks duo-wc (`screenshot`, its trusted connection).
+
 ## Who may capture (security)
 
 - **The capture globals are guarded** (`crate::trust::Guarded::ScreenCapture`):

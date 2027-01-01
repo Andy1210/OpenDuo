@@ -34,7 +34,117 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   nothing). It opens nothing while locked, and does nothing on a closed phone
   or while the phone cannot tell whether it is closed.
 
+- Settings > External display: the size, the resolution, a free edge for a TV that cuts off the edges,
+  and where the display stands. Text on a TV is larger by itself. A desktop without a mouse gets the
+  phone as its keyboard and touchpad. Not tested with a display yet.
+- Laptop mode: a window dragged to a side edge takes half the display, to the top all of it, with the
+  place shown first; three fingers on the touchpad open the overview (up) or change windows (sideways);
+  whole arrow keys, PgUp and PgDn, a wider touchpad; turning it on and off is one movement.
+- Settings > Appearance: **Text size** (normal, large, larger; the shell, Settings, GNOME and Android
+  apps) and **Less motion** (nothing slides or flies, windows are in their place at once).
+- The gestures are shown once, at the first start, on a card with a small picture each; doing one goes
+  on to the next. Again any time: Settings > Appearance > Show the gestures.
+- App pairs: hold an app, "Pair with another app", pick the second one: one icon on the home screen
+  (or in the dock) that opens both, one on each display.
+- Undo: a closed notification (or all of them) and an icon taken off the home screen or the dock
+  come back with the Undo button that shows for five seconds.
+- Screenshots and screen recordings from the quick menu (behind "More"); a screenshot also by
+  pressing the power key and volume down together. A window that lies over both displays is
+  pictured whole. A recording (H.264 by the video core, with the phone's own sound) asks which
+  display; its length stands in the status bar, and a tap there ends it, as does the screen
+  going off. Files: Pictures/Screenshots and Videos/Screen recordings.
+- Media controls: what plays (any player that speaks MPRIS, the browsers included) has a card
+  in the quick menu with its cover, title and buttons, and one on the lock screen.
+- Settings > Appearance: five palettes (green, blue, amber, burgundy, grey), the shape of
+  the app icons (circle, square, squircle, rounded square, none) and the dock's mode (the
+  same on both displays, separate, one long dock over both, or on the left or right one only). They apply at once.
+- The home screen's second card shows the next event of the calendars (the battery while
+  there is none). Plain black is a wallpaper of its own.
+- Light, dark or automatic (Settings > Appearance > Style) now holds for the whole surface: the bars,
+  the home screen, the dock, the menus, the app grid, the lock screen, the overview and laptop
+  mode's keys, in every palette. Only the closed phone's clock stays black.
+- An app tapped in the dock opens on the display that was tapped, also when it is already open on
+  the other one. With one long dock it takes the free display, or the one it was on last.
+  Settings > Appearance > Dock > Apps open on changes it.
+- The quick menu has a volume slider and a Lock button.
+- Settings > Appearance has the top bar: one long bar over both displays (the clock and the
+  notifications on the left, the status icons on the right), everything on both, or a bar on one
+  display only. A display used alone always shows everything. One long bar is the default.
+- A new overview: on each display the app in use stands large, the others small below it, with
+  their names and buttons above the pictures and "Close all" under them. An app across both displays
+  or a split is one card. Everything moves with springs, and a card can be caught on its way.
+- "Full screen" in the menu of a held app, for any app: its display without the bar. A swipe down from
+  the top or the same menu leaves it.
+- Any app can be a small window over the others ("Open as a small window" when holding its icon, or
+  carried up to the field at the top of the display):
+  moved by its bar, also across the hinge, resized by its corner, tucked away at a side edge, back to
+  the whole display by its button or a double tap. The overview's cards have a button for it too. Apps that need more width are shown scaled down.
+- The on-screen keyboard no longer flashes and goes when a text field is tapped again, and it comes
+  up over the dock instead of pushing it.
+- A sign goes with a swipe up: an arrow, and once the finger stops the overview's. Letting go there
+  opens it, also when every app is a small window.
+- A finger that slides over the hinge is followed on the other display: a window, a small window or an
+  overview card goes along with it without lifting the finger.
+- A swipe up from the bottom, slow or quick, brings the dock first and leaves the app where it is; only
+  further up does the app come along. Letting go before that keeps the dock out, a longer swipe is home.
+- Only one quick menu is open at a time: pulling it down on one display closes the other's.
+- The home screen's clock and cards are on the left display only: the right one has room for 20
+  icons on its first page.
+- The top bar has no Apps button over the app grid itself, and no Windows button (a swipe up
+  held still opens the overview) unless the edge swipes are off.
+- Holding an app opens its menu, the same in the dock, on the home screen, in the app grid
+  and on a desk's taskbar: its open windows with a close button each, New window, Open on the
+  other display or across both, the app's own actions, Pin or Unpin, Close all. It comes up
+  while the finger is still down.
+
+- Carrying a window: a short, light vibration when it reaches a place where it can be put
+  down (not with the vibration switched off).
+- A slim bar at the bottom of each panel shows where to swipe up. Swiped along,
+  it goes to the app used before or after; tapped twice, it puts the app on both
+  panels or back on one. `gesture_handle = off` in `duo-wc.conf` hides it.
+- A swipe up can send the app to the other panel: flick it sideways or let go at
+  the hinge. An app there changes places with it.
+
 ### Changed
+- The quick menu closes by a swipe up anywhere on it, not only on its handle: it follows
+  the finger, keeps its speed and can be caught on its way. A list that can still scroll
+  scrolls first. The app grid closes the same way downwards from the top of its list.
+- A finger that goes up or down over the brightness or volume slider no longer changes it.
+- The app grid is drawn once ahead, unseen, so that its first opening has less left to do;
+  a sheet that opens shows itself one frame earlier (not measured on the phone yet).
+- The swipe up from the bottom edge that opens the app grid also closes it (so does a
+  short one, without showing the dock); a desk's app menu closes the same way.
+- Holding an app in the dock no longer pins or unpins it at once: that is in its menu.
+  Holding an icon on the home screen opens the menu too; moving on carries the icon.
+- Settings has the new look too: the palette's colours, the pages in groups with a line on
+  what each holds, and a search. The Battery page opens before its list of apps is filled.
+- The lock screen, the SIM PIN dialog and laptop mode's key labels follow the palette; the
+  lock screen's text has a dark outline, for light wallpapers.
+- The shell has a new look: one palette everywhere, a large clock, app icons on plates, a
+  wide dock, a quick menu with four wide tiles, the seldom used ones behind "More" and the
+  notifications right below. The menu follows the finger that pulls the status bar down.
+  The home layout, the dock's apps and the wallpaper stay as they were.
+- The quick menu and the app grid open and close as one moving sheet: nothing is built,
+  read or restyled in the call that opens or closes them.
+- Settings > Wi-Fi and Bluetooth keep their lists still while a search runs: a row is made
+  again only when what it shows changed (they were all rebuilt up to four times a second).
+- The shell draws a surface only when what it shows changed, asks WiFi's state without
+  waiting for the answer, and builds the quick menu and the app grid before their first
+  opening. Opening the quick menu no longer builds the whole notification list again.
+- Settings > Sound, Display and Date & time no longer hold the window while the sound
+  server, the brightness or the clock service answers (the volume slider stuttered).
+- Settings, the shell and the lock screen start sooner: their Python modules are
+  installed compiled instead of being compiled at every start.
+- Settings opens sooner: it builds a page when it is opened, not all of them at the start.
+- An app that is carried has rounded corners and a soft shadow, and where it
+  would go is a quieter field. An app already there moves aside while you hold
+  the other one over it.
+- What the compositor draws (that field, the back arrow, the overview's frame,
+  laptop mode's layout key) has the colour of the palette in Settings >
+  Appearance and follows it at once.
+- The app now follows the finger on a swipe up from the bottom edge, until it is
+  let go: home, the overview, the dock or back into its place. A short but fast
+  swipe goes home too.
 - Services updated by Settings > Updates now restart right away, as on any
   Debian system. Phones installed from an image kept a file of the Docker base
   image (`/usr/sbin/policy-rc.d`) that forbade every start and restart until a
@@ -49,6 +159,19 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
   identity key.
 
 ### Fixed
+- A text size or switched-off animations set with another tool (GNOME Tweaks, gsettings) stay
+  as they are until Settings > Appearance changes them.
+- A picture an app names for its notification or its cover can no longer hold up the shell's
+  icons or fill the memory: only real picture files of a sane size are drawn.
+- A notification that pops up is as high as what it says: its buttons were cut off after a
+  shorter one, and a long line ran off the display instead of wrapping.
+- The home screen's page has one height at every width: names of two lines in a narrow cell
+  and one in a wide one made GTK warn at every layout ("Trying to measure ... for height").
+- Home screen: a finger that goes across the page no longer starts the app it
+  began on.
+- An app carried to a panel with the app grid open is no longer hidden behind
+  the grid, neither while it is carried nor after it is let go. Not tested on a
+  phone yet.
 - Sound from apps that ask for a short latency (512 samples or fewer) plays now: the
   speaker stood still, and a screen recorder that records the sound froze at Stop.
   Restart the phone after this update.
