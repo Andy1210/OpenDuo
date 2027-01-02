@@ -172,6 +172,8 @@ Development state: `0.1.0-dev`. The first public release will be 0.1.0.
 - An app carried to a panel with the app grid open is no longer hidden behind
   the grid, neither while it is carried nor after it is let go. Not tested on a
   phone yet.
+- The phone no longer hangs now and then while it starts: two sound drivers could
+  wait for each other for ever, until the kernel restarted the phone.
 - Sound from apps that ask for a short latency (512 samples or fewer) plays now: the
   speaker stood still, and a screen recorder that records the sound froze at Stop.
   Restart the phone after this update.

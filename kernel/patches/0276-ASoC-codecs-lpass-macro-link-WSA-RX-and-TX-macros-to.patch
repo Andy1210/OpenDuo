@@ -1,0 +1,158 @@
+From 22834fe8ec8770309ebe21ef477061aa59cf408d Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 10:10:17 -0500
+Subject: [PATCH 276/277] ASoC: codecs: lpass-macro: link WSA, RX and TX macros
+ to the fsgen provider
+
+The VA macro provides the fsgen clock of the other LPASS macros and has
+runtime PM enabled, so preparing fsgen resumes the VA macro from inside
+the clock core, with the prepare lock held. The VA macro's own runtime PM
+callbacks prepare and unprepare clocks as well, so two tasks can end up
+waiting for each other:
+
+  wsa_macro_runtime_resume()          va_macro_runtime_suspend()
+    clk_prepare(fsgen)
+      takes the prepare lock            clk_unprepare()
+      clk_pm_runtime_get(va)              waits for the prepare lock
+        waits for the suspend to end
+
+Every other user of the prepare lock then hangs too. On a Surface Duo 2
+(SM8350) this stopped a boot: the WSA macro probed while the VA macro was
+autosuspending, and the hung task detector restarted the phone.
+
+fw_devlink creates a runtime PM device link for the clock by default, which
+hides the problem, but not with fw_devlink=permissive, on or off. Add the
+link in the drivers. The VA macro is then resumed before the consumer's
+callback runs, and is released only after its suspend callback, both
+without the prepare lock.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ sound/soc/codecs/lpass-macro-common.c | 42 +++++++++++++++++++++++++++
+ sound/soc/codecs/lpass-macro-common.h |  1 +
+ sound/soc/codecs/lpass-rx-macro.c     |  4 +++
+ sound/soc/codecs/lpass-tx-macro.c     |  4 +++
+ sound/soc/codecs/lpass-wsa-macro.c    |  4 +++
+ 5 files changed, 55 insertions(+)
+
+diff --git a/sound/soc/codecs/lpass-macro-common.c b/sound/soc/codecs/lpass-macro-common.c
+index 7e59616ed..51d666146 100644
+--- a/sound/soc/codecs/lpass-macro-common.c
++++ b/sound/soc/codecs/lpass-macro-common.c
+@@ -2,10 +2,12 @@
+ // Copyright (c) 2022, The Linux Foundation. All rights reserved.
+ 
+ #include <linux/cleanup.h>
++#include <linux/device.h>
+ #include <linux/export.h>
+ #include <linux/module.h>
+ #include <linux/init.h>
+ #include <linux/of.h>
++#include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_domain.h>
+ #include <linux/pm_runtime.h>
+@@ -70,6 +72,46 @@ void lpass_macro_pds_exit(struct lpass_macro *pds)
+ }
+ EXPORT_SYMBOL_GPL(lpass_macro_pds_exit);
+ 
++/**
++ * lpass_macro_link_fsgen() - make the fsgen provider a runtime PM supplier
++ * @dev: WSA, RX or TX macro device, before its first runtime resume
++ *
++ * The provider, the VA macro, prepares and unprepares clocks in its own runtime
++ * PM callbacks. If the clock core resumes it from clk_prepare(), with the
++ * prepare lock held, while it is suspending, the two wait for each other
++ * forever. A device link resumes it before the consumer takes that lock.
++ *
++ * Return: 0 on success, negative errno otherwise.
++ */
++int lpass_macro_link_fsgen(struct device *dev)
++{
++	struct platform_device *pdev;
++	struct of_phandle_args args;
++	struct device_link *link;
++	int index, ret;
++
++	index = of_property_match_string(dev->of_node, "clock-names", "fsgen");
++	if (index < 0)
++		return index;
++
++	ret = of_parse_phandle_with_args(dev->of_node, "clocks", "#clock-cells",
++					 index, &args);
++	if (ret)
++		return ret;
++
++	pdev = of_find_device_by_node(args.np);
++	of_node_put(args.np);
++	if (!pdev)
++		return 0;
++
++	link = device_link_add(dev, &pdev->dev,
++			       DL_FLAG_AUTOREMOVE_CONSUMER | DL_FLAG_PM_RUNTIME);
++	put_device(&pdev->dev);
++
++	return link ? 0 : -EINVAL;
++}
++EXPORT_SYMBOL_GPL(lpass_macro_link_fsgen);
++
+ void lpass_macro_set_codec_version(enum lpass_codec_version version)
+ {
+ 	guard(mutex)(&lpass_codec_mutex);
+diff --git a/sound/soc/codecs/lpass-macro-common.h b/sound/soc/codecs/lpass-macro-common.h
+index 10ad68201..16dafe81d 100644
+--- a/sound/soc/codecs/lpass-macro-common.h
++++ b/sound/soc/codecs/lpass-macro-common.h
+@@ -39,6 +39,7 @@ struct lpass_macro {
+ 
+ struct lpass_macro *lpass_macro_pds_init(struct device *dev);
+ void lpass_macro_pds_exit(struct lpass_macro *pds);
++int lpass_macro_link_fsgen(struct device *dev);
+ void lpass_macro_set_codec_version(enum lpass_codec_version version);
+ enum lpass_codec_version lpass_macro_get_codec_version(void);
+ 
+diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
+index 282a6aaa9..10a6ea875 100644
+--- a/sound/soc/codecs/lpass-rx-macro.c
++++ b/sound/soc/codecs/lpass-rx-macro.c
+@@ -3802,6 +3802,10 @@ static int rx_macro_probe(struct platform_device *pdev)
+ 	if (IS_ERR(rx->fsgen))
+ 		return dev_err_probe(dev, PTR_ERR(rx->fsgen), "unable to get fsgen clock\n");
+ 
++	ret = lpass_macro_link_fsgen(dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "unable to link to the fsgen provider\n");
++
+ 	rx->pds = lpass_macro_pds_init(dev);
+ 	if (IS_ERR(rx->pds))
+ 		return PTR_ERR(rx->pds);
+diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
+index a8e83eb60..7f85e47b1 100644
+--- a/sound/soc/codecs/lpass-tx-macro.c
++++ b/sound/soc/codecs/lpass-tx-macro.c
+@@ -2280,6 +2280,10 @@ static int tx_macro_probe(struct platform_device *pdev)
+ 	if (IS_ERR(tx->fsgen))
+ 		return dev_err_probe(dev, PTR_ERR(tx->fsgen), "unable to get fsgen clock\n");
+ 
++	ret = lpass_macro_link_fsgen(dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "unable to link to the fsgen provider\n");
++
+ 	tx->pds = lpass_macro_pds_init(dev);
+ 	if (IS_ERR(tx->pds))
+ 		return PTR_ERR(tx->pds);
+diff --git a/sound/soc/codecs/lpass-wsa-macro.c b/sound/soc/codecs/lpass-wsa-macro.c
+index f7dad096b..1d05edfe4 100644
+--- a/sound/soc/codecs/lpass-wsa-macro.c
++++ b/sound/soc/codecs/lpass-wsa-macro.c
+@@ -2723,6 +2723,10 @@ static int wsa_macro_probe(struct platform_device *pdev)
+ 	if (IS_ERR(wsa->fsgen))
+ 		return dev_err_probe(dev, PTR_ERR(wsa->fsgen), "unable to get fsgen clock\n");
+ 
++	ret = lpass_macro_link_fsgen(dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "unable to link to the fsgen provider\n");
++
+ 	base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(base))
+ 		return PTR_ERR(base);

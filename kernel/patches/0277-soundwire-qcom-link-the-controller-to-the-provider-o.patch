@@ -1,0 +1,105 @@
+From cb8eb97d0938ceed0033b807dd085b77073501e1 Mon Sep 17 00:00:00 2001
+From: Bryson Faggart <10244083+brysonwf@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 10:10:17 -0500
+Subject: [PATCH 277/277] soundwire: qcom: link the controller to the provider
+ of its clock
+
+The interface clock is provided by an LPASS macro that has runtime PM
+enabled. clk_prepare() in the controller's probe and runtime resume resumes
+the macro with the clock prepare lock held. If the macro is suspending at
+that moment, its callback waits for the same lock in clk_unprepare(), and
+both wait forever. The same happens one step further up, when the macro in
+turn has to resume the VA macro.
+
+Found by reading, after the same lock-up between the WSA and the VA macro
+stopped a boot on a Surface Duo 2 (SM8350).
+
+fw_devlink creates a runtime PM device link for the clock by default, but
+not with fw_devlink=permissive, on or off. Add the link in the driver, and
+keep the macro active from probe, where the clock is prepared before the
+controller's runtime PM is enabled.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ drivers/soundwire/qcom.c | 47 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 47 insertions(+)
+
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+index 55678a30c..e476f290d 100644
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -3,6 +3,7 @@
+ 
+ #include <linux/clk.h>
+ #include <linux/completion.h>
++#include <linux/device.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/kernel.h>
+@@ -10,6 +11,7 @@
+ #include <linux/debugfs.h>
+ #include <linux/of.h>
+ #include <linux/of_irq.h>
++#include <linux/of_platform.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
+@@ -1547,6 +1549,45 @@ static int swrm_reg_show(struct seq_file *s_file, void *data)
+ DEFINE_SHOW_ATTRIBUTE(swrm_reg);
+ #endif
+ 
++/*
++ * The interface clock comes from an LPASS macro, which prepares and unprepares
++ * clocks in its own runtime PM callbacks. If the clock core resumes the macro
++ * from clk_prepare(), with the prepare lock held, while the macro is suspending,
++ * the two wait for each other forever. A device link resumes it before that.
++ */
++static int qcom_swrm_link_hclk(struct device *dev)
++{
++	struct platform_device *supplier;
++	struct of_phandle_args args;
++	struct device_link *link;
++	int index, ret;
++
++	index = of_property_match_string(dev->of_node, "clock-names", "iface");
++	if (index < 0)
++		return index;
++
++	ret = of_parse_phandle_with_args(dev->of_node, "clocks", "#clock-cells",
++					 index, &args);
++	if (ret)
++		return ret;
++
++	supplier = of_find_device_by_node(args.np);
++	of_node_put(args.np);
++	if (!supplier)
++		return 0;
++
++	if (&supplier->dev != dev->parent && pm_runtime_enabled(&supplier->dev)) {
++		link = device_link_add(dev, &supplier->dev,
++				       DL_FLAG_AUTOREMOVE_CONSUMER |
++				       DL_FLAG_PM_RUNTIME | DL_FLAG_RPM_ACTIVE);
++		if (!link)
++			ret = -EINVAL;
++	}
++	put_device(&supplier->dev);
++
++	return ret;
++}
++
+ static int qcom_swrm_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -1605,6 +1646,12 @@ static int qcom_swrm_probe(struct platform_device *pdev)
+ 		goto err_init;
+ 	}
+ 
++	ret = qcom_swrm_link_hclk(dev);
++	if (ret) {
++		dev_err_probe(dev, ret, "unable to link to the iface clock's provider\n");
++		goto err_init;
++	}
++
+ 	clk_prepare_enable(ctrl->hclk);
+ 
+ 	ctrl->dev = dev;

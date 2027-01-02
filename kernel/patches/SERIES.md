@@ -6,7 +6,7 @@
 kernel-compatible SPDX identifier, that one applies. Patches by other
 authors (class 3 below) keep their authors' terms.
 
-OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 275 patches in this
+OpenDuo's kernel is Linux **v7.3.4** (stable) plus the 277 patches in this
 directory, in order. They are exported from the `duo2` branch of the kernel
 tree:
 
@@ -578,6 +578,8 @@ What is left, and why:
 | 0273 | 3 | drm/msm/dp | Initialize the debugfs connector pointer (Xilin Wu) | track | upstream (c2f772ec52898a3f6967d17035da7b739465f81c); drop once the series is based on a kernel that has it. Reading `dp_test_type`, `dp_test_data` or `dp_test_active` was a NULL pointer dereference |
 | 0274 | 3 | power: supply: qcom_battmgr | Allow setting the USB input current limit (Joonhoe Kim) | track | upstream (be5e7367bcebc6f51c5ab809e1898eb716ff4409); drop once the series is based on a kernel that has it. The charger keeps a data port at its unconfigured limit until the host asks |
 | 0275 | 1 | NFC: nxp-nci | Do not hold info_lock while unregistering | first | unloading the driver with the controller up hung for good: nxp_nci_close() takes the same lock. By Bryson Faggart; the driver is not in our configuration yet |
+| 0276 | 1 | ASoC: codecs: lpass-macro | link WSA, RX and TX macros to the fsgen provider | first | the WSA macro's runtime resume holds the clock prepare lock and waits for the VA macro, whose runtime suspend waits for that lock: every user of a clock then hangs. Only with `fw_devlink=permissive`, `on` or `off`. Seen at a start with the WSA macro; RX and TX take the same clock |
+| 0277 | 1 | soundwire: qcom | link the controller to the provider of its clock | first | the same one step further up: preparing the controller's clock resumes the WSA macro, and with `0276` the VA macro, with the lock held. Found by reading; needed with `0276` |
 
 `0216`-`0251` are for the **decoder**, which every app can open: what an audit of the
 driver (2026-12-25), two reviews, random calls on a phone and a last review
@@ -639,6 +641,9 @@ within 0.9 ms of the end of a drain) were the check's fault: a trace has the flu
 took the time after it had sent the message, and its thread had lost the CPU in between. It takes it before now. The model
 also gives the capture buffers back at SESSION_STOP now, as the phone does in a trace. It answers as the driver and these patches
 describe the firmware, so it cannot show that the real one takes the new sequences: it does not know the limit above.
+
+**State of `0276` and `0277`:** compiled here (`W=1`, no warning from them), not started on this
+series. On a phone with the same code in another 7.3.4 series: see the pull request.
 
 **State of `0273`-`0275`, 2026-12-29** (`7.3.4-duo2-gd69a343c0`, one start on a phone: no taint,
 no failed unit, modem, WiFi, panels, cameras fine). `0273` could not be exercised: the
